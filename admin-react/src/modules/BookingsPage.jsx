@@ -676,10 +676,15 @@ export default function BookingsPage() {
   });
 
   const assignJobMutation = useMutation({
-    mutationFn: (body) =>
-      restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/assign`, { method: 'POST', body }),
-    onSuccess: () => {
-      toast.success('Staff assigned to service visit.');
+    mutationFn: ({ isReassign, ...body }) =>
+      isReassign
+        ? restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/reassign`, {
+            method: 'POST',
+            body: { ...body, newStaffId: body.staffId, toStaffId: body.staffId },
+          })
+        : restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/assign`, { method: 'POST', body }),
+    onSuccess: (_data, vars) => {
+      toast.success(vars?.isReassign ? 'Staff reassigned for service visit.' : 'Staff assigned to service visit.');
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
       queryClient.invalidateQueries({ queryKey: ['unified-calendar-events'] });
       setAssignJobTarget(null);
@@ -1965,7 +1970,11 @@ export default function BookingsPage() {
               disabled={!assignStaffId || String(assignStaffId) === String(assignJobTarget?.assigned_staff_id || '')}
               onClick={() => {
                 if (!assignStaffId) return toast.error('Select a capable staff member.');
-                assignJobMutation.mutate({ jobId: assignJobTarget.id, staffId: assignStaffId });
+                assignJobMutation.mutate({
+                  jobId: assignJobTarget.id,
+                  staffId: assignStaffId,
+                  isReassign: Boolean(assignJobTarget?.assigned_staff_id),
+                });
               }}
             >
               {assignJobTarget?.assigned_staff_id ? 'Confirm reassignment' : 'Assign staff'}
@@ -2008,7 +2017,7 @@ export default function BookingsPage() {
                   jobId: rescheduleTarget.id,
                   scheduledDate: rescheduleForm.scheduledDate,
                   scheduledTime: rescheduleForm.scheduledTime || null,
-                  staffId: rescheduleForm.staffId || undefined,
+                  staffId: rescheduleForm.staffId || null,
                   reason: rescheduleForm.reason || undefined,
                 })
               }

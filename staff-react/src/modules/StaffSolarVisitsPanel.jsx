@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { restStaffRequest, isNetworkOfflineError } from '../lib/apiClient';
-import { formatStaffDateDisplay } from '../lib/dateTime';
+import { formatStaffDateDisplay, formatStaffTimeDisplay } from '../lib/dateTime';
 import { getFastSoftGps, getClientTelemetryMeta } from '../lib/geolocation';
 import { createMutationId, loadAuthorizedSolarVisits, saveAuthorizedSolarVisits } from '../lib/offlineStore';
 import { useStaffAuth } from '../lib/staffAuthContext';
@@ -457,7 +457,7 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
           : { label: visitStatusLabel(v.work_status), tone: visitTone(v.work_status) };
         const panelCnt = v.panel_count_snapshot || v.current_panel_count || '—';
         return (
-          <div id={`solar-visit-${v.id}`} key={v.id} className={isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : ''}>
+          <div id={`solar-visit-${v.id}`} key={v.id} className={`scroll-mt-20 ${isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : ''}`}>
             <Card
               title={v.customer_name || 'Solar Customer'}
               subtitle={`${v.site_label || v.location_label || 'Solar Site'} · ${t('solar.visitNum', { num: v.contract_visit_number || 1 })}`}
@@ -465,7 +465,10 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
             >
               <div className="space-y-2 text-sm text-slate-700">
                 <div><strong>{t('solar.contract')}</strong> {v.contract_number || '—'} · <strong>{t('solar.visitNum', { num: v.contract_visit_number || 1 })}</strong></div>
-                <div><strong>{t('solar.scheduled')}</strong> {formatStaffDateDisplay(v.scheduled_date, lang, { compact: true })}</div>
+                <div>
+                  <strong>{t('solar.scheduled')}</strong> {formatStaffDateDisplay(v.scheduled_date, lang, { compact: true })}
+                  {v.scheduled_time ? ` · ${formatStaffTimeDisplay(v.scheduled_time, lang, { includeSeconds: false })}` : ''}
+                </div>
                 <div>
                   <strong>{t('solar.installedPanels')}</strong> {panelCnt}
                   {v.kw_load ? ` · ${v.kw_load} kW` : ''}

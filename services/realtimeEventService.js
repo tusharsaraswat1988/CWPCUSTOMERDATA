@@ -17,7 +17,7 @@ const adminRealtimeClients = new Set();
 const staffRealtimeClients = new Map();
 function staffKeys(staffId, staffCode) { return [staffId && "id:"+String(staffId), staffCode && "code:"+String(staffCode)].filter(Boolean); }
 function staffTargets(staffId, staffCode) {
-  const keys = staffId ? staffKeys(staffId,null) : staffKeys(null,staffCode);
+  const keys = staffKeys(staffId, staffCode);
   return new Set(keys.flatMap(key=>Array.from(staffRealtimeClients.get(key)||[])));
 }
 
@@ -282,7 +282,7 @@ async function broadcastAuthoritativeSpecialJobEvent(action, details = {}) {
 function emitStaffEvent({ staffId = null, staffCode = null, type, data = {} } = {}) {
   if (!type || (!staffId && !staffCode)) return 0;
   const timestamp = data.timestamp || new Date().toISOString();
-  const messages = {STAFF_JOB_REMOVED:"Work assignment changed",STAFF_JOB_CANCELLED:"Work cancelled",STAFF_SHIFT_CHANGED:"Duty timing updated",STAFF_LEAVE_REVIEWED:"Leave request updated",STAFF_ROUTE_CHANGED:"Cleaning route updated"};
+  const messages = {STAFF_JOB_REMOVED:"Work assignment changed",STAFF_JOB_CANCELLED:"Work cancelled",STAFF_JOB_RESCHEDULED:"Work schedule updated",STAFF_SHIFT_CHANGED:"Duty timing updated",STAFF_LEAVE_REVIEWED:"Leave request updated",STAFF_ROUTE_CHANGED:"Cleaning route updated"};
   if(messages[type]) {
     data = {...data,eventId:data.eventId || require("node:crypto").randomUUID()};
     if(staffId) staffPushService.sendPushToStaff({staffId,payload:{title:"CWP Staff",body:messages[type],eventId:data.eventId,tag:data.eventId,url:["STAFF_SHIFT_CHANGED","STAFF_LEAVE_REVIEWED"].includes(type)?"/staff/attendance":"/staff/jobs"}}).catch(()=>{});

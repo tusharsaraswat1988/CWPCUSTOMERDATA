@@ -151,7 +151,7 @@ export function StaffNotificationProvider({ children }) {
         }
         return;
       }
-      if (['STAFF_JOB_REMOVED','STAFF_JOB_CANCELLED','STAFF_SHIFT_CHANGED','STAFF_LEAVE_REVIEWED','STAFF_ROUTE_CHANGED'].includes(parsed.type)) {
+      if (['STAFF_JOB_REMOVED','STAFF_JOB_CANCELLED','STAFF_JOB_RESCHEDULED','STAFF_SHIFT_CHANGED','STAFF_LEAVE_REVIEWED','STAFF_ROUTE_CHANGED'].includes(parsed.type)) {
         refresh(true);
         if (parsed.type === 'STAFF_JOB_REMOVED' || parsed.type === 'STAFF_JOB_CANCELLED') setLatestBookingAlert(old=>old?.jobId===parsed.data?.jobId?null:old);
         setLatestBookingAlert({ ...parsed.data, updateType:parsed.type });

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useLocation } from 'wouter';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { restStaffRequest, isNetworkOfflineError } from '../lib/apiClient';
-import { formatStaffTimeDisplay } from '../lib/dateTime';
+import { formatStaffDateDisplay, formatStaffTimeDisplay } from '../lib/dateTime';
 import { loadAuthorizedSolarVisits, saveAuthorizedSolarVisits } from '../lib/offlineStore';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
@@ -37,7 +37,10 @@ export default function TodayPage() {
   const pendingHandoverItems = pendingHandoversQuery.data?.items || [];
   const pendingHandoverTotal = Number(pendingHandoversQuery.data?.totalPendingAmount || 0);
 
-  const canSolar = (staff?.serviceCapabilities || []).some((c) =>
+  const effectiveCaps = Array.isArray(roster?.serviceCapabilities) && roster.serviceCapabilities.length > 0
+    ? roster.serviceCapabilities
+    : (staff?.serviceCapabilities || []);
+  const canSolar = effectiveCaps.some((c) =>
     ['solar', 'solar_cleaning', 'solar_panel_cleaning'].includes(String(c).toLowerCase())
   );
 
@@ -347,6 +350,37 @@ export default function TodayPage() {
         </div>
       </Card>
 
+      {nextSpecialJob && nextDccStop && (
+        <Card
+          title={t('today.assignedServiceJob')}
+          subtitle={[
+            nextSpecialJob.serviceType || nextSpecialJob.categoryName || t('today.assignedServiceJob'),
+            nextSpecialJob.scheduledDate ? formatStaffDateDisplay(nextSpecialJob.scheduledDate, lang, { compact: true }) : '',
+            nextSpecialJob.scheduledTime ? formatStaffTimeDisplay(nextSpecialJob.scheduledTime, lang, { includeSeconds: false }) : '',
+          ].filter(Boolean).join(' · ')}
+          actions={
+            <StatusBadge
+              label={`${activeSpecialJobs.filter((j) => classifySpecialOutcome(j) === 'remaining').length} ${t('today.remaining')}`}
+              tone="info"
+              className="whitespace-nowrap shrink-0"
+            />
+          }
+        >
+          <p className="text-sm font-bold text-slate-900">{nextSpecialJob.customerName}</p>
+          {nextSpecialJob.vehicle && (
+            <p className="text-xs font-semibold text-blue-700 mt-0.5">{nextSpecialJob.vehicle}</p>
+          )}
+          <Button
+            variant="action"
+            icon="local_car_wash"
+            className="mt-2.5 w-full"
+            onClick={() => setLocation(`/jobs?tab=special&jobId=${encodeURIComponent(String(nextSpecialJob.jobId || nextSpecialJob.id || ''))}`)}
+          >
+            {t('today.openAssignedJob')}
+          </Button>
+        </Card>
+      )}
+
       {/* Next Actionable Job */}
       <Card
         title={t('today.nextJob')}
@@ -407,7 +441,12 @@ export default function TodayPage() {
             <div>
               <div className="text-base font-bold text-slate-900">{nextSpecialJob.customerName}</div>
               <div className="text-xs font-semibold text-blue-700 mt-0.5">
-                {nextSpecialJob.serviceType || t('today.assignedServiceJob')}
+                {[
+                  nextSpecialJob.serviceType || t('today.assignedServiceJob'),
+                  nextSpecialJob.vehicle || '',
+                  nextSpecialJob.scheduledDate ? formatStaffDateDisplay(nextSpecialJob.scheduledDate, lang, { compact: true }) : '',
+                  nextSpecialJob.scheduledTime ? formatStaffTimeDisplay(nextSpecialJob.scheduledTime, lang, { includeSeconds: false }) : '',
+                ].filter(Boolean).join(' · ')}
               </div>
               {nextSpecialJob.houseUnitDetails ? (
                 <div className="text-xs text-slate-600 mt-1 space-y-0.5">

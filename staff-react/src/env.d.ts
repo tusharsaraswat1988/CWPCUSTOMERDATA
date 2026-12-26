@@ -68,6 +68,7 @@ declare module '@tanstack/react-query' {
     queryFn: () => Promise<T>;
     enabled?: boolean;
     staleTime?: number;
+    refetchInterval?: number | false;
     retry?: boolean | number;
   }): {
     data: T | undefined;

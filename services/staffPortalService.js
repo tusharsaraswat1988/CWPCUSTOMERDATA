@@ -44,10 +44,10 @@ function computeStaffDataVersion(data) {
     staffName: data.staffName,
     workType: data.workType,
     serviceCapabilities: data.serviceCapabilities,
-    dc: (data.dailyCarCleaning || []).map(c => [c.customerName, c.vehicle, c.active, c.isStopped, c.stoppedReason, c.status, c.completedToday]),
-    cw: (data.carWashing || []).map(j => [j.jobId || j.id, j.status, j.startedAt, j.completedAt, j.cancellationReason]),
-    sc: (data.solarCleaning || []).map(j => [j.jobId || j.id, j.status, j.startedAt, j.completedAt, j.cancellationReason]),
-    oj: (data.otherJobs || []).map(j => [j.jobId || j.id, j.status, j.startedAt, j.completedAt, j.serviceCategoryId, j.seaterType, j.panelCount, j.cancellationReason])
+    dc: (data.dailyCarCleaning || []).map(c => [c.dccJobId || c.vehicleId, c.customerName, c.vehicle, c.active, c.isStopped, c.stoppedReason, c.status, c.completedToday, c.sequenceOrder]),
+    cw: (data.carWashing || []).map(j => [j.jobId || j.id, j.status, j.scheduledDate, j.scheduledTime, j.startedAt, j.completedAt, j.cancellationReason]),
+    sc: (data.solarCleaning || []).map(j => [j.jobId || j.id, j.status, j.scheduledDate, j.scheduledTime, j.startedAt, j.completedAt, j.cancellationReason]),
+    oj: (data.otherJobs || []).map(j => [j.jobId || j.id, j.status, j.scheduledDate, j.scheduledTime, j.notes, j.startedAt, j.completedAt, j.serviceCategoryId, j.seaterType, j.panelCount, j.cancellationReason])
   });
   return crypto.createHash('md5').update(str).digest('hex').substring(0, 16);
 }
@@ -222,7 +222,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
 
   // 7. Fetch Dispatched Non-DCC Jobs (Car Wash, Solar, Unified Detailing)
   let dispatchedJobs = [];
-  if (staff.can_car_wash || staff.can_solar || staff.can_detailing) {
+  if (effCaps.can_car_wash || effCaps.can_solar || effCaps.can_detailing) {
     const rawJobs = await repos.serviceJobs.findDispatchedForStaff(staff.id);
     dispatchedJobs = (rawJobs || []).filter(j =>
       staffCapabilityService.hasServiceCapability(staff, j.service_category || j.service_category_id)
@@ -234,7 +234,15 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
   const detailingJobs = [];
 
   dispatchedJobs.forEach(j => {
-    const rawCat = j.service_category || j.service_category_id || 'car_wash';
+    const rawCatInput = j.service_category || j.service_category_id || 'car_wash';
+    const normCap = staffCapabilityService.normalizeCapabilityCategory(rawCatInput);
+    const rawCat = normCap === 'solar_cleaning'
+      ? 'solar'
+      : normCap === 'detailing'
+      ? 'detailing'
+      : normCap === 'car_washing'
+      ? 'car_wash'
+      : String(rawCatInput).trim().toLowerCase();
     const isCompleted = j.status === 'completed' || j.status === 'verified';
     let beforePhotos = [];
     if (Array.isArray(j.before_photos)) {
@@ -305,6 +313,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       specialInstructions: j.notes || '',
       notes: j.notes || '',
       scheduledDate: j.scheduled_date,
+      scheduledTime: j.scheduled_time ? String(j.scheduled_time).trim() : null,
       status: j.status,
       completedToday: isCompleted,
       beforePhotos,
@@ -320,7 +329,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
 
     if (rawCat === 'solar' || rawCat === 'solar_cleaning') {
       solarCleaning.push(jobItem);
-    } else if (rawCat === 'detailing') {
+    } else if (rawCat === 'detailing' || rawCat === 'car_detailing') {
       detailingJobs.push(jobItem);
     } else {
       carWashing.push(jobItem);

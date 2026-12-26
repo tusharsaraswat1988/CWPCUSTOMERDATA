@@ -731,6 +731,37 @@ async function rescheduleServiceJob(payload = {}, { actor = 'admin', scope = nul
 
     const enrichedJob = enrichJobForApi(updatedJob);
     rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'rescheduled', jobId: enrichedJob?.id || jobId });
+    const prevStaffId = existingJob?.assigned_staff_id || null;
+    const nextStaffId = enrichedJob?.assigned_staff_id || null;
+    if (prevStaffId && (!nextStaffId || String(prevStaffId) !== String(nextStaffId))) {
+      rtSvc.emitStaffEvent?.({ staffId: prevStaffId, type: 'STAFF_JOB_REMOVED', data: { jobId: enrichedJob?.id || jobId } });
+    }
+    if (nextStaffId) {
+      if (!prevStaffId || String(prevStaffId) !== String(nextStaffId)) {
+        if (typeof rtSvc.emitStaffNewBookingNotification === 'function') {
+          rtSvc.emitStaffNewBookingNotification({
+            staffId: nextStaffId,
+            staffCode: enrichedJob?.assigned_staff_code || null,
+            jobId: enrichedJob?.id || jobId,
+            serviceCategory: enrichedJob?.service_category || existingJob?.service_category,
+            customerName: enrichedJob?.customer_name || existingJob?.customer_name || null,
+            scheduledDate: enrichedJob?.scheduled_date || null,
+          });
+        }
+      } else {
+        rtSvc.emitStaffEvent?.({
+          staffId: nextStaffId,
+          staffCode: enrichedJob?.assigned_staff_code || null,
+          type: 'STAFF_JOB_RESCHEDULED',
+          data: {
+            jobId: enrichedJob?.id || jobId,
+            scheduledDate: enrichedJob?.scheduled_date || null,
+            scheduledTime: enrichedJob?.scheduled_time || null,
+            customerName: enrichedJob?.customer_name || existingJob?.customer_name || null,
+          },
+        });
+      }
+    }
     return { success: true, job: enrichedJob, message: 'Booking rescheduled successfully.' };
   }
 
@@ -744,6 +775,36 @@ async function rescheduleServiceJob(payload = {}, { actor = 'admin', scope = nul
   });
   const enrichedJob = enrichJobForApi(result.job);
   rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'rescheduled', jobId: enrichedJob?.id || jobId });
+  const prevStaff = existingJob?.assigned_staff_id || null;
+  const nextStaff = enrichedJob?.assigned_staff_id || null;
+  if (prevStaff && (!nextStaff || String(prevStaff) !== String(nextStaff))) {
+    rtSvc.emitStaffEvent?.({ staffId: prevStaff, type: 'STAFF_JOB_REMOVED', data: { jobId: enrichedJob?.id || jobId } });
+  }
+  if (nextStaff) {
+    if (!prevStaff || String(prevStaff) !== String(nextStaff)) {
+      if (typeof rtSvc.emitStaffNewBookingNotification === 'function') {
+        rtSvc.emitStaffNewBookingNotification({
+          staffId: nextStaff,
+          staffCode: enrichedJob?.assigned_staff_code || null,
+          jobId: enrichedJob?.id || jobId,
+          serviceCategory: enrichedJob?.service_category || existingJob?.service_category,
+          customerName: enrichedJob?.customer_name || existingJob?.customer_name || null,
+          scheduledDate: enrichedJob?.scheduled_date || null,
+        });
+      }
+    } else {
+      rtSvc.emitStaffEvent?.({
+        staffId: nextStaff,
+        staffCode: enrichedJob?.assigned_staff_code || null,
+        type: 'STAFF_JOB_RESCHEDULED',
+        data: {
+          jobId: enrichedJob?.id || jobId,
+          scheduledDate: enrichedJob?.scheduled_date || null,
+          scheduledTime: enrichedJob?.scheduled_time || null,
+        },
+      });
+    }
+  }
   return { success: true, job: enrichedJob, message: result.message };
 }
 
@@ -1467,6 +1528,14 @@ async function failServiceJob(jobId, payload = {}, { actor = 'staff', isStaff = 
     entityType: 'service_job',
     entityId: jobId
   });
+  if (updatedJob?.assigned_staff_id) {
+    rtSvc.emitStaffEvent?.({
+      staffId: updatedJob.assigned_staff_id,
+      staffCode: updatedJob.assigned_staff_code || null,
+      type: 'STAFF_JOB_CANCELLED',
+      data: { jobId, reason: failNote },
+    });
+  }
   await rtSvc.broadcastAuthoritativeSpecialJobEvent('failed', {
     jobId,
     status: updatedJob.status,

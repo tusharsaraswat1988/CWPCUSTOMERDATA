@@ -190,7 +190,7 @@ async function findDispatchedForStaff(staffId, client = null) {
      JOIN public.customers c ON j.customer_id = c.id
      LEFT JOIN public.vehicles v ON j.vehicle_id = v.id
      LEFT JOIN public.solar_installations si ON j.solar_id = si.id
-     JOIN public.service_locations loc ON j.location_id = loc.id
+     LEFT JOIN public.service_locations loc ON j.location_id = loc.id
      LEFT JOIN public.services svc ON j.service_id = svc.id
      WHERE j.assigned_staff_id = $1
        AND (
@@ -281,18 +281,29 @@ async function createJob({
   return res.rows[0];
 }
 
-async function assignStaff(id, staffId, { scheduledDate = null, notes = null } = {}, client = null) {
+async function assignStaff(id, staffId, { scheduledDate = null, scheduledTime = null, notes = null, allowEnrolled = false } = {}, client = null) {
   const runner = client || db;
+  const statusGuard = allowEnrolled
+    ? `status IN ('scheduled', 'assigned', 'enrolled')`
+    : `status IN ('scheduled', 'assigned')`;
+  const enrolledReset = allowEnrolled ? `, enrolled_at = NULL` : '';
   const res = await runner.query(
     `UPDATE public.service_jobs
      SET assigned_staff_id = $2,
-         status = 'assigned',
+         status = 'assigned'${enrolledReset},
          scheduled_date = COALESCE($3::date, scheduled_date),
-         notes = COALESCE($4, notes),
+         scheduled_time = COALESCE($4::time, scheduled_time),
+         notes = COALESCE($5, notes),
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $1 AND status IN ('scheduled', 'assigned')
+     WHERE id = $1 AND ${statusGuard}
      RETURNING *`,
-    [id, staffId, scheduledDate || null, notes ? String(notes).trim() : null]
+    [
+      id,
+      staffId,
+      scheduledDate || null,
+      scheduledTime ? String(scheduledTime).trim() : null,
+      notes ? String(notes).trim() : null
+    ]
   );
   return res.rows[0] || null;
 }

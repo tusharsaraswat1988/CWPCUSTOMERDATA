@@ -34,8 +34,23 @@ const NON_DCC_CAPABILITIES = new Set([
 ]);
 
 function isCarWashJob(job) {
-  const cat = String(job?.serviceCategory || job?.service_category || job?.category || '').trim().toLowerCase();
+  const cat = String(job?.serviceCategoryId || job?.serviceCategory || job?.service_category || job?.category || '').trim().toLowerCase();
   return cat === 'car_wash' || cat === 'car_washing';
+}
+
+function normalizeServiceJobBucket(job) {
+  const cat = String(job?.serviceCategoryId || job?.serviceCategory || job?.service_category || job?.category || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (cat === 'car_wash' || cat === 'car_washing') return 'car_wash';
+  if (cat === 'detailing' || cat === 'car_detailing' || cat === 'interior_detailing' || cat === 'exterior_detailing') return 'detailing';
+  if (cat === 'solar' || cat === 'solar_cleaning' || cat === 'solar_panel_cleaning') return 'solar';
+  return 'other';
+}
+
+function getServiceBucketMeta(bucket, t) {
+  if (bucket === 'car_wash') return { label: t('jobs.catCarWash'), tone: 'info' };
+  if (bucket === 'detailing') return { label: t('jobs.catDetailing'), tone: 'cyan' };
+  if (bucket === 'solar') return { label: t('jobs.catSolar'), tone: 'warning' };
+  return { label: t('jobs.catOther'), tone: 'neutral' };
 }
 
 function resolveStaffNavUrl(job) {
@@ -139,12 +154,15 @@ export default function JobsPage() {
 
   const dccJobsRaw = roster?.dailyCarCleaning || [];
   const otherJobs = roster?.otherJobs || [];
-  const canDcc = Boolean(staff?.isDccEligible) || dccJobsRaw.length > 0;
-  const canSolar = (staff?.serviceCapabilities || []).some((c) =>
+  const effectiveCaps = Array.isArray(roster?.serviceCapabilities) && roster.serviceCapabilities.length > 0
+    ? roster.serviceCapabilities
+    : (staff?.serviceCapabilities || []);
+  const canDcc = Boolean(roster?.isDccEligible ?? staff?.isDccEligible) || dccJobsRaw.length > 0;
+  const canSolar = effectiveCaps.some((c) =>
     ['solar', 'solar_cleaning', 'solar_panel_cleaning'].includes(String(c).toLowerCase())
   );
   const hasOtherRoles =
-    (staff?.serviceCapabilities || []).some((c) => NON_DCC_CAPABILITIES.has(String(c).toLowerCase())) ||
+    effectiveCaps.some((c) => NON_DCC_CAPABILITIES.has(String(c).toLowerCase())) ||
     otherJobs.length > 0;
 
   const eligibleTabs = useMemo(() => {
@@ -164,12 +182,14 @@ export default function JobsPage() {
 
   useEffect(() => {
     const tab = urlParams.get('tab');
-    if (tab && ['dcc', 'special', 'solar', 'history'].includes(tab)) {
-      setSegment(tab);
-    } else if (!eligibleTabs.includes(segment)) {
+    if (tab && ['dcc', 'special', 'solar', 'history'].includes(tab)) setSegment(tab);
+  }, [urlParams]);
+
+  useEffect(() => {
+    if (!isLoading && roster && !eligibleTabs.includes(segment)) {
       setSegment(eligibleTabs[0] || 'history');
     }
-  }, [urlParams, eligibleTabs, segment]);
+  }, [eligibleTabs, segment, isLoading, roster]);
 
   useEffect(() => {
     if (!highlightJobId) return;
@@ -280,6 +300,7 @@ export default function JobsPage() {
   }, [otherJobs, solarVisitsForGuardQuery.data, queue]);
 
   const [search, setSearch] = useState('');
+  const [serviceCatFilter, setServiceCatFilter] = useState('all');
   /** @type {[string | null, Function]} */
   const [busyJobId, setBusyJobId] = useState(null);
 
@@ -393,13 +414,27 @@ export default function JobsPage() {
     );
   }, [dccJobs, search]);
 
+  const serviceCategoryCounts = useMemo(() => {
+    const counts = { all: otherJobs.length, car_wash: 0, detailing: 0, solar: 0, other: 0 };
+    for (const j of otherJobs) {
+      counts[normalizeServiceJobBucket(j)] += 1;
+    }
+    return counts;
+  }, [otherJobs]);
+
+  const activeServiceCategories = useMemo(
+    () => ['car_wash', 'detailing', 'solar', 'other'].filter((k) => serviceCategoryCounts[k] > 0),
+    [serviceCategoryCounts]
+  );
+
   const filteredOther = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return otherJobs;
-    return otherJobs.filter((j) =>
-      `${j.customerName || ''} ${j.serviceType || ''} ${j.vehicle || ''} ${j.address || ''}`.toLowerCase().includes(q)
-    );
-  }, [otherJobs, search]);
+    return otherJobs.filter((j) => {
+      if (serviceCatFilter !== 'all' && normalizeServiceJobBucket(j) !== serviceCatFilter) return false;
+      if (!q) return true;
+      return `${j.customerName || ''} ${j.serviceType || ''} ${j.categoryName || ''} ${j.vehicle || ''} ${j.address || ''}`.toLowerCase().includes(q);
+    });
+  }, [otherJobs, search, serviceCatFilter]);
 
   /** @param {any} job */
   function openDccModal(job) {
@@ -1160,7 +1195,7 @@ export default function JobsPage() {
               const isHighlighted = Boolean(highlightJobId && String(vehKey) === String(highlightJobId));
 
               return (
-                <div id={`job-card-${vehKey}`} key={vehKey} className={isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : ''}>
+                <div id={`job-card-${vehKey}`} key={vehKey} className={`scroll-mt-20 ${isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : ''}`}>
                 <Card>
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -1300,11 +1335,36 @@ export default function JobsPage() {
             })}
           </div>
         )
-      ) : filteredOther.length === 0 ? (
+      ) : otherJobs.length === 0 ? (
         <Card title={t('jobs.noSpecial')} />
       ) : (
         <div className="space-y-3">
-          {filteredOther.map((job) => {
+          {activeServiceCategories.length > 1 && (
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Service category filter">
+              {[{ id: 'all', label: t('jobs.catAll'), count: serviceCategoryCounts.all }, ...activeServiceCategories.map((id) => ({
+                id,
+                label: getServiceBucketMeta(id, t).label,
+                count: serviceCategoryCounts[id],
+              }))].map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  aria-pressed={serviceCatFilter === chip.id}
+                  onClick={() => setServiceCatFilter(chip.id)}
+                  className={`min-h-10 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+                    serviceCatFilter === chip.id
+                      ? 'bg-[#0E141B] text-[#05EAF5] border-[#0E141B]'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {chip.label} ({chip.count})
+                </button>
+              ))}
+            </div>
+          )}
+          {filteredOther.length === 0 ? (
+            <Card title={t('jobs.noSpecial')} />
+          ) : filteredOther.map((job) => {
             const jId = String(job.jobId || job.id);
             const queued = queueByJob.get(jId);
             const syncFailed = queued?.syncStatus === 'sync_failed';
@@ -1314,15 +1374,27 @@ export default function JobsPage() {
             const telHref = safeTelHref(job.customerPhone || job.customerNumber || job.phone);
 
             const isHighlighted = Boolean(highlightJobId && String(jId) === String(highlightJobId));
+            const catBucket = normalizeServiceJobBucket(job);
+            const catMeta = getServiceBucketMeta(catBucket, t);
 
             return (
-              <div id={`job-card-${jId}`} key={jId} className={isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : ''}>
+              <div id={`job-card-${jId}`} key={jId} className={`scroll-mt-20 ${isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : ''}`}>
               <Card>
                 <div className="flex items-start justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                      <StatusBadge label={catMeta.label} tone={catMeta.tone} />
+                      {(job.scheduledDate || job.scheduledTime) && (
+                        <span className="text-xs font-semibold text-slate-600 tabular-nums">
+                          {[
+                            job.scheduledDate ? formatStaffDateDisplay(job.scheduledDate, lang, { compact: true }) : '',
+                            job.scheduledTime ? formatStaffTimeDisplay(job.scheduledTime, lang, { includeSeconds: false }) : '',
+                          ].filter(Boolean).join(' · ')}
+                        </span>
+                      )}
+                    </div>
                     <div className="text-sm font-semibold text-blue-800">
-                      {job.serviceType || 'Service'}
-                      {job.scheduledDate ? ` · ${formatStaffDateDisplay(job.scheduledDate, lang, { compact: true })}` : ''}
+                      {job.serviceType || catMeta.label}
                     </div>
                     <h3 className="text-lg font-bold text-slate-900 break-words">{job.customerName}</h3>
                     <div className="text-sm text-slate-600 mt-1">

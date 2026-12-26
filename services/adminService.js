@@ -4434,8 +4434,16 @@ async function assignSpecialJob(params = {}, adminUser = 'admin') {
     }
     const updatedJob = await repos.serviceJobs.assignStaff(existingJob.id, targetStaff.id, {
       scheduledDate: params.scheduledDate || null,
+      scheduledTime: params.scheduledTime || null,
       notes: params.notes || params.specialInstructions || null
     });
+    if (!updatedJob) {
+      return {
+        success: false,
+        statusCode: 409,
+        error: `Cannot assign job in status '${existingJob.status}'.`
+      };
+    }
     const hydrated = await repos.serviceJobs.findById(existingJob.id);
     return {
       success: true,
@@ -4499,7 +4507,7 @@ async function reassignSpecialJob(params = {}, maybeAdminUser = null) {
   if (!job) {
     return { success: false, statusCode: 404, error: `Job '${jobId}' not found.` };
   }
-  const TERMINAL_JOB_STATUSES = ['completed', 'verified', 'cancelled'];
+  const TERMINAL_JOB_STATUSES = ['completed', 'verified', 'cancelled', 'in_progress'];
   if (TERMINAL_JOB_STATUSES.includes(job.status)) {
     return { success: false, statusCode: 409, error: `Cannot reassign a job in status '${job.status}'.` };
   }
@@ -4530,7 +4538,14 @@ async function reassignSpecialJob(params = {}, maybeAdminUser = null) {
     };
   }
 
-  const updated = await repos.serviceJobs.assignStaff(job.id, targetStaff.id);
+  const updated = await repos.serviceJobs.assignStaff(job.id, targetStaff.id, { allowEnrolled: true });
+  if (!updated) {
+    return {
+      success: false,
+      statusCode: 409,
+      error: `Cannot reassign job in status '${job.status}'.`
+    };
+  }
   const hydrated = await repos.serviceJobs.findById(job.id);
   return {
     success: true,
@@ -4616,6 +4631,8 @@ async function getSpecialJobsAdmin({ status = null, serviceCategoryId = null, ca
     status: status || null,
     serviceCategory: (rawCat && rawCat !== 'all') ? rawCat : null,
     staffId: (resolvedStaffId && resolvedStaffId !== 'all') ? resolvedStaffId : null,
+    dateFrom: scheduledDate || null,
+    dateTo: scheduledDate || null,
     limit,
     offset
   });

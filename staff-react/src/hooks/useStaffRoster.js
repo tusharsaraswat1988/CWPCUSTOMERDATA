@@ -11,6 +11,7 @@ export function useStaffRoster() {
     queryKey: ['staff-data', staff?.staffId, today],
     enabled: Boolean(isAuthenticated && staff?.staffId),
     staleTime: 30_000,
+    refetchInterval: 30_000,
     retry: 1,
     queryFn: async () => {
       try {
