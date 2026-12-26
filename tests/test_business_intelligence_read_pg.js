@@ -132,6 +132,8 @@ async function main() {
     const pipeline = await service.leadPipeline({ businessUnitId: unit, from: today, to: today, now: new Date('2026-12-26T12:00:00Z') });
     assert.equal(pipeline.byStage.qualified, 1);
     assert.equal(pipeline.count, 1);
+    const aging = await service.leadPipeline({ businessUnitId: unit, olderThanDays: 1, now: new Date('2026-12-28T12:00:00Z') });
+    assert.deepEqual(aging.olderThan, { days: 1, count: 1 });
     const list = await service.listBookings({ businessUnitId: unit, period: 'tomorrow', now: new Date('2026-12-25T12:00:00Z') });
     assert.equal(list.data[0].id, booking);
     assert.equal((await service.listBookings({ businessUnitId: unit, period: 'tomorrow', category: 'car_wash',

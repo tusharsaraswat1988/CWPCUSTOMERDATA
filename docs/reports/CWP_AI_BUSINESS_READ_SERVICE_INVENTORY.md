@@ -22,7 +22,7 @@ The recommended identifiers below are proposals for a future integration.
 | `listCustomerDccHistory({businessUnitId,customerId,from,to,limit?,offset?})` | Canonical daily-job query; DCC dates and statuses | Which daily cleans were completed? / `ops.dcc.history` |
 | `listBookings({businessUnitId,customerId?,period?,from?,to?,status?,category?,limit?,offset?,now?})` | Booking repository, canonical resolved category. Period is today, tomorrow, current_month or range. Dates select booking start dates. | Which bookings start tomorrow? / `ops.bookings.list` |
 | `getBooking({businessUnitId,bookingId})` | Booking and service-job repositories; booking plus up to 20 assigned work records | Who is assigned to this booking? / `ops.bookings.detail` |
-| `leadPipeline({businessUnitId,from?,to?,source?,now?})` | CRM customer records marked as leads, grouped by stored stage, source and IST age | How many leads converted? / `crm.leads.pipeline` |
+| `leadPipeline({businessUnitId,from?,to?,source?,olderThanDays?,now?})` | CRM customer records marked as leads, grouped by stored stage, source and IST age. The optional threshold counts ages strictly greater than the requested days. | How many leads are older than 14 days? / `crm.leads.pipeline` |
 | `listCustomerPackages({businessUnitId,customerId,assetId?,now?,limit?,offset?})` | Purchase snapshots with active, currently valid entitlement accounts; package and validity dates | Which packages are active for this vehicle? / `contracts.packages.list` |
 | `getCustomerPackage({businessUnitId,customerId,snapshotId,now?,limit?,offset?})` | Purchase snapshot and paginated purchased service accounts | What services remain in this package? / `contracts.packages.detail` |
 | `listCustomerEntitlements({businessUnitId,customerId,assetId?,snapshotId?,status?,now?,limit?,offset?})` | Canonical entitlement accounts, purchased, consumed, reserved, available and expiry | What credits remain? / `entitlements.customer.balance` |
@@ -34,6 +34,9 @@ The recommended identifiers below are proposals for a future integration.
 | `operationsSummary({businessUnitId,period?,from?,to?,expirationDays?,now?})` | CRM, booking, service-job, DCC, entitlement and contract reads, with metric definitions | Give today’s operations briefing / `business.operations.summary` |
 
 ## Definitions and limitations
+
+For the AI-02B handover and remaining external integration work, see
+[the integration report](CWP_AI_02B_MCP_INTEGRATION_REPORT.md).
 
 - Lead dates select creation dates. Converted counts use the stored converted
   stage. Assigned staff and follow-up dates are unavailable in the inspected

@@ -9,7 +9,7 @@ const definitions = [
   ['listCustomerDccHistory','ops.dcc.history','customer_dcc_history','DCC','List daily cleaning history','customerId from to','data pagination window','DCC history','Which daily cleans were completed?'],
   ['listBookings','ops.bookings.list','booking_list','Bookings','List booking starts in an IST window','customerId period from to status category','data pagination window definition','Bookings','Which bookings start tomorrow?'],
   ['getBooking','ops.bookings.detail','booking_detail','Bookings','Read booking and assigned work','bookingId','booking work workHasMore','Bookings, staff assignments','Who is assigned to this booking?'],
-  ['leadPipeline','crm.leads.pipeline','lead_pipeline','Customer & CRM','Summarize stored lead stages','from to source','count byStage bySource aging converted unknownStage asOfDate assignedStaff followUps','CRM aggregates','How many leads converted?'],
+  ['leadPipeline','crm.leads.pipeline','lead_pipeline','Customer & CRM','Summarize stored lead stages','from to source olderThanDays','count byStage bySource aging olderThan converted unknownStage asOfDate assignedStaff followUps','CRM aggregates','How many leads are older than 14 days?'],
   ['listCustomerPackages','contracts.packages.list','customer_packages','Packages & Contracts','List active purchased packages','customerId assetId','data pagination','Packages','Which packages cover this vehicle?'],
   ['getCustomerPackage','contracts.packages.detail','customer_package','Packages & Contracts','Read a purchased package and its service accounts','customerId snapshotId','snapshotId packageId packageName purchasedAt validFrom validTo services','Packages, entitlements','What services remain in this package?'],
   ['listCustomerEntitlements','entitlements.customer.balance','customer_entitlements','Entitlements','Read recorded entitlement balances','customerId assetId snapshotId status','data pagination','Entitlements','How many credits remain?'],
@@ -27,6 +27,7 @@ const fields = {
   source: { type: 'string', maxLength: 120 }, active: { type: 'boolean' }, from: date, to: date,
   period: { enum: ['today','tomorrow','current_month','range'] }, category: { enum: ['dcc','car_wash','detailing','solar'] },
   status: { type: 'string' }, days: { type: 'integer', minimum: 0, maximum: 365 }, expirationDays: { type: 'integer', minimum: 0, maximum: 365 },
+  olderThanDays: { type: 'integer', minimum: 0, maximum: 36500 },
   sections: { type: 'array', items: { enum: sections }, uniqueItems: true }
 };
 const paged = new Set(['searchCustomers','listCustomerVehicles','listCustomerServiceHistory','listCustomerDccHistory','listBookings',

@@ -41,6 +41,16 @@ test('pipeline aggregates stored source and stage without inventing unknown valu
   assert.equal(p.bySource.referral, 2);
 });
 
+test('lead aging threshold is validated and uses the recorded aggregate', async () => {
+  const s = service({ reads: { leadGroups: async opts => {
+    assert.equal(opts.olderThanDays, 14);
+    return [{ lead_stage: 'new', age_bucket: 'days7To29', count: 3, older_count: 2 }];
+  } } });
+  const businessUnitId = randomUUID();
+  assert.deepEqual((await s.leadPipeline({ businessUnitId, olderThanDays: 14 })).olderThan, { days: 14, count: 2 });
+  await assert.rejects(s.leadPipeline({ businessUnitId, olderThanDays: -1 }), RangeError);
+});
+
 test('booking errors propagate instead of becoming empty results', async () => {
   const s = service({ bookings: { findAll: async () => { throw Error('source unavailable'); } } });
   await assert.rejects(s.listBookings({ businessUnitId: randomUUID() }), /source unavailable/);

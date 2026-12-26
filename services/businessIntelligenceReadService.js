@@ -159,21 +159,26 @@ function createBusinessIntelligenceReadService(deps = {}) {
     const from = istDate(now), to = addDaysIst(from, days);
     return { ...await listContracts({ businessUnitId, from, to, ...paging }), window: { from, to, timeZone: 'Asia/Kolkata' } };
   }
-  async function leadPipeline({ businessUnitId, from, to, source, assignedStaffId, now = new Date() }) {
+  async function leadPipeline({ businessUnitId, from, to, source, assignedStaffId, olderThanDays, now = new Date() }) {
     unit(businessUnitId); optionalDateRange(from, to);
     if (assignedStaffId != null) throw new RangeError('Assigned staff filter unavailable for stored leads');
-    const groups = await reads.leadGroups({ businessUnitId, from, to, source: text(source, 'source'), today: istDate(now) });
+    if (olderThanDays != null && (!Number.isInteger(olderThanDays) || olderThanDays < 0 || olderThanDays > 36500)) {
+      throw new RangeError('Invalid lead age threshold');
+    }
+    const groups = await reads.leadGroups({ businessUnitId, from, to, source: text(source, 'source'), today: istDate(now), olderThanDays });
     const byStage = Object.fromEntries(LEAD_STAGES.map(s => [s, 0]));
     const aging = { under7Days: 0, days7To29: 0, days30Plus: 0, unavailable: 0 };
-    const bySource = {}; let count = 0, unknownStage = 0;
+    const bySource = {}; let count = 0, unknownStage = 0, olderCount = 0;
     for (const g of groups) {
       const n = Number(g.count); count += n;
+      olderCount += Number(g.older_count || 0);
       if (Object.hasOwn(byStage, g.lead_stage)) byStage[g.lead_stage] += n; else unknownStage += n;
       aging[g.age_bucket] = (aging[g.age_bucket] || 0) + n;
       const key = g.lead_source || '(unspecified)';
       Object.defineProperty(bySource, key, { value: (Object.hasOwn(bySource, key) ? bySource[key] : 0) + n, enumerable: true, configurable: true });
     }
     return { count, byStage, bySource, aging, converted: byStage.converted, unknownStage, asOfDate: istDate(now),
+      olderThan: olderThanDays == null ? null : { days: olderThanDays, count: olderCount },
       assignedStaff: { status: 'unavailable' }, followUps: { status: 'unavailable' },
       definition: 'Stored leads created in the selected IST window, excluding archived and deleted leads.' };
   }

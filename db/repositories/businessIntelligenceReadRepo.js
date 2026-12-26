@@ -16,8 +16,8 @@ function createBusinessIntelligenceReadRepo(db) {
     return (await db.query(sql, params)).rows;
   }
 
-  async function leadGroups({ businessUnitId, from, to, source, today }) {
-    const params = [businessUnitId, today];
+  async function leadGroups({ businessUnitId, from, to, source, today, olderThanDays = null }) {
+    const params = [businessUnitId, today, olderThanDays];
     const where = ['business_unit_id=$1', 'deleted_at IS NULL', 'is_lead = true', "lead_stage IS DISTINCT FROM 'archived'"];
     const bind = value => { params.push(value); return '$' + params.length; };
     if (from) where.push(`(created_at AT TIME ZONE 'Asia/Kolkata')::date >= ${bind(from)}::date`);
@@ -27,7 +27,9 @@ function createBusinessIntelligenceReadRepo(db) {
       CASE WHEN created_at IS NULL OR (created_at AT TIME ZONE 'Asia/Kolkata')::date > $2::date THEN 'unavailable'
         WHEN $2::date - (created_at AT TIME ZONE 'Asia/Kolkata')::date < 7 THEN 'under7Days'
         WHEN $2::date - (created_at AT TIME ZONE 'Asia/Kolkata')::date < 30 THEN 'days7To29'
-        ELSE 'days30Plus' END AS age_bucket, count(*)::int AS count
+        ELSE 'days30Plus' END AS age_bucket, count(*)::int AS count,
+      count(*) FILTER (WHERE $3::int IS NOT NULL AND
+        $2::date - (created_at AT TIME ZONE 'Asia/Kolkata')::date > $3::int)::int AS older_count
       FROM public.customers WHERE ${where.join(' AND ')} GROUP BY 1,2,3 ORDER BY 1,2,3`, params);
     return res.rows;
   }

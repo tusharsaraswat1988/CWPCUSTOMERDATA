@@ -523,6 +523,11 @@
           "source": {
             "type": "string",
             "maxLength": 120
+          },
+          "olderThanDays": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 36500
           }
         },
         "required": [
@@ -535,6 +540,7 @@
         "byStage",
         "bySource",
         "aging",
+        "olderThan",
         "converted",
         "unknownStage",
         "asOfDate",
@@ -544,7 +550,8 @@
       "supportedFilters": [
         "from",
         "to",
-        "source"
+        "source",
+        "olderThanDays"
       ],
       "pagination": null,
       "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
@@ -554,7 +561,7 @@
       ],
       "optionalResponseSections": [],
       "exampleQuestions": [
-        "How many leads converted?"
+        "How many leads are older than 14 days?"
       ],
       "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
       "implementation": "implemented",
