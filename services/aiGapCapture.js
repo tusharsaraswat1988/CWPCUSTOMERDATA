@@ -67,11 +67,16 @@ async function recordOwnerGap(db, { ownerId, businessUnitId, capability, descrip
     const unit = await c.query('SELECT id FROM public.business_units WHERE id=$1', [businessUnitId]);
     if (unit.rows.length !== 1) throw Error('Business unit unavailable');
     const category = capability.split('.')[0];
-    const name = names[capability];
+    const name = capability === 'other' ? scenario.slice(0, 220) : names[capability];
     const department = DEPARTMENTS[category] || 'General';
     const found = await c.query(
-      "SELECT id FROM public.business_capability_gaps WHERE business_unit_id=$1 AND business_title=$2 AND status NOT IN ('verified_resolved','rejected') ORDER BY created_at LIMIT 1 FOR UPDATE",
-      [businessUnitId, name]
+      `SELECT id FROM public.business_capability_gaps
+       WHERE business_unit_id=$1 AND status NOT IN ('verified_resolved','rejected')
+         AND (($3 = 'other' AND (lower(business_title)=lower($2) OR business_title='Requested AI business capability')
+              AND lower(regexp_replace(trim(example_scenario), '\\s+', ' ', 'g')) = lower($4))
+           OR ($3 <> 'other' AND business_title=$2))
+       ORDER BY created_at LIMIT 1 FOR UPDATE`,
+      [businessUnitId, name, capability, scenario]
     );
     let gapId = found.rows[0]?.id;
     if (gapId) {
