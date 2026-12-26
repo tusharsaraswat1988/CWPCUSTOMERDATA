@@ -41,7 +41,7 @@ import {
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
 import { CompactKpiStrip } from '../components/CompactKpiStrip';
-import { CustomerContextPanel } from '../components/CustomerContextPanel';
+import { ServiceJobReport } from '../components/ServiceJobReport';
 import { DCCJobDetailDrawer } from '../components/DCCJobDetailDrawer';
 
 export function classifyDccStatus(record) {
@@ -1506,52 +1506,11 @@ export default function OperationsPage() {
         }
       >
         {selectedJob ? (
-          <div className="space-y-4 text-xs">
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 gap-3 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-start">
-              <div>
-                <p className="text-[10px] font-semibold uppercase text-slate-500">Status</p>
-                <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                  <StatusBadge label={classifyServiceJobStatus(selectedJob, todayIst).label} tone={classifyServiceJobStatus(selectedJob, todayIst).tone} dot />
-                  {classifyServiceJobStatus(selectedJob, todayIst).isOverdue ? <StatusBadge label="Overdue" tone="danger" /> : null}
-                </div>
-              </div>
-              <div className="min-w-0 space-y-1 break-words text-slate-600 tabular-nums sm:text-right">
-                <p>Staff: <strong className="text-slate-900">{selectedJob.assigned_staff_name || 'Unassigned'}</strong></p>
-                <p>Time: <strong className="text-slate-900">{selectedJob.scheduled_time ? formatIstTime(selectedJob.scheduled_time, { includeSeconds: false }) : 'Flexible'}</strong></p>
-                <p>Started: {selectedJob.started_at ? formatIstDateTime(selectedJob.started_at, { includeSeconds: false }) : '—'}</p>
-                <p>Done: {selectedJob.completed_at ? formatIstDateTime(selectedJob.completed_at, { includeSeconds: false }) : '—'}</p>
-              </div>
-            </div>
-
-            {selectedJob.before_photo_url || selectedJob.after_photo_url ? (
-              <div className="grid grid-cols-2 gap-3">
-                {selectedJob.before_photo_url ? (
-                  <div>
-                    <p className="text-[11px] font-semibold text-slate-500 mb-1">Before Photo</p>
-                    <img src={selectedJob.before_photo_url} alt="Before work" className="w-full h-36 object-cover rounded-xl border border-slate-200" />
-                  </div>
-                ) : null}
-                {selectedJob.after_photo_url ? (
-                  <div>
-                    <p className="text-[11px] font-semibold text-slate-500 mb-1">After Photo</p>
-                    <img src={selectedJob.after_photo_url} alt="After work" className="w-full h-36 object-cover rounded-xl border border-slate-200" />
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-
+          <div className="space-y-3">
+            <ServiceJobReport job={selectedJob} status={classifyServiceJobStatus(selectedJob, todayIst)} overdue={classifyServiceJobStatus(selectedJob, todayIst).isOverdue}/>
             {canVerifyWork && selectedJob.status === 'completed' ? (
               <Textarea label="Verification Remarks (Optional)" rows={2} value={verifyNotes} onChange={(e) => setVerifyNotes(e.target.value)} />
             ) : null}
-
-            <CustomerContextPanel
-              customerId={selectedJob.customer_id}
-              customerNameFallback={selectedJob.customer_name}
-              customerPhoneFallback={selectedJob.customer_phone}
-              activeJob={selectedJob}
-              onAssignStaff={(j) => { setAssignModalJob(j); setAssignStaffId(''); }}
-              compact
-            />
           </div>
         ) : null}
       </Drawer>
