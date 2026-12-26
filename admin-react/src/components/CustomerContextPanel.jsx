@@ -440,7 +440,8 @@ export function CustomerContextPanel({
                 const total = Number(b.total_count ?? 0);
                 const rem = Number(b.remaining_count ?? 0);
                 const done = Math.max(0, total - rem);
-                const consList = entitlementByBookingId.get(String(b.id)) || [];
+                const canonical = entitlements.filter(e => (b.purchase_snapshot_id && String(e.purchase_snapshot_id) === String(b.purchase_snapshot_id)) || e.sale_reference === 'BOOKING:' + b.id);
+                const consList = canonical.length ? canonical.map(e => ({...e,total_qty:e.purchased_qty,canonical:true})) : (entitlementByBookingId.get(String(b.id)) || []);
                 const st = normalizeStatusText(b.status);
                 return (
                   <div key={b.id} className="space-y-0.5">
@@ -453,7 +454,7 @@ export function CustomerContextPanel({
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-600 tabular-nums">
                       <span>{safeDate(b.start_date)} – {b.end_date ? safeDate(b.end_date) : 'Open'}</span>
                       <span>{formatCurrency(b.total_amount || 0)}</span>
-                      {!isDcc && total > 0 ? (
+                      {!isDcc && total > 0 && !canonical.length && !consList.length ? (
                         <span className="text-slate-800 font-medium">{done} done · {rem} remaining / {total}</span>
                       ) : (
                         <span className="text-slate-600">Recurring daily schedule</span>
@@ -462,14 +463,14 @@ export function CustomerContextPanel({
                     {consList.length > 0 ? (
                       <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-600 tabular-nums pt-0.5">
                         {consList.map((c) => {
-                          const cIsDcc = c.service_category === 'dcc' || c.cadence_mode === 'dcc_recurring';
+                          const cIsDcc = c.service_category === 'dcc' || c.cadence_mode === 'dcc_recurring' || c.entitlement_kind === 'dcc_daily';
                           if (cIsDcc) {
                             return <span key={c.id}>{c.service_name}: recurring daily</span>;
                           }
                           const cTotal = Number(c.total_qty || 0);
                           const cDone = Number(c.consumed_qty || 0);
                           const cRes = Number(c.reserved_qty || 0);
-                          const cRem = Math.max(0, cTotal - cDone - cRes);
+                          const cRem = c.canonical ? Number(c.remaining_qty ?? 0) : Math.max(0, cTotal - cDone - cRes);
                           return (
                             <span key={c.id}>
                               {c.service_name}: <strong className="text-slate-800">{cDone}</strong> done · <strong className="text-slate-800">{cRem}</strong> left
@@ -483,13 +484,13 @@ export function CustomerContextPanel({
                 );
               })}
 
-              {activeContractEntitlements.length > 0 ? (
+              {activeContractEntitlements.some(e => !activeBookings.some(b => (b.purchase_snapshot_id && String(e.purchase_snapshot_id) === String(b.purchase_snapshot_id)) || e.sale_reference === "BOOKING:" + b.id)) ? (
                 <div className="pt-1.5 border-t border-slate-100 space-y-1">
                   <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                     Contract Entitlement Balances
                   </p>
                   <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-700 tabular-nums">
-                    {activeContractEntitlements.slice(0, 6).map((e) => (
+                    {activeContractEntitlements.filter(e => !activeBookings.some(b => (b.purchase_snapshot_id && String(e.purchase_snapshot_id) === String(b.purchase_snapshot_id)) || e.sale_reference === "BOOKING:" + b.id)).map((e) => (
                       <span key={e.id}>
                         {e.service_name || e.entitlement_kind}: <strong>{e.consumed_qty ?? 0}</strong> done · <strong>{e.remaining_qty ?? 0}</strong> left
                       </span>

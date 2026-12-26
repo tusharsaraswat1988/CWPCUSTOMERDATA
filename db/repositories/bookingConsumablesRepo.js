@@ -136,7 +136,7 @@ async function reserveCredit(bookingId, serviceId = null, client = null, opts = 
     ? ''
     : "AND (valid_until IS NULL OR valid_until >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date)";
   const runUpdate = async (svcId) => {
-    const svcFilter = svcId ? 'AND service_id = $2' : "AND service_category <> 'dcc'";
+    const svcFilter = svcId ? 'AND service_id = $2' : "AND service_category <> 'dcc' AND (SELECT count(*) FROM public.booking_consumables x WHERE x.booking_id = $1 AND x.service_category <> 'dcc') = 1";
     const params = svcId ? [bookingId, svcId] : [bookingId];
     return runner.query(
       `UPDATE public.booking_consumables
@@ -151,10 +151,7 @@ async function reserveCredit(bookingId, serviceId = null, client = null, opts = 
       params
     );
   };
-  let res = await runUpdate(serviceId);
-  if ((!res || !res.rows || res.rows.length === 0) && serviceId) {
-    res = await runUpdate(null);
-  }
+  const res = await runUpdate(serviceId);
   return res?.rows?.[0] || null;
 }
 
@@ -162,7 +159,7 @@ async function releaseReservedCredit(bookingId, serviceId = null, client = null)
   if (!bookingId) return null;
   const runner = client || db;
   const runUpdate = async (svcId) => {
-    const svcFilter = svcId ? 'AND service_id = $2' : "AND service_category <> 'dcc'";
+    const svcFilter = svcId ? 'AND service_id = $2' : "AND service_category <> 'dcc' AND (SELECT count(*) FROM public.booking_consumables x WHERE x.booking_id = $1 AND x.service_category <> 'dcc') = 1";
     const params = svcId ? [bookingId, svcId] : [bookingId];
     return runner.query(
       `UPDATE public.booking_consumables
@@ -174,10 +171,7 @@ async function releaseReservedCredit(bookingId, serviceId = null, client = null)
       params
     );
   };
-  let res = await runUpdate(serviceId);
-  if ((!res || !res.rows || res.rows.length === 0) && serviceId) {
-    res = await runUpdate(null);
-  }
+  const res = await runUpdate(serviceId);
   return res?.rows?.[0] || null;
 }
 
@@ -188,7 +182,7 @@ async function consumeReservedCredit(bookingId, serviceId = null, completedAt = 
     ? new Date(completedAt).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
     : getTodayIst();
   const runUpdate = async (svcId) => {
-    const svcFilter = svcId ? 'AND service_id = $3' : "AND service_category <> 'dcc'";
+    const svcFilter = svcId ? 'AND service_id = $3' : "AND service_category <> 'dcc' AND (SELECT count(*) FROM public.booking_consumables x WHERE x.booking_id = $1 AND x.service_category <> 'dcc') = 1";
     const params = svcId ? [bookingId, compDate, svcId] : [bookingId, compDate];
     return runner.query(
       `UPDATE public.booking_consumables
@@ -210,10 +204,7 @@ async function consumeReservedCredit(bookingId, serviceId = null, completedAt = 
       params
     );
   };
-  let res = await runUpdate(serviceId);
-  if ((!res || !res.rows || res.rows.length === 0) && serviceId) {
-    res = await runUpdate(null);
-  }
+  const res = await runUpdate(serviceId);
   return res?.rows?.[0] || null;
 }
 
@@ -221,7 +212,7 @@ async function restoreConsumedToReservedCredit(bookingId, serviceId = null, clie
   if (!bookingId) return null;
   const runner = client || db;
   const runUpdate = async (svcId) => {
-    const svcFilter = svcId ? 'AND service_id = $2' : "AND service_category <> 'dcc'";
+    const svcFilter = svcId ? 'AND service_id = $2' : "AND service_category <> 'dcc' AND (SELECT count(*) FROM public.booking_consumables x WHERE x.booking_id = $1 AND x.service_category <> 'dcc') = 1";
     const params = svcId ? [bookingId, svcId] : [bookingId];
     return runner.query(
       `UPDATE public.booking_consumables
@@ -234,10 +225,7 @@ async function restoreConsumedToReservedCredit(bookingId, serviceId = null, clie
       params
     );
   };
-  let res = await runUpdate(serviceId);
-  if ((!res || !res.rows || res.rows.length === 0) && serviceId) {
-    res = await runUpdate(null);
-  }
+  const res = await runUpdate(serviceId);
   return res?.rows?.[0] || null;
 }
 

@@ -18,6 +18,7 @@ function reviewFlags(job){
   const start=job.started_at ? Date.parse(job.started_at):NaN, end=job.completed_at?Date.parse(job.completed_at):NaN;
   const elapsed=Number.isFinite(start)&&Number.isFinite(end)&&end>=start ? Math.floor((end-start)/1000):null;
   if(complete && elapsed===null) flags.push('Actual duration unavailable or timestamps invalid');
+  if(complete && elapsed!==null && elapsed<60) flags.push('Work duration below one minute; manual review required');
   if(complete && job.proof_requirements?.required){
     for(const [field,min,label] of [['before_photos','before_min','Before photos'],['after_photos','after_min','After photos']]){
       if((Array.isArray(job[field])?job[field].length:0)<Number(job.proof_requirements[min]||0)) flags.push(label+' below recorded requirement');

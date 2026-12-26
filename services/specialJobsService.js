@@ -1105,7 +1105,9 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
       throw createHttpError(`Only an in-progress job can be completed (current status: '${lockedJob.status}')`, 409, 'INVALID_STATE');
     }
 
+    const completionKey = `consume:job:${jobId}:${new Date(lockedJob.updated_at || lockedJob.created_at || 0).getTime()}`;
     const completedRow = await r.serviceJobs.completeJob(jobId, {
+      checklistResults: payload.checklistResults && typeof payload.checklistResults === 'object' ? payload.checklistResults : null,
       afterPhotos: afterPhotoUrls,
       completedAt,
       notes: notes || null,
@@ -1133,7 +1135,7 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
         referenceType: 'service_job',
         referenceId: jobId,
         workOccurrenceId: jobId,
-        idempotencyKey: `consume:job:${jobId}`,
+        idempotencyKey: completionKey,
         actor,
         reason: isAdminManual ? `Manual completion override (${overrideReason})` : 'Special job completed',
         consumeFromReserved: true,
@@ -1147,7 +1149,7 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
         eventType: 'consume',
         quantity: 1,
         workOccurrenceId: jobId,
-        idempotencyKey: `consume:job:${jobId}`,
+        idempotencyKey: completionKey,
         actor,
         reason: isAdminManual ? `Manual completion override (${overrideReason})` : 'Special job completed',
         client
@@ -1249,6 +1251,17 @@ async function reopenSpecialJob(jobId, payload = {}, { actor = 'admin', scope = 
     const updRes = await client.query(
       `UPDATE public.service_jobs
        SET status = 'scheduled',
+           started_at = NULL,
+           enrolled_at = NULL,
+           before_photos = '[]'::jsonb,
+           after_photos = '[]'::jsonb,
+           checklist_results = NULL,
+           completion_notes = NULL,
+           start_gps_lat = NULL, start_gps_lng = NULL, start_gps_accuracy = NULL,
+           start_gps_distance_meters = NULL, start_gps_verified = NULL,
+           complete_gps_lat = NULL, complete_gps_lng = NULL, complete_gps_accuracy = NULL,
+           complete_gps_distance_meters = NULL, complete_gps_verified = NULL,
+           punch_location_status = NULL,
            completed_at = NULL,
            verified_at = NULL,
            verified_by = NULL,
@@ -1300,7 +1313,7 @@ async function reopenSpecialJob(jobId, payload = {}, { actor = 'admin', scope = 
         entityId: jobId,
         action: 'JOB_REOPENED',
         changedBy: actor,
-        beforeState: { status: lockedJob.status, completedAt: lockedJob.completed_at, verifiedAt: lockedJob.verified_at },
+        beforeState: { status: lockedJob.status, startedAt: lockedJob.started_at, completedAt: lockedJob.completed_at, verifiedAt: lockedJob.verified_at, beforePhotos: lockedJob.before_photos, afterPhotos: lockedJob.after_photos, checklistResults: lockedJob.checklist_results, startGps: {lat: lockedJob.start_gps_lat, lng: lockedJob.start_gps_lng, verified: lockedJob.start_gps_verified}, completionGps: {lat: lockedJob.complete_gps_lat, lng: lockedJob.complete_gps_lng, verified: lockedJob.complete_gps_verified} },
         afterState: { status: 'scheduled', reason: reopenReason, overrideActor: actor }
       }, client);
     }

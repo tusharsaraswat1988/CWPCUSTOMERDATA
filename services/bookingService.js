@@ -817,7 +817,7 @@ async function completeJob(arg1, arg2 = {}) {
           eventType: 'consume',
           quantity: 1,
           workOccurrenceId: job.id,
-          idempotencyKey: `consume:job:${job.id}`,
+          idempotencyKey: `consume:job:${job.id}:${new Date(job.updated_at || job.created_at || 0).getTime()}`,
           actor: staffId ? String(staffId) : (actor || 'staff'),
           reason: 'Service job completed',
           client,

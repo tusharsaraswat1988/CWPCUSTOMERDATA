@@ -477,6 +477,11 @@ async function autoVerifyExpiredJobs(client = null) {
      WHERE status = 'completed'
        AND auto_verify_at IS NOT NULL
        AND auto_verify_at <= CURRENT_TIMESTAMP
+       AND started_at IS NOT NULL AND completed_at IS NOT NULL
+       AND completed_at - started_at >= interval '1 minute'
+       AND start_gps_verified IS TRUE AND complete_gps_verified IS TRUE
+       AND jsonb_array_length(CASE WHEN jsonb_typeof(after_photos) = 'array' THEN after_photos ELSE '[]'::jsonb END) >= 1
+       AND (service_category <> 'car_wash' OR jsonb_array_length(CASE WHEN jsonb_typeof(before_photos) = 'array' THEN before_photos ELSE '[]'::jsonb END) >= 1)
      RETURNING *`
   );
   return res.rows;

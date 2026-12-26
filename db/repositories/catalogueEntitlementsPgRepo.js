@@ -961,9 +961,10 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
        WHERE purchase_snapshot_id = $1 AND ($2::uuid IS NULL OR service_id = $2::uuid)
        ORDER BY (status = 'active') DESC,
                 created_at ASC
-       LIMIT 1`,
+       LIMIT 2`,
       [snapshotId, serviceId || null]
     );
+    if (accRes.rows.length > 1) throw createConflictError('Ambiguous entitlement account for booking service', 'ENTITLEMENT_ACCOUNT_AMBIGUOUS');
     const targetAccount = accRes.rows[0];
     if (!targetAccount) {
       throw createConflictError('No matching entitlement account for booking service', 'ENTITLEMENT_ACCOUNT_NOT_FOUND');
