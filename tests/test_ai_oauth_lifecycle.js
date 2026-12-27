@@ -481,8 +481,8 @@ const ENV_KEYS = [
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
         body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'customer_record_count', arguments: {} } })
       });
-      const staleJson = await staleMcp.json();
-      assert.equal(staleJson.result?.isError, true);
+      assert.equal(staleMcp.status, 401);
+      assert.match(staleMcp.headers.get('www-authenticate'), /invalid_token/);
 
       // New rotated access token works
       const newMcp = await fetch(`${baseUrl}/api/v1/ai-gateway/mcp`, {
@@ -518,7 +518,8 @@ const ENV_KEYS = [
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rotTok.access_token}` },
         body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'customer_record_count', arguments: {} } })
       });
-      assert.equal((await revokedMcp.json()).result?.isError, true);
+      assert.equal(revokedMcp.status, 401);
+      assert.match(revokedMcp.headers.get('www-authenticate'), /invalid_token/);
 
       // Re-authorize and verify RFC 7009 revocation
       const c2 = await fetch(`${baseUrl}/api/v1/ai-oauth/authorize`, {
@@ -545,7 +546,8 @@ const ENV_KEYS = [
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t2.access_token}` },
         body: JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'customer_record_count', arguments: {} } })
       });
-      assert.equal((await afterRevMcp.json()).result?.isError, true);
+      assert.equal(afterRevMcp.status, 401);
+      assert.match(afterRevMcp.headers.get('www-authenticate'), /invalid_token/);
       console.log('PASS 5: Refresh token rotation, reuse detection & family revocation, RFC 7009 revocation');
     }
 
@@ -566,3 +568,4 @@ const ENV_KEYS = [
   console.error('FAIL test_ai_oauth_lifecycle:', err);
   process.exitCode = 1;
 });
+

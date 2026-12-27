@@ -3,8 +3,9 @@ const { randomUUID, createHash } = require('node:crypto');
 const { readJsonBody } = require('./apiResponse');
 const { executeRead, toolDefinitions, capabilityForTool, validateArguments } = require('../../services/aiReadGateway');
 const { propose, receiptStatus } = require('../../services/aiCrmActions');
-const { KINDS: mutationKinds, normalizeInput } = require('../../services/aiCrmMutations');
-const aiOAuthDiscovery = require('../../services/aiOAuthDiscovery');
+const { normalizeInput } = require('../../services/aiCrmMutations');
+const { authenticateMcp } = require('../../services/aiMcpAuth');
+const protocol = require('./aiMcpProtocol');
 
 const MUTATION_TOOLS = Object.freeze({
   prepare_customer_update: 'crm.customers.update',
@@ -77,6 +78,10 @@ function checkRateLimit(token) {
       if (now - b.start >= 60000) rateBuckets.delete(k);
     }
   }
+  if (rateBuckets.size >= 1000) {
+    const key = createHash('sha256').update(token).digest('hex').slice(0, 16);
+    if (!rateBuckets.has(key)) return false;
+  }
   const key = createHash('sha256').update(token).digest('hex').slice(0, 16);
   let bucket = rateBuckets.get(key);
   if (!bucket || now - bucket.start >= 60000) {
@@ -87,73 +92,126 @@ function checkRateLimit(token) {
   return bucket.count <= 60;
 }
 
-async function handleMcp(req, res, db, env = process.env, run = executeRead, prepare = propose, getReceipt = receiptStatus) {
+function allTools(env) {
+  const tools = [
+    ...toolDefinitions(env).map(tool => protocol.decorateTool(tool, [capabilityForTool(tool.name)])),
+    ...(env.AI_CRM_PROPOSALS_ENABLED === 'true' ? [
+      ...proposalTools().map(tool => protocol.decorateTool(tool, [CRM_TOOLS[tool.name]])),
+      ...(env.AI_CRM_MUTATIONS_ENABLED === 'true'
+        ? mutationTools().map(tool => protocol.decorateTool(tool, [MUTATION_TOOLS[tool.name]])) : []),
+      protocol.decorateTool({
+        name: 'crm_action_status',
+        description: 'Check the status and verified receipt for a previously prepared, authorized CRM action.',
+        inputSchema: { type: 'object', properties: { operationId: { type: 'string', format: 'uuid' } }, required: ['operationId'], additionalProperties: false },
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+      }, []) // Receipt authorization is record-specific in receiptStatus.
+    ] : []),
+    protocol.profileTool()
+  ];
+  return tools;
+}
+
+async function handleMcp(req, res, db, env = process.env, run = executeRead, prepare = propose, getReceipt = receiptStatus, authenticate = authenticateMcp) {
   res.setHeader('Cache-Control', 'no-store');
-  const send = (status, body) => {
-    res.writeHead(status, { 'Content-Type': 'application/json' });
+  const log = protocol.requestLog(res, env);
+  const send = (status, body, stage = 'transport') => {
+    log(stage, status);
+    res.writeHead(status, body === undefined ? {} : { 'Content-Type': 'application/json' });
     res.end(body === undefined ? undefined : JSON.stringify(body));
   };
-  if (env.AI_READ_GATEWAY_ENABLED !== 'true') return send(503, { error: 'Gateway locked' });
-  if (req.method !== 'POST') return send(405, { error: 'POST required' });
-  if (req.headers.origin && req.headers.origin !== env.AI_OWNER_ORIGIN) return send(403, { error: 'Origin denied' });
+  const authError = (code = 'invalid_token', scopes = []) => {
+    const status = code === 'insufficient_scope' ? 403 : 401;
+    res.setHeader('WWW-Authenticate', protocol.challenge(env, code, scopes));
+    return send(status, { error: code }, 'authorization');
+  };
+  if (!protocol.applyMcpCors(req, res, env)) return send(403, { error: 'Origin denied' }, 'origin');
+  if (req.method === 'OPTIONS') return send(204, undefined, 'preflight');
+  if (env.AI_READ_GATEWAY_ENABLED !== 'true') return send(503, { error: 'Gateway unavailable' }, 'readiness');
+  if (!['POST', 'GET', 'DELETE'].includes(req.method)) {
+    res.setHeader('Allow', 'GET, POST, OPTIONS');
+    return send(405, { error: 'Method not allowed' });
+  }
 
-  // Validate Bearer token format BEFORE rate-limit bucket accounting
-  const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || '');
+  const match = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.headers.authorization || '');
   if (!match) {
-    const oauthCfg = aiOAuthDiscovery.configuration(env);
-    res.setHeader('WWW-Authenticate', oauthCfg ? `Bearer resource_metadata="${oauthCfg.metadata}"` : 'Bearer');
-    return send(401, { error: 'Bearer authorization required' });
+    res.setHeader('WWW-Authenticate', protocol.challenge(env, req.headers.authorization ? 'invalid_token' : undefined));
+    return send(401, { error: 'Bearer authorization required' }, 'authorization');
   }
   if (!checkRateLimit(match[1])) {
     res.setHeader('Retry-After', '60');
-    return send(429, { error: 'Rate limit' });
+    return send(429, { error: 'Rate limit' }, 'rate_limit');
   }
 
-  let q;
-  try {
-    q = await readJsonBody(req, 8192);
-  } catch {
-    return send(400, { error: 'Invalid JSON' });
+  // Authenticate even initialize, ping, list, notification and GET/DELETE.
+  // A syntactically valid bearer is not an authenticated principal.
+  let principal;
+  try { principal = await authenticate(db, match[1], env); }
+  catch { return send(503, { error: 'Authentication service unavailable' }, 'auth_dependency'); }
+  if (!principal) return authError();
+  const version = req.headers['mcp-protocol-version'];
+  if (version && !protocol.SUPPORTED_VERSIONS.includes(version)) {
+    return send(400, { error: 'Unsupported MCP-Protocol-Version' }, 'protocol_version');
   }
+  if (req.method !== 'POST') {
+    // Stateless Streamable HTTP: no unsolicited SSE or server-side sessions.
+    res.setHeader('Allow', 'GET, POST, OPTIONS');
+    return send(405, { error: 'Standalone SSE/session termination not supported' }, 'stateless_transport');
+  }
+  const ct = req.headers['content-type'];
+  if (ct && !/^application\/json(?:\s*;|$)/i.test(ct)) return send(415, { error: 'JSON required' });
+  // JSON response transport: MCP clients advertise JSON + SSE; Accept omission
+  // is treated as ordinary HTTP */* for compatibility with existing callers.
+  const accept = req.headers.accept;
+  if (accept && !accept.split(',').some(part => {
+    const [media, ...params] = part.trim().toLowerCase().split(';');
+    return ['application/json','application/*','*/*'].includes(media.trim()) &&
+      !params.some(p => /^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(p));
+  })) return send(406, { error: 'Client must accept application/json' });
+
+  let q;
+  try { q = await readJsonBody(req, 16384); }
+  catch (err) { return send(err.statusCode === 413 ? 413 : 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }); }
   const id = q?.id ?? null;
-  const error = (code, message) => send(200, { jsonrpc: '2.0', id, error: { code, message } });
-  const result = (value) => send(200, { jsonrpc: '2.0', id, result: value });
-  if (!q || q.jsonrpc !== '2.0' || typeof q.method !== 'string' || Array.isArray(q)) return error(-32600, 'Invalid request');
-  if (q.method === 'notifications/initialized' && q.id === undefined) return send(202);
-  if (q.id === undefined) return send(202);
+  const error = (code, message) => send(200, { jsonrpc: '2.0', id, error: { code, message } }, 'rpc_error');
+  const resultStage = { initialize: 'initialize', ping: 'ping', 'tools/list': 'tool_discovery', 'tools/call': q?.params?.name === 'cwp_connected_profile' ? 'profile' : 'tool_call' };
+  const result = (value) => send(200, { jsonrpc: '2.0', id, result: value }, Object.hasOwn(resultStage, q?.method) ? resultStage[q.method] : 'rpc_result');
+  if (!protocol.validRequest(q)) return send(400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } }, 'rpc_validation');
+  if (q.id === undefined) return send(202, undefined, 'notification');
   if (q.method === 'initialize') {
+    if (typeof q.params?.protocolVersion !== 'string') return error(-32602, 'protocolVersion required');
     return result({
-      protocolVersion: ['2025-03-26', '2025-06-18', '2025-11-25'].includes(q.params?.protocolVersion) ? q.params.protocolVersion : '2025-03-26',
+      protocolVersion: protocol.SUPPORTED_VERSIONS.includes(q.params.protocolVersion) ? q.params.protocolVersion : protocol.SUPPORTED_VERSIONS[0],
       capabilities: { tools: {} },
-      serverInfo: { name: 'cwp-business', version: '1.0.0' }
+      serverInfo: { name: 'cwp-business', version: '1.1.0' }
     });
   }
   if (q.method === 'ping') return result({});
-  if (q.method === 'tools/list') {
-    return result({
-      tools: [
-        ...toolDefinitions(env),
-        ...(env.AI_CRM_PROPOSALS_ENABLED === 'true'
-          ? [
-              ...proposalTools(),
-              ...(env.AI_CRM_MUTATIONS_ENABLED === 'true' ? mutationTools() : []),
-              {
-                name: 'crm_action_status',
-                description: 'Check the status and verified execution receipt for a previously prepared CRM action.',
-                inputSchema: {
-                  type: 'object',
-                  properties: { operationId: { type: 'string', format: 'uuid' } },
-                  required: ['operationId'],
-                  additionalProperties: false
-                },
-                annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
-              }
-            ]
-          : [])
-      ]
-    });
-  }
+  if (q.method === 'tools/list') return result({ tools: allTools(env) });
   if (q.method !== 'tools/call') return error(-32601, 'Method not found');
+  const listedTool = allTools(env).find(tool => tool.name === q.params?.name);
+  if (!listedTool) return error(-32602, 'Invalid or unavailable tool');
+  const required = listedTool.securitySchemes[0].scopes;
+  if (required.some(scope => !principal.scopes.includes(scope))) {
+    return authError('insufficient_scope', [...new Set([...principal.scopes, ...required])]);
+  }
+  if (q.params.name === 'cwp_connected_profile') {
+    const a = q.params.arguments ?? {};
+    if (!a || Object.getPrototypeOf(a) !== Object.prototype || Object.keys(a).length) return error(-32602, 'Profile takes no arguments');
+    const profile = principal.profile;
+    if (!profile || typeof profile.id !== 'string' || !profile.id.trim()) return send(503, { error: 'Profile unavailable' }, 'profile');
+    return result({ content: [{ type: 'text', text: JSON.stringify(profile) }], structuredContent: profile, isError: false });
+  }
+  // Token may expire or be revoked after transport validation. Re-check
+  // before reporting a business-layer denial, without retrying any action.
+  const domainFailure = async (message) => {
+    let current;
+    try { current = await authenticate(db, match[1], env); }
+    catch { return send(503, { error: 'Authentication service unavailable' }, 'auth_dependency'); }
+    if (!current) return authError();
+    if (required.some(scope => !current.scopes.includes(scope))) return authError('insufficient_scope', [...new Set([...current.scopes, ...required])]);
+    return result({ content: [{ type: 'text', text: message }], isError: true });
+  };
+
 
   if (q.params?.name === 'crm_action_status') {
     const a = q.params.arguments;
@@ -164,7 +222,7 @@ async function handleMcp(req, res, db, env = process.env, run = executeRead, pre
       const data = await getReceipt(db, { token: match[1], operationId: a.operationId }, env);
       return result({ content: [{ type: 'text', text: JSON.stringify(data) }], isError: false });
     } catch {
-      return result({ content: [{ type: 'text', text: 'CRM action status unavailable.' }], isError: true });
+      return domainFailure('CRM action status unavailable.');
     }
   }
 
@@ -185,7 +243,7 @@ async function handleMcp(req, res, db, env = process.env, run = executeRead, pre
       return result({ content: [{ type: 'text', text: JSON.stringify(data) }], isError: false });
     } catch (err) {
       const msg = err?.code === 'DUPLICATE_CUSTOMER_PHONE' ? err.message : 'CRM proposal denied or unavailable. No business record changed.';
-      return result({ content: [{ type: 'text', text: msg }], isError: true });
+      return domainFailure(msg);
     }
   }
 
@@ -211,7 +269,7 @@ async function handleMcp(req, res, db, env = process.env, run = executeRead, pre
       return result({ content: [{ type: 'text', text: JSON.stringify(data) }], isError: false });
     } catch (err) {
       const msg = err?.code === 'DUPLICATE_CUSTOMER_PHONE' ? err.message : 'CRM proposal denied or unavailable. No customer record created.';
-      return result({ content: [{ type: 'text', text: msg }], isError: true });
+      return domainFailure(msg);
     }
   }
 
@@ -227,8 +285,9 @@ async function handleMcp(req, res, db, env = process.env, run = executeRead, pre
     const data = await run(db, { token: match[1], requestId: randomUUID(), capability: capabilityForTool(q.params.name), args: q.params.arguments }, env);
     return result({ content: [{ type: 'text', text: JSON.stringify(data) }], isError: false });
   } catch {
-    return result({ content: [{ type: 'text', text: 'CWP access denied or unavailable.' }], isError: true });
+    return domainFailure('CWP access denied or unavailable.');
   }
 }
 
-module.exports = { handleMcp };
+module.exports = { handleMcp, allTools };
+

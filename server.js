@@ -1096,6 +1096,15 @@ async function handleHttpRequest(req, res) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
 
+  const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const pathname = parsedUrl.pathname;
+
+  // Route only the MCP endpoint through its bearer-only, exact-origin policy.
+  // Generic portal preflight headers do not cover MCP protocol headers.
+  if (pathname === '/api/v1/ai-gateway/mcp') {
+    return require('./routes/v1/aiMcpGateway').handleMcp(req, res, require('./db'));
+  }
+
   // Fail-Closed Exact-Origin CORS Enforcement (ALLOWED_ORIGINS)
   const corsCheck = securityPolicyService.applyCorsHeaders(req, res);
 
@@ -1107,9 +1116,6 @@ async function handleHttpRequest(req, res) {
     res.writeHead(204);
     return res.end();
   }
-
-  const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const pathname = parsedUrl.pathname;
 
   // Lightweight Liveness endpoints (Railway / Docker / K8s probes)
   if (pathname === '/health/live' || pathname === '/healthz' || pathname === '/ping') {
@@ -2519,9 +2525,6 @@ async function handleHttpRequest(req, res) {
       repos
     });
   }
-  if (pathname === '/api/v1/ai-gateway/mcp') {
-    return require('./routes/v1/aiMcpGateway').handleMcp(req,res,require('./db'));
-  }
   if (pathname === '/api/v1/ai-gateway/read') {
     return require('./routes/v1/aiExternalRead').handleExternalRead(req,res,require('./db'));
   }
@@ -3142,5 +3145,6 @@ module.exports = {
   runDccMissedSweep,
   runAutoVerifyExpiredJobs
 };
+
 
 
