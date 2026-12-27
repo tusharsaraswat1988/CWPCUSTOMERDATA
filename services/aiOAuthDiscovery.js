@@ -32,6 +32,7 @@ function scopesForEnv(env = process.env) {
       scopes.push(...MUTATION_SCOPES);
     }
   }
+  if (env.AI_COMMUNICATION_PROPOSALS_ENABLED === 'true') scopes.push('comm.whatsapp.dispatch');
   return scopes;
 }
 

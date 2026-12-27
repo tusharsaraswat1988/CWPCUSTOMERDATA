@@ -188,6 +188,15 @@ function createCommunicationEngineService({
             body: variables?.fallbackBody || `${msgTypeRec.display_name}`,
           };
 
+      // Bind the approved template name and ordered placeholders to the encrypted queue payload.
+      // Provider template approval is distinct from internal template approval.
+      let whatsappTemplate = null;
+      if (channel === 'whatsapp' && tpl?.provider_template_id) {
+        const keys = templateRenderService.extractPlaceholders(tpl.body_template);
+        if (keys.every(k => typeof variables[k] === 'string' || typeof variables[k] === 'number')) {
+          whatsappTemplate = { name: tpl.provider_template_id, language: tpl.language || resolvedLang, parameters: keys.map(k => String(variables[k])) };
+        }
+      }
       const encryptedPayload = consentCheck.eligible
         ? commCrypto.encryptPayload({
             destinationAddress: destAddr,
@@ -196,6 +205,7 @@ function createCommunicationEngineService({
             metadata: metadata || {},
             templateKey: tpl?.template_key || null,
             providerTemplateId: tpl?.provider_template_id || null,
+            whatsappTemplate,
             dltTemplateId: tpl?.dlt_template_id || null,
           })
         : null;

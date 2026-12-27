@@ -33,6 +33,7 @@ function createAdapterRegistry({ env = process.env, overrides = {} } = {}) {
     if (providerKeyOverride && String(providerKeyOverride).startsWith('mock_')) {
       return defaultMocks[channel] || null;
     }
+    if (channel === 'whatsapp' && providerKeyOverride === 'whatsapp_bsp') return liveAdapters.whatsapp;
     if (cfg.core.mockMode) {
       return defaultMocks[channel] || null;
     }
@@ -50,9 +51,10 @@ function createAdapterRegistry({ env = process.env, overrides = {} } = {}) {
 
   function resolveWebhookAdapter(channel, providerHint = null) {
     if (overrides && overrides[channel]) return overrides[channel];
-    if (providerHint === 'resend') return liveAdapters.email;
-    if (providerHint === 'whatsapp_bsp') return liveAdapters.whatsapp;
-    if (providerHint === 'sms_dlt') return liveAdapters.sms;
+    if (channel === 'whatsapp' && commEnvConfig.readCommEnvConfig(env).whatsapp.provider === 'meta_cloud') return liveAdapters.whatsapp;
+    if (channel === 'email' && providerHint === 'resend') return liveAdapters.email;
+    if (channel === 'whatsapp' && (providerHint === 'whatsapp_bsp' || (!providerHint && commEnvConfig.readCommEnvConfig(env).whatsapp.provider === 'meta_cloud'))) return liveAdapters.whatsapp;
+    if (channel === 'sms' && providerHint === 'sms_dlt') return liveAdapters.sms;
     return resolveAdapter(channel);
   }
 

@@ -4,10 +4,11 @@ const { actionDigest, equalDigest } = require('./aiApprovalPolicy');
 const { consumeApproval } = require('./aiApprovalConsumption');
 const { normalizeIndianMobile, isValidIndianMobile } = require('../utils/phoneUtils');
 const mutations = require('./aiCrmMutations');
+const communications = require('./aiCommunicationActions');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const KINDS = { 'crm.customers.create': false, 'crm.leads.create': true };
-const supported = (kind) => Object.hasOwn(KINDS, kind) || Object.hasOwn(mutations.KINDS, kind);
+const supported = (kind) => Object.hasOwn(KINDS, kind) || Object.hasOwn(mutations.KINDS, kind) || kind === communications.KIND;
 
 function fail(message, code = 'AI_CRM_DENIED') {
   throw Object.assign(new Error(message), { code });
@@ -57,8 +58,8 @@ function buildAction(kind, unit, input) {
   };
 }
 
-async function propose(db, { token, requestId, kind, input }, env = process.env) {
-  if (env.AI_CRM_PROPOSALS_ENABLED !== 'true' || env.AI_READ_GATEWAY_ENABLED !== 'true' || !UUID.test(requestId || '') || typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token) || !supported(kind)) {
+async function propose(db, { token, requestId, kind, input, previewOnly = false }, env = process.env) {
+  if ((kind === communications.KIND ? env.AI_COMMUNICATION_PROPOSALS_ENABLED !== 'true' : env.AI_CRM_PROPOSALS_ENABLED !== 'true') || env.AI_READ_GATEWAY_ENABLED !== 'true' || !UUID.test(requestId || '') || typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token) || !supported(kind)) {
     fail('CRM proposals unavailable');
   }
   const hash = createHash('sha256').update(token).digest('hex');
@@ -73,7 +74,12 @@ async function propose(db, { token, requestId, kind, input }, env = process.env)
     if (!a) fail('Scope denied');
     const isMutation = Object.hasOwn(mutations.KINDS, kind);
     if (isMutation && env.AI_CRM_MUTATIONS_ENABLED !== 'true') fail('CRM mutations disabled');
-    const action = isMutation ? await mutations.prepare(c, kind, a.business_unit_id, input) : buildAction(kind, a.business_unit_id, input);
+    const isComm = kind === communications.KIND;
+    if (previewOnly) {
+      if (!isComm) fail('Preview unavailable');
+      return communications.preview(c,a.business_unit_id,input,env);
+    }
+    const action = isComm ? await communications.prepare(c,a.business_unit_id,input,env) : isMutation ? await mutations.prepare(c, kind, a.business_unit_id, input) : buildAction(kind, a.business_unit_id, input);
     const digest = actionDigest(action);
     const existing = await c.query(
       'SELECT o.id,o.status,p.action_digest FROM public.ai_operation_requests o JOIN public.ai_action_proposals p ON p.operation_id=o.id WHERE o.agent_id=$1 AND o.external_request_id=$2 AND p.owner_id=$3',
@@ -84,7 +90,7 @@ async function propose(db, { token, requestId, kind, input }, env = process.env)
       return { operationId: existing.rows[0].id, status: existing.rows[0].status, review: action.review };
     }
 
-    if (!isMutation && action.customer.phone) {
+    if (!isMutation && !isComm && action.customer.phone) {
       try {
         const dup = await c.query(
           'SELECT id, name, customer_code, is_lead, deleted_at FROM public.customers WHERE phone = $1 LIMIT 1',
@@ -104,12 +110,12 @@ async function propose(db, { token, requestId, kind, input }, env = process.env)
     }
 
     const op = await c.query(
-      "INSERT INTO public.ai_operation_requests(agent_id,external_request_id,business_unit_id,actor_admin_id,capability_key,business_summary,risk_level,status) VALUES($1,$2,$3,$4,$5,$6,'medium','pending_approval') RETURNING id",
-      [a.agent_id, requestId, a.business_unit_id, a.owner_id, kind, action.review.summary]
+      "INSERT INTO public.ai_operation_requests(agent_id,external_request_id,business_unit_id,actor_admin_id,capability_key,business_summary,risk_level,status) VALUES($1,$2,$3,$4,$5,$6,$7,'pending_approval') RETURNING id",
+      [a.agent_id, requestId, a.business_unit_id, a.owner_id, kind, action.review.summary, isComm ? 'high' : 'medium']
     );
     const operationId = op.rows[0].id;
     await c.query('INSERT INTO public.ai_action_proposals(operation_id,owner_id,action_payload,action_digest) VALUES($1,$2,$3::jsonb,$4)', [operationId, a.owner_id, JSON.stringify(action), digest]);
-    await c.query("INSERT INTO public.ai_operation_events(operation_id,event_kind,business_description) VALUES($1,'proposal_created','Validated CRM proposal created; no customer records changed')", [operationId]);
+    await c.query("INSERT INTO public.ai_operation_events(operation_id,event_kind,business_description) VALUES($1,'proposal_created',$2)", [operationId, isComm ? 'Validated communication proposal created; no messages sent' : 'Validated CRM proposal created; no customer records changed']);
     try {
       await c.query('UPDATE public.ai_agent_connections SET last_used_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1', [a.agent_id]);
     } catch (err) {
@@ -121,7 +127,7 @@ async function propose(db, { token, requestId, kind, input }, env = process.env)
 
 async function execute(db, { ownerId, operationId }, env = process.env, deps = {}) {
   if (env.AI_CRM_EXECUTION_ENABLED !== 'true' || !UUID.test(ownerId || '') || !UUID.test(operationId || '')) fail('CRM execution unavailable');
-  const save = deps.saveCustomer || require('./adminService').saveCustomer;
+  const save = deps.saveCustomer || ((...args) => require('./adminService').saveCustomer(...args));
   try {
     return await db.withTransaction(async (c) => {
       const policy = await c.query('SELECT locked,security_epoch FROM public.ai_owner_security_policy WHERE singleton=TRUE FOR UPDATE');
@@ -134,21 +140,27 @@ async function execute(db, { ownerId, operationId }, env = process.env, deps = {
       if (!row) fail('Proposal unavailable');
       const action = row.action_payload;
       const isMutation = Object.hasOwn(mutations.KINDS, row.capability_key);
-      if (isMutation) {
+      const isComm = row.capability_key === communications.KIND;
+      if (isComm) {
+        if (env.AI_COMMUNICATION_EXECUTION_ENABLED !== 'true' || env.AI_COMMUNICATION_PROPOSALS_ENABLED !== 'true') fail('Communication execution disabled');
+        communications.verify(action,row.business_unit_id,row.action_digest);
+      } else if (isMutation) {
         if (env.AI_CRM_MUTATIONS_ENABLED !== 'true') fail('CRM mutations disabled');
         mutations.verify(action, row.capability_key, row.business_unit_id, row.action_digest);
       } else if (!action || !equalDigest(actionDigest(action), row.action_digest) || !equalDigest(actionDigest(buildAction(row.capability_key, row.business_unit_id, Object.fromEntries(Object.entries(action.customer || {}).filter(([key]) => key !== 'isLead')))), row.action_digest)) {
         fail('Invalid proposal');
       }
       if (row.status === 'completed') {
-        const receipt = await c.query("SELECT change_summary FROM public.ai_operation_events WHERE operation_id=$1 AND event_kind='crm_executed' LIMIT 1", [operationId]);
+        const receipt = await c.query(isComm ? "SELECT change_summary FROM public.ai_operation_events WHERE operation_id=$1 AND event_kind='communication_queued' LIMIT 1" : "SELECT change_summary FROM public.ai_operation_events WHERE operation_id=$1 AND event_kind='crm_executed' LIMIT 1", [operationId]);
         if (!receipt.rows[0]) fail('Receipt unavailable');
         return { ...receipt.rows[0].change_summary, idempotentReplay: true };
       }
       if (row.status !== 'approved' || !UUID.test(row.approval_reference || '')) fail('Owner approval required');
       await consumeApproval(c, { approvalId: row.approval_reference, ownerId, operationId, action });
       let receipt;
-      if (isMutation) {
+      if (isComm) {
+        receipt = {operationId,...await communications.apply(c,action,ownerId,operationId,env,deps)};
+      } else if (isMutation) {
         receipt = { operationId, status: 'completed', ...await mutations.apply(c, action, ownerId, deps) };
       } else {
         if (action.customer.phone) await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['cwp:crm-phone:' + action.customer.phone]);
@@ -158,10 +170,14 @@ async function execute(db, { ownerId, operationId }, env = process.env, deps = {
         }
         receipt = { operationId, status: 'completed', customerId: result.customerId, customerCode: result.customerCode, isLead: action.customer.isLead };
       }
+      if (isComm) {
+        await c.query("INSERT INTO public.ai_operation_events(operation_id,event_kind,business_description,change_summary) VALUES($1,'communication_queued','Owner-approved WhatsApp dispatch queued; delivery not yet confirmed',$2::jsonb)",[operationId,JSON.stringify(receipt)]);
+      } else {
       await c.query(
         "INSERT INTO public.ai_operation_events(operation_id,event_kind,business_description,affected_entity_type,affected_entity_id,change_summary) VALUES($1,'crm_executed','Approved CRM action completed','customer',$2,$3::jsonb)",
         [operationId, receipt.customerId, JSON.stringify(receipt)]
       );
+      }
       await c.query("UPDATE public.ai_operation_requests SET status='completed',finished_at=clock_timestamp() WHERE id=$1", [operationId]);
       return receipt;
     });
@@ -180,8 +196,8 @@ async function execute(db, { ownerId, operationId }, env = process.env, deps = {
   }
 }
 
-async function receiptStatus(db, { token, operationId }, env = process.env) {
-  if (env.AI_CRM_PROPOSALS_ENABLED !== 'true' || env.AI_READ_GATEWAY_ENABLED !== 'true' || !UUID.test(operationId || '') || typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+async function receiptStatus(db, { token, operationId, expectedKind }, env = process.env) {
+  if ((env.AI_CRM_PROPOSALS_ENABLED !== 'true' && env.AI_COMMUNICATION_PROPOSALS_ENABLED !== 'true') || env.AI_READ_GATEWAY_ENABLED !== 'true' || !UUID.test(operationId || '') || typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
     fail('Receipt unavailable');
   }
   const hash = createHash('sha256').update(token).digest('hex');
@@ -189,12 +205,18 @@ async function receiptStatus(db, { token, operationId }, env = process.env) {
     const policy = await c.query('SELECT locked,security_epoch FROM public.ai_owner_security_policy WHERE singleton=TRUE FOR UPDATE');
     if (policy.rows.length !== 1 || policy.rows[0].locked !== false) fail('Gateway locked');
     const result = await c.query(
-      "SELECT o.id,o.status,o.capability_key,e.change_summary FROM public.ai_operation_requests o JOIN public.ai_action_proposals p ON p.operation_id=o.id JOIN public.ai_agent_read_tokens t ON t.agent_id=o.agent_id AND t.owner_id=p.owner_id AND t.business_unit_id=o.business_unit_id JOIN public.ai_agent_connections a ON a.id=t.agent_id JOIN public.admin_users u ON u.id=t.owner_id JOIN public.ai_capabilities k ON k.capability_key=o.capability_key LEFT JOIN public.ai_operation_events e ON e.operation_id=o.id AND e.event_kind='crm_executed' WHERE o.id=$1 AND t.token_hash=$2 AND t.independently_authorized AND t.security_epoch=$3 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND a.status='active' AND a.read_enabled AND a.verified_owner_auth AND a.permission_scopes ? o.capability_key AND ((t.auth_mode='temporary_bearer' AND t.oauth_grant_id IS NULL) OR (t.auth_mode='oauth_access' AND EXISTS(SELECT 1 FROM public.ai_oauth_grants g JOIN public.ai_oauth_clients oc ON oc.client_id=g.client_id WHERE g.id=t.oauth_grant_id AND g.agent_id=t.agent_id AND g.owner_id=t.owner_id AND g.business_unit_id=t.business_unit_id AND g.security_epoch=t.security_epoch AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AND oc.revoked_at IS NULL AND g.scopes ? o.capability_key))) AND u.is_active AND u.role='superadmin' AND k.execution_enabled AND k.lifecycle='available' LIMIT 1",
+      "SELECT o.id,o.status,o.capability_key,e.change_summary FROM public.ai_operation_requests o JOIN public.ai_action_proposals p ON p.operation_id=o.id JOIN public.ai_agent_read_tokens t ON t.agent_id=o.agent_id AND t.owner_id=p.owner_id AND t.business_unit_id=o.business_unit_id JOIN public.ai_agent_connections a ON a.id=t.agent_id JOIN public.admin_users u ON u.id=t.owner_id JOIN public.ai_capabilities k ON k.capability_key=o.capability_key LEFT JOIN public.ai_operation_events e ON e.operation_id=o.id AND e.event_kind IN ('crm_executed','communication_queued') WHERE o.id=$1 AND t.token_hash=$2 AND t.independently_authorized AND t.security_epoch=$3 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND a.status='active' AND a.read_enabled AND a.verified_owner_auth AND a.permission_scopes ? o.capability_key AND ((t.auth_mode='temporary_bearer' AND t.oauth_grant_id IS NULL) OR (t.auth_mode='oauth_access' AND EXISTS(SELECT 1 FROM public.ai_oauth_grants g JOIN public.ai_oauth_clients oc ON oc.client_id=g.client_id WHERE g.id=t.oauth_grant_id AND g.agent_id=t.agent_id AND g.owner_id=t.owner_id AND g.business_unit_id=t.business_unit_id AND g.security_epoch=t.security_epoch AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AND oc.revoked_at IS NULL AND g.scopes ? o.capability_key))) AND u.is_active AND u.role='superadmin' AND k.execution_enabled AND k.lifecycle='available' LIMIT 1",
       [operationId, hash, policy.rows[0].security_epoch]
     );
     const row = result.rows[0];
-    if (!row || !supported(row.capability_key)) fail('Receipt unavailable');
+    if (!row || !supported(row.capability_key) || (expectedKind && row.capability_key!==expectedKind)) fail('Receipt unavailable');
     if (row.status === 'completed' && !row.change_summary) fail('Receipt unavailable');
+    if (row.capability_key === communications.KIND) {
+      if (env.AI_COMMUNICATION_PROPOSALS_ENABLED !== 'true') fail('Communication status unavailable');
+      const ids = row.change_summary?.messages?.map(m=>m.messageId) || [];
+      const statuses = ids.length ? await c.query("SELECT id,status FROM public.communication_messages WHERE id=ANY($1::uuid[]) AND business_unit_id=(SELECT business_unit_id FROM public.ai_operation_requests WHERE id=$2)",[ids,operationId]) : {rows:[]};
+      return {operationId:row.id,status:row.status,...(row.status==='completed'?{receipt:row.change_summary,delivery:statuses.rows}:{})};
+    }
     return { operationId: row.id, status: row.status, ...(row.status === 'completed' ? { receipt: row.change_summary } : {}) };
   });
 }

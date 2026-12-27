@@ -6,6 +6,7 @@ const { propose, receiptStatus } = require('../../services/aiCrmActions');
 const { normalizeInput } = require('../../services/aiCrmMutations');
 const { authenticateMcp } = require('../../services/aiMcpAuth');
 const protocol = require('./aiMcpProtocol');
+const comm = require('../../services/aiCommunicationActions');
 
 const MUTATION_TOOLS = Object.freeze({
   prepare_customer_update: 'crm.customers.update',
@@ -92,6 +93,15 @@ function checkRateLimit(token) {
   return bucket.count <= 60;
 }
 
+function communicationTools() {
+  const audience = {purpose:{type:'string',enum:Object.keys(comm.PURPOSES)},customerCodes:{type:'array',items:{type:'string'},maxItems:comm.MAX},customerName:{type:'string',maxLength:120},routeName:{type:'string',maxLength:120},audience:{type:'string',enum:['all_active','never_booked','no_active_booking']},fromDate:{type:'string',format:'date'},toDate:{type:'string',format:'date'},offerTitle:{type:'string',maxLength:120},language:{type:'string',enum:['en','hi']}};
+  return [
+    {name:'preview_whatsapp_audience',description:'Preview an exact scoped WhatsApp audience, business-derived message content, exclusions and readiness. Never sends. Payment thanks and wash completion require an explicit date range.',inputSchema:{type:'object',properties:audience,required:['purpose'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
+    {name:'prepare_whatsapp_dispatch',description:'Prepare exact validated WhatsApp messages for independent owner approval. No provider call. Use preview first; campaign must specify its audience. Returns approval operation ID.',inputSchema:{type:'object',properties:{...audience,requestId:{type:'string',format:'uuid'}},required:['purpose','requestId'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
+    {name:'whatsapp_dispatch_status',description:'Check queued and actual provider delivery status of an owner-approved WhatsApp operation. Never sends.',inputSchema:{type:'object',properties:{operationId:{type:'string',format:'uuid'}},required:['operationId'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}}
+  ].map(t=>protocol.decorateTool(t,[comm.KIND]));
+}
+
 function allTools(env) {
   const tools = [
     ...toolDefinitions(env).map(tool => protocol.decorateTool(tool, [capabilityForTool(tool.name)])),
@@ -106,6 +116,7 @@ function allTools(env) {
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
       }, []) // Receipt authorization is record-specific in receiptStatus.
     ] : []),
+    ...(env.AI_COMMUNICATION_PROPOSALS_ENABLED === 'true' ? communicationTools() : []),
     protocol.profileTool()
   ];
   return tools;
@@ -212,6 +223,27 @@ async function handleMcp(req, res, db, env = process.env, run = executeRead, pre
     return result({ content: [{ type: 'text', text: message }], isError: true });
   };
 
+
+  if (['preview_whatsapp_audience','prepare_whatsapp_dispatch','whatsapp_dispatch_status'].includes(q.params?.name)) {
+    const a=q.params.arguments, preview=q.params.name==='preview_whatsapp_audience';
+    if (!a || Object.getPrototypeOf(a)!==Object.prototype) return error(-32602,'Invalid communication arguments');
+    if (q.params.name==='whatsapp_dispatch_status') {
+      if (Object.keys(a).length!==1 || !UUID.test(a.operationId||'')) return error(-32602,'Invalid communication receipt');
+      try {
+        const data=await getReceipt(db,{token:match[1],operationId:a.operationId,expectedKind:comm.KIND},env);
+        return result({content:[{type:'text',text:JSON.stringify(data)}],isError:false});
+      } catch { return domainFailure('Communication status unavailable.'); }
+    }
+    try {
+      const {requestId,...fields}=a;
+      if ((!preview && !UUID.test(requestId||'')) || (preview && requestId!==undefined)) return error(-32602,'Invalid request ID');
+      const input=comm.normalizeInput(fields);
+      const data=await prepare(db,{token:match[1],requestId:preview?randomUUID():requestId,kind:comm.KIND,input,previewOnly:preview},env);
+      return result({content:[{type:'text',text:JSON.stringify(data)}],isError:false});
+    } catch(err) {
+      return domainFailure(err?.code==='AI_COMMUNICATION_DENIED'?err.message:'Communication request denied or unavailable. No message sent.');
+    }
+  }
 
   if (q.params?.name === 'crm_action_status') {
     const a = q.params.arguments;

@@ -21,7 +21,7 @@ async function reviewProposal(db, auth, operationId) {
               WHERE ap.id::text=o.approval_reference AND h.operation_id=o.id AND h.security_epoch=sp.security_epoch
                 AND ap.consumed_at IS NULL AND ap.expires_at>clock_timestamp()
             ) ELSE NULL END AS approval_valid,
-            (SELECT e.change_summary FROM public.ai_operation_events e WHERE e.operation_id=o.id AND e.event_kind='crm_executed' ORDER BY e.id DESC LIMIT 1) AS receipt
+            (SELECT e.change_summary FROM public.ai_operation_events e WHERE e.operation_id=o.id AND e.event_kind IN ('crm_executed','communication_queued') ORDER BY e.id DESC LIMIT 1) AS receipt
      FROM public.ai_action_proposals p
      JOIN public.ai_operation_requests o ON o.id=p.operation_id
      JOIN public.admin_users u ON u.id=p.owner_id
@@ -45,7 +45,7 @@ async function reviewProposal(db, auth, operationId) {
   } catch {}
   const approvalValid = p.status === 'approved' ? p.approval_valid === true : null;
   const approvalExpired = p.status === 'approved' && p.approval_valid === false;
-  const capabilityPermitted = ['crm.customers.create', 'crm.leads.create'].includes(p.capability_key) ||
+  const capabilityPermitted = (p.capability_key === 'comm.whatsapp.dispatch' && process.env.AI_COMMUNICATION_PROPOSALS_ENABLED === 'true' && process.env.AI_COMMUNICATION_EXECUTION_ENABLED === 'true') || ['crm.customers.create', 'crm.leads.create'].includes(p.capability_key) ||
     (process.env.AI_CRM_MUTATIONS_ENABLED === 'true' && Object.hasOwn(require('./aiCrmMutations').KINDS, p.capability_key));
   const isTerminal = p.status === 'completed' || p.status === 'blocked' || p.status === 'failed';
 

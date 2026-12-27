@@ -33,17 +33,19 @@ function classify(key, row, context, env) {
   const read = Object.hasOwn(DEFINITIONS, key);
   const detail = DETAIL_SCOPES.has(key);
   const mutation = Object.hasOwn(KINDS, key);
-  const proposal = CREATION.has(key) || mutation;
+  const communication = key === 'comm.whatsapp.dispatch';
+  const proposal = CREATION.has(key) || mutation || communication;
   const implemented = read || proposal;
   const registered = !!row;
   const registryEnabled = registered && row.lifecycle === 'available' && row.execution_enabled === true;
   const configured = env.AI_READ_GATEWAY_ENABLED === 'true' && (
     (read && (!detail || env.AI_DETAILED_READ_ENABLED === 'true')) ||
-    (proposal && env.AI_CRM_PROPOSALS_ENABLED === 'true' && (!mutation || env.AI_CRM_MUTATIONS_ENABLED === 'true'))
+    (communication && env.AI_COMMUNICATION_PROPOSALS_ENABLED === 'true') ||
+    (proposal && !communication && env.AI_CRM_PROPOSALS_ENABLED === 'true' && (!mutation || env.AI_CRM_MUTATIONS_ENABLED === 'true'))
   );
   const authorized = !!(context.connectionAuthorized && context.scopes.includes(key));
   const canUse = implemented && registryEnabled && configured && authorized && !context.locked;
-  const canExecute = proposal && canUse && env.AI_CRM_EXECUTION_ENABLED === 'true' && env.AI_APPROVAL_UI_ENABLED === 'true' && context.hasPasskey;
+  const canExecute = proposal && canUse && (!communication || env.AI_COMMUNICATION_EXECUTION_ENABLED === 'true') && env.AI_CRM_EXECUTION_ENABLED === 'true' && env.AI_APPROVAL_UI_ENABLED === 'true' && context.hasPasskey;
   const state = !implemented
     ? 'not_implemented'
     : !registered
@@ -109,7 +111,7 @@ async function capabilityStatus(db, ownerId, env = process.env) {
     ),
     db.query('SELECT locked FROM public.ai_owner_security_policy WHERE singleton=TRUE'),
     db.query(
-      "SELECT o.capability_key,MAX(o.finished_at) AS last_success_at,COUNT(DISTINCT o.id)::integer AS success_count FROM public.ai_operation_requests o JOIN public.ai_agent_connections a ON a.id=o.agent_id JOIN public.ai_operation_events e ON e.operation_id=o.id AND e.event_kind IN ('read_completed','crm_executed') WHERE o.actor_admin_id=$1 AND a.provider_code='openai_chatgpt' AND o.status='completed' GROUP BY o.capability_key",
+      "SELECT o.capability_key,MAX(o.finished_at) AS last_success_at,COUNT(DISTINCT o.id)::integer AS success_count FROM public.ai_operation_requests o JOIN public.ai_agent_connections a ON a.id=o.agent_id JOIN public.ai_operation_events e ON e.operation_id=o.id AND e.event_kind IN ('read_completed','crm_executed','communication_queued') WHERE o.actor_admin_id=$1 AND a.provider_code='openai_chatgpt' AND o.status='completed' GROUP BY o.capability_key",
       [ownerId]
     ),
     db.query('SELECT EXISTS(SELECT 1 FROM public.ai_owner_credentials WHERE owner_id=$1 AND revoked_at IS NULL) AS active', [ownerId])
@@ -124,7 +126,7 @@ async function capabilityStatus(db, ownerId, env = process.env) {
   };
   const entries = new Map(registry.rows.map((r) => [r.capability_key, r]));
   const successes = new Map(success.rows.map((r) => [r.capability_key, r]));
-  const allKeys = new Set([...entries.keys(), ...Object.keys(DEFINITIONS), ...CREATION, ...Object.keys(KINDS)]);
+  const allKeys = new Set([...entries.keys(), ...Object.keys(DEFINITIONS), ...CREATION, ...Object.keys(KINDS),'comm.whatsapp.dispatch']);
 
   return {
     capabilities: [...allKeys].map((key) => {

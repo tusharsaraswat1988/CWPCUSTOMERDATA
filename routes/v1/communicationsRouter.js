@@ -105,6 +105,12 @@ async function handleCommunicationsRoute({ method, subPath, query, req, res, aut
   // =========================================================================
   // 1. Public Signed Provider Webhooks (No admin session; HMAC-verified)
   // =========================================================================
+  if (method === 'GET' && subPath === '/webhooks/whatsapp') {
+    const challenge = require('../../services/communications/adapters/whatsappBspAdapter').verifyMetaChallenge(query);
+    if (challenge === null) return sendError(res, 'Invalid webhook verification', 403, 'WEBHOOK_VERIFICATION_FAILED');
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(challenge);
+  }
   const webhookMatch = method === 'POST' && subPath.match(/^\/webhooks\/([^/]+)$/);
   if (webhookMatch) {
     const channelParam = decodeURIComponent(webhookMatch[1]).toLowerCase();

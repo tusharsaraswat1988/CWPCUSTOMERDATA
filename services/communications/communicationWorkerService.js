@@ -192,6 +192,11 @@ function createCommunicationWorkerService({
         });
       }
 
+      if (String(claimedMsg.message_type||'').startsWith('ai.whatsapp.')) {
+        let valid = false;
+        try { valid = await require('../aiCommunicationActions').validateQueued(db,claimedMsg,decrypted,env); } catch {}
+        if (!valid) return commRepo.persistWorkerSendOutcome({messageId:claimedMsg.id,workerId,outcome:'suppressed',acceptanceState:'none',errorCode:'AI_MESSAGE_STALE_OR_DENIED',errorMessage:'Approved audience, consent, source facts or security policy no longer valid'});
+      }
       const adapter = adapterRegistry.resolveAdapter(claimedMsg.channel, claimedMsg.provider_key);
       if (!adapter) {
         return await commRepo.persistWorkerSendOutcome({
@@ -216,6 +221,7 @@ function createCommunicationWorkerService({
         subject: decrypted.subject || null,
         body: decrypted.body || '',
         metadata: decrypted.metadata || {},
+        whatsappTemplate: decrypted.whatsappTemplate || null,
       });
 
       const receiptWaitSeconds = getReceiptWaitSeconds(claimedMsg, env);
@@ -342,6 +348,32 @@ function createCommunicationWorkerService({
       throw err;
     }
 
+    if (typeof adapter.mapWebhookEvents === 'function') {
+      const results = [];
+      for (const mapped of adapter.mapWebhookEvents(payload)) {
+        const msg = await commRepo.findMessageByProviderRef({ providerKey: adapter.providerKey, providerMessageId: mapped.providerMessageId });
+        if (msg && msg.channel === 'whatsapp') results.push(await applyMappedWebhookToMessage(msg, adapter, mapped, { status: mapped.status, providerEventId: mapped.providerEventId }));
+      }
+      let optOutCount=0;
+      const unit=process.env.WHATSAPP_BUSINESS_UNIT_ID || process.env.AI_CONNECTION_UNIT_ID;
+      if (typeof adapter.mapOptOuts==='function' && /^[0-9a-f-]{36}$/i.test(unit||'')) {
+        for (const phone of adapter.mapOptOuts(payload)) {
+          // Verified Meta sender only. Scope by configured CWP BU; never disable transactional eligibility.
+          optOutCount+=await db.withTransaction(async tx=>{
+            const matches=await tx.query("SELECT id,city_id FROM public.customers WHERE business_unit_id=$1 AND deleted_at IS NULL AND merged_at IS NULL AND NOT is_lead AND (regexp_replace(phone,'[^0-9]','','g')=$2 OR ($2 LIKE '91%' AND regexp_replace(phone,'[^0-9]','','g')=substring($2 from 3))) FOR UPDATE",[unit,phone]);
+            let changed=0;
+            for (const customer of matches.rows) {
+              const pref=await commRepo.getPreference({partyType:'customer',partyId:customer.id},tx);
+              if (pref?.marketing_opt_out===true) continue;
+              await commRepo.upsertPreference({partyType:'customer',partyId:customer.id,businessUnitId:unit,cityId:customer.city_id,preferredLanguage:pref?.preferred_language||'en',smsOptIn:pref?.sms_opt_in===true,whatsappOptIn:pref?.whatsapp_opt_in===true,emailOptIn:pref?.email_opt_in===true,marketingOptIn:false,marketingOptOut:true,marketingOptOutReason:'WhatsApp recipient STOP',consentSource:'whatsapp_webhook',actor:'webhook:whatsapp_bsp'},tx);
+              changed++;
+            }
+            return changed;
+          });
+        }
+      }
+      return { processed: true, eventCount: results.length, optOutCount };
+    }
     const mapped = adapter.mapWebhookEvent(payload);
     if (!mapped.providerMessageId) {
       return { processed: false, reason: 'missing_provider_message_id', mapped };
