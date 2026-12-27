@@ -1,6 +1,7 @@
 'use strict';
 const { randomBytes, createHash } = require('node:crypto');
 const { challengeHash, equalDigest } = require('./aiApprovalPolicy');
+const { scopesForEnv } = require('./aiOAuthDiscovery');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function config(env = process.env) {
@@ -8,17 +9,15 @@ function config(env = process.env) {
   return env.AI_READ_GATEWAY_ENABLED === 'true' && UUID.test(c.ownerId || '') && UUID.test(c.unitId || '') && /^[a-f0-9]{64}$/.test(c.proofHash || '') && Date.parse(c.expiresAt) > Date.now() ? c : null;
 }
 
-const BASE_SCOPES = ['crm.records.count', 'crm.leads.count', 'ops.bookings.count', 'ops.jobs.count', 'ops.staff.count', 'crm.customers.active.count', 'ops.bookings.active.count', 'ops.jobs.today.count'];
-const DETAIL_SCOPES = ['crm.customers.search', 'crm.customers.detail', 'crm.leads.pipeline', 'ops.jobs.today.summary'];
-const PROPOSAL_SCOPES = ['crm.customers.create', 'crm.leads.create'];
-const MUTATION_SCOPES = ['crm.customers.update', 'crm.leads.update', 'crm.leads.convert'];
-
 function grantedScopes(env, body) {
-  const allowed = [...BASE_SCOPES];
-  if (env.AI_DETAILED_READ_ENABLED === 'true' && body.confirmDetailed === true) allowed.push(...DETAIL_SCOPES);
-  if (env.AI_CRM_PROPOSALS_ENABLED === 'true' && body.confirmProposals === true) allowed.push(...PROPOSAL_SCOPES);
-  if (env.AI_CRM_PROPOSALS_ENABLED === 'true' && env.AI_CRM_MUTATIONS_ENABLED === 'true' && body.confirmProposals === true && body.confirmMutations === true) allowed.push(...MUTATION_SCOPES);
-  return allowed;
+  // Use the same registry as OAuth discovery and grant validation; flags and
+  // explicit owner opt-ins still both apply.
+  return scopesForEnv({
+    ...env,
+    AI_DETAILED_READ_ENABLED: env.AI_DETAILED_READ_ENABLED === 'true' && body.confirmDetailed === true ? 'true' : 'false',
+    AI_CRM_PROPOSALS_ENABLED: env.AI_CRM_PROPOSALS_ENABLED === 'true' && body.confirmProposals === true ? 'true' : 'false',
+    AI_CRM_MUTATIONS_ENABLED: env.AI_CRM_MUTATIONS_ENABLED === 'true' && body.confirmProposals === true && body.confirmMutations === true ? 'true' : 'false'
+  });
 }
 
 async function readiness(db, ownerId, env = process.env) {
@@ -67,3 +66,4 @@ async function activate(db, ownerId, body, env = process.env) {
 }
 
 module.exports = { config, readiness, activate, grantedScopes };
+

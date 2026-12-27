@@ -5,13 +5,38 @@ const securityPolicyService = require('../../services/securityPolicyService');
 const orgScopeService = require('../../services/orgScopeService');
 const aiOAuthService = require('../../services/aiOAuthService');
 const defaultDb = require('../../db');
+const { randomUUID } = require('node:crypto');
 
 function sendOAuthJson(res, statusCode, body) {
+  if (process.env.AI_MCP_DIAGNOSTICS_ENABLED === 'true') {
+    const path = String(res.req?.url || '').split('?')[0];
+    const stages = {
+      '/api/v1/ai-oauth/register': 'client_registration',
+      '/api/v1/ai-oauth/token': 'token_exchange',
+      '/api/v1/ai-oauth/revoke': 'revocation',
+      '/api/v1/ai-oauth/authorize': 'authorization'
+    };
+    if (Object.hasOwn(stages, path)) {
+      console.info(JSON.stringify({ event: 'cwp_oauth_request', requestId: res.getHeader('X-CWP-MCP-Request-Id'), stage: stages[path], status: statusCode }));
+    }
+  }
   if (res.headersSent || res.writableEnded) return;
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Pragma', 'no-cache');
   res.writeHead(statusCode, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body));
+}
+
+function sendOAuthFailure(res, err) {
+  if (err?.oauthError) return sendOAuthJson(res, err.statusCode || 400, {
+    error: err.oauthError, error_description: err.message
+  });
+  if ([400, 413].includes(err?.statusCode)) return sendOAuthJson(res, err.statusCode, {
+    error: 'invalid_request', error_description: 'Invalid request body'
+  });
+  // A DB/service failure is not an invalid grant. Never expose SQL errors,
+  // underlying exception details or secrets to the OAuth client.
+  return sendOAuthJson(res, 503, { error: 'server_error', error_description: 'Authorization service temporarily unavailable' });
 }
 
 function readRawBody(req, maxBytes = 32768) {
@@ -88,6 +113,7 @@ async function handleOAuthRoute(req, res, parsedUrl, { db = defaultDb, resolveAd
   const pathname = parsedUrl.pathname;
   const method = String(req.method || 'GET').toUpperCase();
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-CWP-MCP-Request-Id', randomUUID());
 
   // 1. RFC 7591 Dynamic Client Registration
   if (pathname === '/api/v1/ai-oauth/register') {
@@ -97,10 +123,7 @@ async function handleOAuthRoute(req, res, parsedUrl, { db = defaultDb, resolveAd
       const client = await aiOAuthService.registerClient(db, body);
       return sendOAuthJson(res, 201, client);
     } catch (err) {
-      return sendOAuthJson(res, err.statusCode || 400, {
-        error: err.oauthError || 'invalid_client_metadata',
-        error_description: err.message
-      });
+      return sendOAuthFailure(res, err);
     }
   }
 
@@ -112,10 +135,7 @@ async function handleOAuthRoute(req, res, parsedUrl, { db = defaultDb, resolveAd
       const tokenPayload = await aiOAuthService.exchangeToken(db, body);
       return sendOAuthJson(res, 200, tokenPayload);
     } catch (err) {
-      return sendOAuthJson(res, err.statusCode || 400, {
-        error: err.oauthError || 'invalid_grant',
-        error_description: err.message
-      });
+      return sendOAuthFailure(res, err);
     }
   }
 
@@ -127,10 +147,7 @@ async function handleOAuthRoute(req, res, parsedUrl, { db = defaultDb, resolveAd
       await aiOAuthService.revokeToken(db, body);
       return sendOAuthJson(res, 200, { revoked: true });
     } catch (err) {
-      return sendOAuthJson(res, err.statusCode || 400, {
-        error: err.oauthError || 'invalid_request',
-        error_description: err.message
-      });
+      return sendOAuthFailure(res, err);
     }
   }
 
@@ -179,3 +196,4 @@ async function handleOAuthRoute(req, res, parsedUrl, { db = defaultDb, resolveAd
 }
 
 module.exports = { handleOAuthRoute };
+

@@ -5,13 +5,13 @@ const BASE_SCOPES = Object.freeze([
   'crm.leads.count',
   'ops.bookings.count',
   'ops.jobs.count',
-  'ops.staff.count'
+  'ops.staff.count',
+  'crm.customers.active.count',
+  'ops.bookings.active.count',
+  'ops.jobs.today.count'
 ]);
 
 const EXTENDED_READ_SCOPES = Object.freeze([
-  'crm.customers.active.count',
-  'ops.bookings.active.count',
-  'ops.jobs.today.count',
   'crm.customers.search',
   'crm.customers.detail',
   'crm.leads.pipeline',
@@ -115,3 +115,4 @@ function handleAuthorizationServerMetadata(req, res, env = process.env) {
 }
 
 module.exports = { configuration, handleDiscovery, handleAuthorizationServerMetadata, scopesForEnv };
+

@@ -7,10 +7,7 @@ const { authenticationOptions, verifyOwnerAssertion } = require('./aiPasskeyVeri
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ALLOWED_REDIRECT_HOSTS = new Set(['chatgpt.com', 'chat.openai.com', 'platform.openai.com']);
-const BASE_READ_SCOPES = ['crm.records.count', 'crm.leads.count', 'ops.bookings.count', 'ops.jobs.count', 'ops.staff.count', 'crm.customers.active.count', 'ops.bookings.active.count', 'ops.jobs.today.count'];
-const DETAIL_SCOPES = ['crm.customers.search', 'crm.customers.detail', 'crm.leads.pipeline', 'ops.jobs.today.summary'];
-const PROPOSAL_SCOPES = ['crm.customers.create', 'crm.leads.create'];
-const MUTATION_SCOPES = ['crm.customers.update', 'crm.leads.update', 'crm.leads.convert'];
+
 
 function oauthError(code, description, statusCode = 400) {
   const err = new Error(description || code);
@@ -81,13 +78,7 @@ function validateRedirectUri(rawUri, env = process.env) {
 }
 
 function enabledScopes(env = process.env) {
-  const scopes = [...BASE_READ_SCOPES];
-  if (env.AI_DETAILED_READ_ENABLED === 'true') scopes.push(...DETAIL_SCOPES);
-  if (env.AI_CRM_PROPOSALS_ENABLED === 'true') {
-    scopes.push(...PROPOSAL_SCOPES);
-    if (env.AI_CRM_MUTATIONS_ENABLED === 'true') scopes.push(...MUTATION_SCOPES);
-  }
-  return scopes;
+  return aiOAuthDiscovery.scopesForEnv(env);
 }
 
 function parseScopeList(rawScope) {
@@ -186,6 +177,9 @@ async function validateAuthorizeParams(db, params = {}, env = process.env) {
     throw oauthError('invalid_target', 'Requested resource does not match CWP MCP gateway resource');
   }
   const requested = parseScopeList(params.scope);
+  if (requested.some(scope => !cfg.scopesSupported.includes(scope))) {
+    throw oauthError('invalid_scope', 'Unsupported requested scope');
+  }
   const state = typeof params.state === 'string' && params.state.length <= 512 ? params.state : '';
 
   return {
@@ -256,9 +250,9 @@ async function getConsentContext(db, ownerId, queryParams = {}, env = process.en
 
 function resolveAuthorizedScopes(requestedInput, env = process.env) {
   const allowed = new Set(enabledScopes(env));
-  const selected = parseScopeList(requestedInput).filter((s) => allowed.has(s));
-  if (!selected.length) {
-    return ['crm.records.count'];
+  const selected = parseScopeList(requestedInput);
+  if (!selected.length || selected.some(s => !allowed.has(s))) {
+    throw oauthError('invalid_scope', 'Select at least one enabled permission');
   }
   return selected;
 }
@@ -274,7 +268,7 @@ async function beginConsentPasskey(db, authContext, body = {}, env = process.env
   if (!UUID.test(body.businessUnitId || '')) {
     throw oauthError('invalid_request', 'Valid businessUnitId is required');
   }
-  const scopes = resolveAuthorizedScopes(body.scopes || validated.requestedScopes, env);
+  const scopes = resolveAuthorizedScopes(body.scopes, env);
   if (validated.requestedScopes.length && scopes.some(scope=>!validated.requestedScopes.includes(scope))) throw oauthError('invalid_scope', 'Selected permissions exceed the OAuth request');
   const action = {
     kind: 'oauth_authorize',
@@ -326,7 +320,7 @@ async function issueAuthorizationCode(db, authContext, body = {}, env = process.
   if (!UUID.test(body.businessUnitId || '')) {
     throw oauthError('invalid_request', 'Valid businessUnitId is required');
   }
-  const scopes = resolveAuthorizedScopes(body.scopes || validated.requestedScopes, env);
+  const scopes = resolveAuthorizedScopes(body.scopes, env);
   if (validated.requestedScopes.length && scopes.some(scope=>!validated.requestedScopes.includes(scope))) throw oauthError('invalid_scope', 'Selected permissions exceed the OAuth request');
   const action = {
     kind: 'oauth_authorize',
@@ -487,7 +481,7 @@ async function exchangeToken(db, params = {}, env = process.env) {
       if (!authCode || !safeEqualString(verifierChallenge, authCode.code_challenge)) {
         return { error: oauthError('invalid_grant', 'Authorization code is invalid, expired, or PKCE verification failed') };
       }
-      if (params.resource && params.resource !== authCode.resource) {
+      if (authCode.resource !== cfg.resource || (params.resource && params.resource !== authCode.resource)) {
         return { error: oauthError('invalid_target', 'Resource mismatch') };
       }
       const ownerRes = await c.query("SELECT id FROM public.admin_users WHERE id=$1 AND is_active AND role='superadmin' FOR UPDATE", [authCode.owner_id]);
@@ -589,6 +583,7 @@ async function exchangeToken(db, params = {}, env = process.env) {
       if (params.client_id && params.client_id !== row.client_id) {
         return { error: oauthError('invalid_grant', 'Client mismatch') };
       }
+      await verifyClientAuth(c, row.client_id, params.client_secret);
       if (row.rotated_at !== null) {
         // Refresh token reuse detected — revoke entire grant family persistently
         reuseGrantId = row.grant_id;
@@ -619,7 +614,13 @@ async function exchangeToken(db, params = {}, env = process.env) {
         return { error: oauthError('invalid_grant', 'OAuth grant is locked, revoked, expired, or epoch-invalidated') };
       }
 
-      await verifyClientAuth(c, row.client_id, params.client_secret);
+      if (params.scope !== undefined) {
+        const requestedScopes = parseScopeList(params.scope);
+        const existingScopes = new Set(Array.isArray(row.scopes) ? row.scopes : []);
+        if (requestedScopes.length !== existingScopes.size || requestedScopes.some(scope => !existingScopes.has(scope))) {
+          return { error: oauthError('invalid_scope', 'Refresh scope must match the existing grant; reauthorize to change permissions') };
+        }
+      }
 
       await c.query('UPDATE public.ai_oauth_refresh_tokens SET rotated_at=clock_timestamp() WHERE token_hash=$1', [tokenHash]);
       await c.query('UPDATE public.ai_agent_read_tokens SET revoked_at=clock_timestamp() WHERE oauth_grant_id=$1 AND revoked_at IS NULL', [row.grant_id]);
@@ -712,3 +713,4 @@ module.exports = {
   exchangeToken,
   revokeToken
 };
+

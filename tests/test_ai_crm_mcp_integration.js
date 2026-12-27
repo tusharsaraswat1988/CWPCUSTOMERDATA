@@ -9,7 +9,7 @@ let preparations=0,receipts=0;
 async function call(method,params={},e=env){
  const req={method:'POST',headers:{authorization:'Bearer '+token},body:{jsonrpc:'2.0',id:1,method,params}};
  const res={setHeader(){},writeHead(s){this.status=s},end(b){this.body=b&&JSON.parse(b)}};
- await handleMcp(req,res,{},e,async()=>{throw Error('Unexpected read')},async(db,args)=>{preparations++;assert.equal(args.requestId,id);assert.equal(args.kind,'crm.customers.create');return {operationId:id,status:'pending_approval'};},async(db,args)=>{receipts++;assert.equal(args.operationId,id);return {operationId:id,status:'completed',receipt:{customerCode:'QA-1'}};});
+ await handleMcp(req,res,{},e,async()=>{throw Error('Unexpected read')},async(db,args)=>{preparations++;assert.equal(args.requestId,id);assert.equal(args.kind,'crm.customers.create');return {operationId:id,status:'pending_approval'};},async(db,args)=>{receipts++;assert.equal(args.operationId,id);return {operationId:id,status:'completed',receipt:{customerCode:'QA-1'}};},async()=>({scopes:['crm.customers.create'],profile:{id:'qa'}}));
  return res.body;
 }
 (async()=>{
@@ -18,8 +18,8 @@ async function call(method,params={},e=env){
  assert.equal(grantedScopes({}, {confirmDetailed:true,confirmProposals:true}).length,8);
  assert.equal(grantedScopes(env,{confirmDetailed:true,confirmProposals:true}).length,14);
  console.log('PASS independent scope opt-in and feature flag combinations');
- const tools=(await call('tools/list')).result.tools;assert.equal(tools.length,15);
- const base={AI_READ_GATEWAY_ENABLED:'true'};assert.equal((await call('tools/list',{},base)).result.tools.length,12);
+ const tools=(await call('tools/list')).result.tools;assert.equal(tools.length,16);
+ const base={AI_READ_GATEWAY_ENABLED:'true'};assert.equal((await call('tools/list',{},base)).result.tools.length,9);
  const params={name:'prepare_customer_creation',arguments:{requestId:id,name:'Synthetic QA',phone:'9876543210'}};
  assert.equal((await call('tools/call',params,base)).error.code,-32602);
  assert.equal((await call('tools/call',{...params,arguments:{...params.arguments,businessUnitId:id}})).error.code,-32602);
@@ -34,3 +34,4 @@ async function call(method,params={},e=env){
  await assert.rejects(receiptStatus(denied,{token,operationId:id},env));
  console.log('PASS scoped receipt lookup and denied receipt isolation');
 })().catch(e=>{console.error(e);process.exitCode=1});
+

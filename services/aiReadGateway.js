@@ -19,7 +19,7 @@ const DEFINITIONS = Object.freeze({
 const byName = Object.fromEntries(Object.entries(DEFINITIONS).map(([key, value]) => [value.name, key]));
 
 function toolDefinitions(env = process.env) {
-  const hideDetailed = env && env.AI_DETAILED_READ_ENABLED === 'false';
+  const hideDetailed = env.AI_DETAILED_READ_ENABLED !== 'true';
   return Object.entries(DEFINITIONS)
     .filter(([key]) => !hideDetailed || !DETAIL_SCOPES.has(key))
     .map(([, d]) => ({
@@ -102,3 +102,4 @@ async function revokeAgent(db, agentId, ownerId) {
 }
 
 module.exports = { executeRead, revokeAgent, toolDefinitions, capabilityForTool, validateArguments, DEFINITIONS, DETAIL_SCOPES };
+
