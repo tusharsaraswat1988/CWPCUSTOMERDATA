@@ -320,39 +320,31 @@ export function getTemplateApprovalBreakdown(template, environment = null) {
   let liveDispatchReason = '';
 
   if (channel === 'whatsapp') {
+    // A mapped Meta template name records external approval. Transport readiness
+    // is separate and must never make an already-approved template look pending.
     const hasProviderRef = Boolean(template?.provider_template_id && String(template.provider_template_id).trim());
     const waLiveConfigured = Boolean(waEnv.liveEnabled && waEnv.providerKeyConfigured && waEnv.provider !== 'mock');
 
+    whatsapp = hasProviderRef
+      ? { label: 'Approved', tone: 'success', ref: template.provider_template_id, applicable: true }
+      : { label: 'External Approval Pending', tone: 'warning', ref: null, applicable: true };
+
     if (status === 'rejected') {
-      whatsapp = { label: 'Rejected', tone: 'danger', ref: template.provider_template_id || null, applicable: true };
-      liveDispatchLabel = 'Not Usable (Rejected)';
-      liveDispatchReason = 'Template was rejected internally.';
-    } else if (hasProviderRef && waLiveConfigured) {
-      whatsapp = {
-        label: 'Approved',
-        tone: 'success',
-        ref: template.provider_template_id,
-        applicable: true,
-      };
-      if (status === 'approved') {
-        liveDispatchReady = true;
-        liveDispatchLabel = 'Ready for Live WhatsApp';
-        liveDispatchReason = 'Internal and WhatsApp provider approvals are complete.';
-      } else {
-        liveDispatchLabel = 'Internal Approval Needed';
-        liveDispatchReason = 'Approve internally before live WhatsApp sending.';
-      }
-    } else {
-      whatsapp = {
-        label: 'External Approval Pending',
-        tone: 'warning',
-        ref: hasProviderRef ? template.provider_template_id : null,
-        applicable: true,
-      };
+      liveDispatchLabel = 'Not Usable (CWP Rejected)';
+      liveDispatchReason = 'The template was rejected by CWP internal review.';
+    } else if (!hasProviderRef) {
       liveDispatchLabel = 'Test / Mock Mode Only';
-      liveDispatchReason = hasProviderRef
-        ? 'WhatsApp provider live connection is not yet active.'
-        : 'Waiting for WhatsApp Business Solution Provider template registration.';
+      liveDispatchReason = 'Waiting for the exact approved Meta template name to be recorded.';
+    } else if (status !== 'approved') {
+      liveDispatchLabel = 'Internal Approval Needed';
+      liveDispatchReason = 'Meta approval is recorded; CWP internal approval is still required.';
+    } else if (!waLiveConfigured) {
+      liveDispatchLabel = 'WhatsApp Connection Not Ready';
+      liveDispatchReason = 'Meta approval is recorded, but the WhatsApp live transport is not active.';
+    } else {
+      liveDispatchReady = true;
+      liveDispatchLabel = 'Ready for Live WhatsApp';
+      liveDispatchReason = 'Meta provider approval, CWP internal approval, and live transport are ready.';
     }
   } else if (channel === 'sms') {
     const hasDltRef = Boolean(template?.dlt_template_id && String(template.dlt_template_id).trim());
