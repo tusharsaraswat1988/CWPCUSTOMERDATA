@@ -471,10 +471,10 @@ export default function CommTemplatesTab({ canWriteTemplates, environment = null
           />
           {form.channel === 'whatsapp' && (
             <Input
-              label="WhatsApp Provider Template ID (Optional)"
+              label="Meta WhatsApp Template Name (Optional)"
               value={form.providerTemplateId}
               onChange={(e) => setForm((f) => ({ ...f, providerTemplateId: e.target.value }))}
-              hint="Leave blank until approved by your WhatsApp Business Solution Provider."
+              hint="After Meta shows this template as Active, enter its exact Meta template name here. This records external approval in CWP; internal approval remains separate."
             />
           )}
           {form.channel === 'sms' && (
