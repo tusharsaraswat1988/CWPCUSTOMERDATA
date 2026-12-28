@@ -1117,6 +1117,9 @@ async function handleHttpRequest(req, res) {
     return res.end();
   }
 
+  // Public legal documents must remain accessible without authentication or database access.
+  if (require('./routes/publicLegalPages').handlePublicLegalPage(req, res, pathname)) return;
+
   // Lightweight Liveness endpoints (Railway / Docker / K8s probes)
   if (pathname === '/health/live' || pathname === '/healthz' || pathname === '/ping') {
     const isAlive = lifecycle.state !== 'shutting_down' && lifecycle.state !== 'failed';
@@ -2706,7 +2709,7 @@ async function handleHttpRequest(req, res) {
   // 2. Customer Homepage Route (/ and /home, /terms, /privacy, /refund)
   // Non-portal visitors at root receive the modern M3 Customer Homepage
   const isInternalPortal = isStaffRoute || isReactStaffRoute || staffParam || isAdminRoute || isReactAdminRoute;
-  if (!isInternalPortal && (normPath === '' || normPath === '/home' || normPath === '/terms' || normPath === '/privacy' || normPath === '/refund')) {
+  if (!isInternalPortal && (normPath === '' || normPath === '/home')) {
     const homePath = path.join(__dirname, 'public', 'home.html');
     if (fs.existsSync(homePath)) {
       let content = fs.readFileSync(homePath, 'utf8');
