@@ -7,6 +7,8 @@ function formatProviderName(raw) {
   const s = String(raw || 'mock').trim().toLowerCase();
   if (!s || s === 'mock') return 'Test / Sandbox (No External Vendor)';
   if (s === 'resend') return 'Resend Email';
+  if (s === 'meta_cloud') return 'Meta Cloud API (Direct)';
+  if (s === 'kv_techmedia') return 'KV TechMedia';
   return s.toUpperCase();
 }
 
@@ -57,7 +59,9 @@ export default function CommProviderConfigSection({
   const sms = environment.sms || {};
   const email = environment.email || {};
 
-  const waReady = Boolean(wa.providerKeyConfigured && wa.apiBaseUrlConfigured && wa.accessTokenConfigured && wa.phoneNumberIdConfigured);
+  const isMetaCloud = String(wa.provider || '').trim().toLowerCase() === 'meta_cloud';
+  const providerSelected = isMetaCloud || Boolean(wa.providerKeyConfigured);
+  const waReady = Boolean(providerSelected && wa.apiBaseUrlConfigured && wa.accessTokenConfigured && wa.phoneNumberIdConfigured && wa.webhookSigningSecretConfigured);
   const smsReady = Boolean(sms.providerKeyConfigured && sms.apiKeyConfigured && sms.senderIdConfigured && sms.dltEntityIdConfigured);
   const emailReady = Boolean(email.apiKeyConfigured && email.fromEmailConfigured);
 
@@ -100,15 +104,16 @@ export default function CommProviderConfigSection({
               <strong>Provider:</strong> {formatProviderName(wa.provider)}
             </div>
             <div className="divide-y divide-slate-100 border-t border-slate-100 pt-2">
-              <ReadinessItem ok={wa.providerKeyConfigured} label="Business Solution Provider selected" />
+              <ReadinessItem ok={providerSelected} label={isMetaCloud ? 'Meta Cloud API selected' : 'Business Solution Provider selected'} />
+              <ReadinessItem ok={wa.apiBaseUrlConfigured} label="Provider API endpoint" />
               <ReadinessItem ok={wa.phoneNumberIdConfigured} label="WhatsApp Business number linked" />
               <ReadinessItem ok={wa.accessTokenConfigured} label="Provider connection credentials" />
-              <ReadinessItem ok={wa.webhookSigningSecretConfigured} label="Delivery receipt verification" />
+              <ReadinessItem ok={wa.webhookSigningSecretConfigured} label="Webhook signature verification" />
             </div>
             <div className="text-[11px] text-slate-500 pt-1">
               {waReady
-                ? 'Connection details are in place.'
-                : 'Provider credentials must be configured before live WhatsApp activation.'}
+                ? (isMetaCloud ? 'Direct Meta Cloud API connection details are in place; no BSP provider key is needed.' : 'Provider connection details are in place.')
+                : 'Provider, API endpoint, phone number, access token, and webhook signature configuration are required before live WhatsApp activation.'}
             </div>
           </div>
 

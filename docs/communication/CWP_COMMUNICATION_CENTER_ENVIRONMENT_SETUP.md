@@ -1,6 +1,6 @@
 # CWP Communication Center — Environment Setup & Owner Configuration Guide
 
-**Document Status:** Development Complete (Mock Mode Active; Live Providers Disabled)  
+**Document Status:** Direct Meta Cloud API path documented; production live activation must be verified separately  
 **Authoritative Contract:** `lib/commEnvConfig.js`, `.env.example`, `.env.development.example`  
 **Security Rule:** Zero live provider credentials, BIDWAR identities, or production secrets are included.
 
@@ -49,19 +49,20 @@
 | `RESEND_WEBHOOK_SECRET` | Signing secret for Svix/Resend webhooks | Future Live | **Yes** | Empty | Resend Webhook Settings | Supply webhook signing secret | Prod (Live) | Verifies `svix-signature` / HMAC | `emailResendAdapter.verifyWebhookSignature()` |
 | `COMM_EMAIL_OPEN_TRACKING` | Locked OFF per COMM-D24 | Locked | No | `false` | Locked by COMM-D24 | Never enable; always forced `false` | All | Open events ignored (`read_ignored`) | `readCommEnvConfig()` forces `false` |
 
-### 1.4 WhatsApp BSP (Pending Owner BSP Selection; Live Disabled)
+### 1.4 WhatsApp — Direct Meta Cloud API (CWP)
 
 | Variable | Purpose | Req / Opt | Secret? | Safe Default | Where to Obtain | What Owner Must Fill | Applicable Env | Activation Effect | Validation Method |
 |---|---|---|---|---|---|---|---|---|---|
-| `COMM_WHATSAPP_PROVIDER` | Selects WhatsApp adapter (`mock` or `bsp_pending`) | Optional | No | `mock` | Internal config | Set after BSP selection | Dev / Prod | Routes to mock or BSP adapter | `adapterRegistry.resolveAdapter('whatsapp')` |
-| `COMM_WHATSAPP_LIVE_ENABLED` | Explicitly authorizes live WhatsApp sends | Optional | No | `false` | Owner authorization | Keep `false` until BSP selected & authorized | Prod (Live) | Gates live WhatsApp sending | `validateCommEnvironment()` |
-| `WHATSAPP_BSP_PROVIDER_KEY` | Identifier of Owner-chosen BSP | Pending BSP | No | Empty | Chosen WhatsApp BSP | Supply after BSP decision (`D-21`) | Prod (Live) | Identifies BSP transport | Required when live enabled |
-| `WHATSAPP_API_BASE_URL` | BSP REST API base URL | Pending BSP | No | Empty | Chosen WhatsApp BSP docs | Supply BSP endpoint URL | Prod (Live) | Target URL for BSP sends | Required when live enabled |
-| `WHATSAPP_ACCESS_TOKEN` | BSP API access token | Pending BSP | **Yes** | Empty | Chosen WhatsApp BSP portal | Supply BSP token | Prod (Live) | Authenticates BSP requests | Required non-placeholder when live |
-| `WHATSAPP_PHONE_NUMBER_ID` | CWP WhatsApp Business phone number ID | Pending BSP | No | Empty | Meta / BSP portal | Supply CWP WABA phone number ID | Prod (Live) | Sender identity for WhatsApp | Required when live enabled |
-| `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | Webhook challenge verification token | Pending BSP | **Yes** | Empty | Chosen by Owner / BSP | Supply random verify token | Prod (Live) | Verifies webhook subscription | Used on webhook verification |
-| `WHATSAPP_WEBHOOK_SIGNING_SECRET` | Webhook HMAC signing secret | Pending BSP | **Yes** | Empty | Chosen WhatsApp BSP portal | Supply app/webhook secret | Prod (Live) | Verifies `X-Hub-Signature-256` | `whatsappBspAdapter.verifyWebhookSignature()` |
+| `COMM_WHATSAPP_PROVIDER` | Selects WhatsApp adapter (`meta_cloud` or `kv_techmedia`) | Required for live | No | `mock` | Internal config | Use `meta_cloud` for CWP's direct Meta Cloud API connection | Dev / Prod | Routes messages to the selected adapter | `validateCommEnvironment()` |
+| `COMM_WHATSAPP_LIVE_ENABLED` | Explicitly authorizes live WhatsApp sends | Optional | No | `false` | Owner authorization | Set `true` only after all live prerequisites are verified | Prod (Live) | Permits real WhatsApp API calls | `validateCommEnvironment()` |
+| `WHATSAPP_BSP_PROVIDER_KEY` | Identifier for a third-party BSP adapter | Optional for Meta; required only if a provider implementation needs it | No | Empty | Selected BSP | Not required for direct `meta_cloud`; do not add a placeholder | Prod (Live) | No effect on direct Meta Cloud API sends | Provider-specific |
+| `WHATSAPP_API_BASE_URL` | Versioned Meta Graph API endpoint | Required for live | No | Empty | Meta Graph API configuration | Use `https://graph.facebook.com/vXX.X` with the API version approved for the app | Prod (Live) | Target URL for WhatsApp sends | Validated against provider-specific HTTPS URL |
+| `WHATSAPP_ACCESS_TOKEN` | Meta WhatsApp Cloud API access token | Required for live | **Yes** | Empty | Meta app / system-user token configuration | Supply the active CWP token through Railway's secret variable UI; never paste it into chat or source | Prod (Live) | Authenticates Meta API requests | Rejects missing or placeholder values |
+| `WHATSAPP_PHONE_NUMBER_ID` | CWP WhatsApp sender's Meta Phone Number ID | Required for live | No | Empty | Meta WhatsApp phone number details | Supply the ID for CWP's approved sender | Prod (Live) | Identifies the sending phone number | Numeric ID validation |
+| `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | Verifies Meta webhook subscription challenge | Required for live/webhook | **Yes** | Empty | Random value created by CWP owner | Keep the same value in Railway and Meta webhook configuration | Prod (Live) | Allows webhook subscription verification | GET challenge comparison |
+| `WHATSAPP_WEBHOOK_SIGNING_SECRET` | Verifies Meta webhook request signature | Required for live/webhook | **Yes** | Empty | Meta app secret for the connected app | Supply through Railway secret variables; never paste it into chat or source | Prod (Live) | Rejects forged webhook deliveries | HMAC SHA-256 signature verification |
 
+Direct Meta Cloud API does not require a Business Solution Provider key. A successful Meta test message confirms Meta credentials can send, but it does not confirm CWP's own worker, environment switches, templates, or webhook route are live. Keep the worker and live flags disabled until each prerequisite is verified.
 ### 1.5 SMS / Indian DLT (Pending Owner Vendor Selection; Live Disabled)
 
 | Variable | Purpose | Req / Opt | Secret? | Safe Default | Where to Obtain | What Owner Must Fill | Applicable Env | Activation Effect | Validation Method |
@@ -96,9 +97,9 @@
 - OTP cooldown (`60s`), expiry (`300s`), max verify attempts (`5`), rate limits (`5/hr` mobile, `20/hr` IP)
 - `COMM_WEBHOOK_SIGNATURE_REQUIRED=true` & `COMM_LOG_REDACTION_STRICT=true`
 
-### Values Pending Vendor Selection (`D-21`, `D-22`)
-- **WhatsApp BSP (`D-21`):** `WHATSAPP_BSP_PROVIDER_KEY`, `WHATSAPP_API_BASE_URL`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, `WHATSAPP_WEBHOOK_SIGNING_SECRET`
+### Values Pending Vendor Selection (`D-22`)
 - **SMS DLT Provider (`D-22`):** `SMS_PROVIDER_KEY`, `SMS_API_BASE_URL`, `SMS_API_KEY`, `SMS_SENDER_ID`, `SMS_DLT_ENTITY_ID`, `SMS_DLT_TEMPLATE_MAP_JSON`
+- **WhatsApp:** CWP uses direct Meta Cloud API; no BSP selection or BSP provider key is required.
 
 ### Values Needed Only for Future Live Activation (No Action Needed for Mock Testing)
 - `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `RESEND_WEBHOOK_SECRET`, `COMM_EMAIL_LIVE_ENABLED=true`, `COMM_EMAIL_PROVIDER=resend`
