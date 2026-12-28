@@ -24,6 +24,17 @@ const server = http.createServer((req, res) => {
       assert.ok(body.includes('<h1>' + titles[i] + '</h1>'));
       assert.ok(body.includes('href="https://cwpdetailers.in' + p + '"'));
       assert.ok(!body.includes('<script>'));
+      if (p === '/terms' || p === '/refund') {
+        for (const phrase of ['Daily Car Cleaning', 'Doorstep Car Wash', 'Solar Panel Cleaning', 'Klean Solar', 'AMC', 'advance', 'ordinarily non-refundable']) assert.ok(body.includes(phrase), p + ': ' + phrase);
+        assert.ok(!body.includes('₹200'));
+        assert.ok(!body.includes('₹250'));
+        assert.ok(!body.includes('100% refund'));
+        assert.ok(!body.includes('battery-powered'));
+        assert.ok(body.includes('applicable law'));
+      }
+      if (p === '/terms') assert.ok(body.includes('customer must provide adequate water and a safe, usable electricity supply'));
+      if (p === '/privacy') assert.ok(body.includes('solar panel installation and capacity details'));
+      if (p === '/data-deletion') assert.ok(body.includes('solar cleaning AMCs'));
       for (const link of paths) assert.ok(body.includes('href="' + link + '"'));
       const head = await fetch(base + p, { method: 'HEAD' });
       assert.equal(head.status, 200); assert.equal(await head.text(), '');
