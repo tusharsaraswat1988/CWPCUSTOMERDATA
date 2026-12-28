@@ -36,7 +36,7 @@ rejects changed recipients, facts, permissions, consent or template.
    migration workflow, verify first on isolated DB-DEV. New templates remain
    drafts until actual Meta approval. No agent scope grant or message send.
 2. Verify existing COMM_ENGINE_ENABLED and COMM_WORKER_ENABLED. Configure
-   COMM_WHATSAPP_PROVIDER=meta_cloud, COMM_WHATSAPP_LIVE_ENABLED=true,
+   COMM_WHATSAPP_PROVIDER=meta_cloud (direct Graph) or kv_techmedia (existing BSP), COMM_WHATSAPP_LIVE_ENABLED=true,
    COMM_MOCK_MODE=false, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_API_BASE_URL
    (supported pinned HTTPS Graph API version), WHATSAPP_ACCESS_TOKEN,
    WHATSAPP_WEBHOOK_VERIFY_TOKEN, WHATSAPP_WEBHOOK_SIGNING_SECRET (Meta app
@@ -70,3 +70,6 @@ npm run test:ai:mcp includes mocked Meta transport and scoped preview/approval
 tests. The existing CRM actions test is also required. Neither sends WhatsApp.
 DB-DEV column and constraint metadata checked; migration execution and real
 Meta delivery must be separately verified. No production secrets are in Git.
+
+## Verified BidWar provider compatibility
+BidWar's production provider uses the KVTechMedia proxy at https://crmapi.kvtmedia.com/api/meta/v19.0, with a Meta-compatible template payload and wrapped message ID response. CWP now supports this allowlisted versioned base URL when COMM_WHATSAPP_PROVIDER=kv_techmedia. Preserve CWP-specific webhook credentials; do not copy an unrelated signing secret or activate a different business's sender. Confirm sender identity and provider-specific signed delivery callbacks, approved templates and QR media support before enabling live traffic. No credentials are stored in Git.

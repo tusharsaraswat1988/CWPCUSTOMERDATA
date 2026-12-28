@@ -8,9 +8,16 @@ const id='12345678-1234-4234-8234-123456789abd';
 const env={NODE_ENV:'production',COMM_ENGINE_ENABLED:'true',COMM_WORKER_ENABLED:'true',COMM_MOCK_MODE:'false',COMM_WHATSAPP_PROVIDER:'meta_cloud',COMM_WHATSAPP_LIVE_ENABLED:'true',WHATSAPP_ACCESS_TOKEN:'dummy-test-access',WHATSAPP_WEBHOOK_SIGNING_SECRET:'dummy-test-signature',WHATSAPP_WEBHOOK_VERIFY_TOKEN:'dummy-test-verify',WHATSAPP_PHONE_NUMBER_ID:'123456789',WHATSAPP_API_BASE_URL:'https://graph.facebook.com/v23.0',COMM_PAYLOAD_ENCRYPTION_KEY:'dummy-test-encryption',COMM_OTP_HASH_SECRET:'dummy-test-hash',WHATSAPP_BUSINESS_UNIT_ID:unit,AI_COMMUNICATION_EXECUTION_ENABLED:'true',WHATSAPP_PAYMENT_QR_MEDIA_ID:'7654321',WHATSAPP_PAYMENT_QR_UPI_ID:'test@bank'};
 (async()=>{
  assert.equal(a.ready(env),true);
+ const kv={...env,COMM_WHATSAPP_PROVIDER:'kv_techmedia',WHATSAPP_API_BASE_URL:'https://crmapi.kvtmedia.com/api/meta/v19.0'};
+ assert.equal(a.ready(kv),true);
+ assert.equal(a.ready({...kv,WHATSAPP_API_BASE_URL:'https://graph.facebook.com/v19.0'}),false);
+ assert.equal(a.ready({...kv,WHATSAPP_API_BASE_URL:'https://crmapi.kvtmedia.com.evil.invalid/api/meta/v19.0'}),false);
  let called=0;
  const msg={destinationAddress:'9876543210',messageType:'ai.whatsapp.payment_reminder',whatsappTemplate:{name:'cwp_payment_reminder',language:'en',parameters:['Test','123.00','test@bank']}};
  const adapter=wa.createWhatsappBspAdapter(env,{fetchImpl:async(url,opts)=>{called++;assert.equal(url,'https://graph.facebook.com/v23.0/123456789/messages');const p=JSON.parse(opts.body);assert.equal(p.to,'919876543210');assert.equal(p.template.components[0].parameters[0].image.id,'7654321');assert.equal(p.template.components[1].parameters[1].text,'123.00');return {ok:true,status:200,json:async()=>({messages:[{id:'wamid.fake'}]})};}});
+ const kvAdapter=wa.createWhatsappBspAdapter(kv,{fetchImpl:async(url,opts)=>{assert.equal(url,'https://crmapi.kvtmedia.com/api/meta/v19.0/123456789/messages');assert.equal(JSON.parse(opts.body).template.name,'cwp_payment_reminder');return {ok:true,status:200,json:async()=>({data:{messages:[{id:'wamid.kv'}]}})};}});
+ assert.equal((await kvAdapter.send(msg)).providerMessageId,'wamid.kv');
+ assert.equal((await wa.createWhatsappBspAdapter(kv,{fetchImpl:async()=>({ok:true,status:200,json:async()=>({success:true})})}).send(msg)).retryable,false);
  assert.equal((await adapter.send(msg)).providerMessageId,'wamid.fake'); assert.equal(called,1);
  assert.equal((await wa.createWhatsappBspAdapter({...env,WHATSAPP_API_BASE_URL:'https://example.com/v23.0'},{fetchImpl:()=>{throw Error('must not call')}}).send(msg)).errorCode,'META_CONFIG_INVALID');
  assert.equal((await wa.createWhatsappBspAdapter(env,{fetchImpl:async()=>({status:429})}).send(msg)).retryable,true);

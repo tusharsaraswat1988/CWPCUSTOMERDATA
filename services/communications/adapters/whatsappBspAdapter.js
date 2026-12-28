@@ -1,4 +1,4 @@
-/** Meta Cloud API transport. No live traffic without explicit configuration. */
+/** Meta Cloud API / KVTechMedia transport. No live traffic without explicit configuration. */
 'use strict';
 const crypto = require('node:crypto');
 const { ADAPTER_OUTCOMES: O, verifyHmacSha256Signature } = require('./baseAdapter');
@@ -15,7 +15,7 @@ function normalizeDestination(value) {
 }
 function endpoint(cfg) {
   const url = new URL(cfg.apiBaseUrl);
-  if (url.protocol !== 'https:' || url.host !== 'graph.facebook.com' || url.username || url.password || url.search || url.hash || !/^\/v[0-9]+\.[0-9]+\/?$/.test(url.pathname) || !/^[0-9]{5,30}$/.test(cfg.phoneNumberId)) throw Error('Invalid Meta endpoint');
+  if (!config.isAllowedWhatsappBaseUrl(cfg.provider, cfg.apiBaseUrl) || url.username || url.password || url.search || url.hash || !/^[0-9]{5,30}$/.test(cfg.phoneNumberId)) throw Error('Invalid Meta endpoint');
   return url.origin + url.pathname.replace(/\/$/, '') + '/' + cfg.phoneNumberId + '/messages';
 }
 function templatePayload(msg, cfg, env) {
@@ -59,7 +59,7 @@ function createWhatsappBspAdapter(env = process.env, { fetchImpl = globalThis.fe
     async send(msg = {}) {
       const cfg = config.readCommEnvConfig(env);
       if (cfg.core.mockMode || !cfg.whatsapp.liveEnabled) return denied('LIVE_PROVIDER_DISABLED', 'WhatsApp live sending is disabled.');
-      if (cfg.whatsapp.provider !== 'meta_cloud') return denied('WHATSAPP_BSP_PENDING_SELECTION', 'Select a supported WhatsApp provider.');
+      if (!config.isSupportedWhatsappProvider(cfg.whatsapp.provider)) return denied('WHATSAPP_BSP_PENDING_SELECTION', 'Select a supported WhatsApp provider.');
       if (config.isPlaceholderValue(cfg.whatsapp.accessToken) || config.isPlaceholderValue(cfg.whatsapp.webhookSigningSecret) || config.isPlaceholderValue(cfg.whatsapp.webhookVerifyToken)) return denied('META_CONFIG_MISSING', 'Meta credentials or webhook configuration missing.');
       let url;
       try { url = endpoint(cfg.whatsapp); } catch { return denied('META_CONFIG_INVALID', 'Meta Cloud API endpoint or sender ID invalid.'); }
@@ -72,7 +72,12 @@ function createWhatsappBspAdapter(env = process.env, { fetchImpl = globalThis.fe
         if (res.status >= 500) return uncertain();
         if (!res.ok) return denied('META_HTTP_' + res.status, 'Meta rejected template request.');
         const body = await res.json();
-        const id = body?.messages?.[0]?.id;
+        // KVTechMedia wraps genuine provider message IDs in several response envelopes.
+        // Never invent an ID or report success when acceptance cannot be established.
+        const id = cfg.whatsapp.provider === 'kv_techmedia'
+          ? body?.messages?.[0]?.id ?? body?.data?.messages?.[0]?.id ?? body?.data?.message_id ?? body?.data?.messageId ?? body?.data?.wamid ?? body?.data?.id ?? body?.message_id ?? body?.messageId ?? body?.wamid ?? body?.result?.messages?.[0]?.id ?? body?.result?.message_id ?? body?.result?.id ?? body?.id
+          : body?.messages?.[0]?.id;
+        if (body?.error || body?.success === false) return uncertain();
         if (typeof id !== 'string' || !id || id.length > 200) return uncertain();
         return { outcome: O.PROVIDER_ACCEPTED, acceptanceState: 'accepted', providerMessageId: id, retryable: false };
       } catch { return uncertain(); }

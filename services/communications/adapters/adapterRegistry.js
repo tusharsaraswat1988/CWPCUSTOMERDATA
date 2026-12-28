@@ -51,9 +51,9 @@ function createAdapterRegistry({ env = process.env, overrides = {} } = {}) {
 
   function resolveWebhookAdapter(channel, providerHint = null) {
     if (overrides && overrides[channel]) return overrides[channel];
-    if (channel === 'whatsapp' && commEnvConfig.readCommEnvConfig(env).whatsapp.provider === 'meta_cloud') return liveAdapters.whatsapp;
+    if (channel === 'whatsapp' && commEnvConfig.isSupportedWhatsappProvider(commEnvConfig.readCommEnvConfig(env).whatsapp.provider)) return liveAdapters.whatsapp;
     if (channel === 'email' && providerHint === 'resend') return liveAdapters.email;
-    if (channel === 'whatsapp' && (providerHint === 'whatsapp_bsp' || (!providerHint && commEnvConfig.readCommEnvConfig(env).whatsapp.provider === 'meta_cloud'))) return liveAdapters.whatsapp;
+    if (channel === 'whatsapp' && (providerHint === 'whatsapp_bsp' || (!providerHint && commEnvConfig.isSupportedWhatsappProvider(commEnvConfig.readCommEnvConfig(env).whatsapp.provider)))) return liveAdapters.whatsapp;
     if (channel === 'sms' && providerHint === 'sms_dlt') return liveAdapters.sms;
     return resolveAdapter(channel);
   }

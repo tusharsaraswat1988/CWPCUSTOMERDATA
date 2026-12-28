@@ -4,7 +4,7 @@
 const crypto = require('node:crypto');
 const { actionDigest, equalDigest } = require('./aiApprovalPolicy');
 const { normalizeDestination } = require('./communications/adapters/whatsappBspAdapter');
-const { readCommEnvConfig, validateCommEnvironment, isPlaceholderValue } = require('../lib/commEnvConfig');
+const { readCommEnvConfig, validateCommEnvironment, isPlaceholderValue, isSupportedWhatsappProvider } = require('../lib/commEnvConfig');
 const { extractPlaceholders, renderTemplate } = require('./communications/templateRenderService');
 const { evaluateChannelConsent } = require('./communications/consentPolicy');
 const KIND = 'comm.whatsapp.dispatch';
@@ -53,7 +53,7 @@ function normalizeInput(input) {
 }
 function ready(env) {
   const c = readCommEnvConfig(env);
-  return c.core.engineEnabled && c.core.workerEnabled && !c.core.mockMode && c.whatsapp.liveEnabled && c.whatsapp.provider === 'meta_cloud' &&
+  return c.core.engineEnabled && c.core.workerEnabled && !c.core.mockMode && c.whatsapp.liveEnabled && isSupportedWhatsappProvider(c.whatsapp.provider) &&
     !isPlaceholderValue(c.core.payloadEncryptionKey) && validateCommEnvironment(env).ok;
 }
 function fingerprint(phone,env=process.env) { return crypto.createHmac('sha256',require('../lib/commEnvConfig').getEncryptionKey(env)).update('cwp-wa-destination:' + phone).digest('hex'); }
