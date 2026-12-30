@@ -103,9 +103,19 @@ export function NewBookingModal({
   onClose,
   initialFlow = '', // '' | 'package' | 'one_time'
   initialCustomerId = '',
+  initialAssetType = '',
+  initialVehicleId = '',
+  initialSolarId = '',
+  initialLocationId = '',
+  initialPackageId = '',
+  initialServiceId = '',
+  initialSolarPlanTarget = '',
   initialDate = '',
   initialTime = '',
   initialStaffId = '',
+  initialDccStaffId = '',
+  initialNotes = '',
+  handoffQueueMeta = null,
   packages = [],
   services = [],
   staffList = [],
@@ -181,26 +191,42 @@ export function NewBookingModal({
     setAddingSolarSite(false);
     setForm({
       customerId: initialCustomerId || '',
-      assetType: 'vehicle',
-      vehicleId: '',
-      solarId: '',
-      locationId: '',
-      packageId: '',
-      serviceId: '',
+      assetType: initialAssetType || 'vehicle',
+      vehicleId: initialVehicleId || '',
+      solarId: initialSolarId || '',
+      locationId: initialLocationId || '',
+      packageId: initialPackageId || '',
+      serviceId: initialServiceId || '',
       frequency: initialFlow === 'one_time' ? 'one_time' : 'monthly',
-      assignedDccStaffId: '',
+      assignedDccStaffId: initialDccStaffId || '',
       startDate: initialDate || formatIstDate(),
       scheduledTime: initialTime || '',
       assignedStaffId: initialStaffId || '',
-      notes: '',
+      notes: initialNotes || '',
       solarBookingMode: 'new_purchase',
       solarContractId: '',
-      solarPlanTarget: '',
+      solarPlanTarget: initialSolarPlanTarget || '',
       solarVisitsCount: '1',
       solarFrequency: 'quarterly',
       solarCustomDates: '',
     });
-  }, [open, initialFlow, initialCustomerId, initialDate, initialTime, initialStaffId]);
+  }, [
+    open,
+    initialFlow,
+    initialCustomerId,
+    initialAssetType,
+    initialVehicleId,
+    initialSolarId,
+    initialLocationId,
+    initialPackageId,
+    initialServiceId,
+    initialSolarPlanTarget,
+    initialDate,
+    initialTime,
+    initialStaffId,
+    initialDccStaffId,
+    initialNotes,
+  ]);
 
   const customersQuery = useQuery({
     queryKey: ['customers', 'booking-picker', debouncedCustomerSearch],
@@ -377,14 +403,25 @@ export function NewBookingModal({
     );
   }, [selectedPackage]);
 
+  const customerBuId = profile?.customer?.business_unit_id || '';
+  const customerCityId = profile?.customer?.city_id || '';
+
+  const staffInCustomerScope = useMemo(() => {
+    return staffList.filter((s) => {
+      if (customerBuId && s.business_unit_id && String(s.business_unit_id) !== String(customerBuId)) return false;
+      if (customerCityId && s.city_id && String(s.city_id) !== String(customerCityId)) return false;
+      return true;
+    });
+  }, [staffList, customerBuId, customerCityId]);
+
   const dccStaffOptions = useMemo(
     () => [
       { value: '', label: 'Assign later in Route Planning' },
-      ...staffList
+      ...staffInCustomerScope
         .filter((s) => staffMatchesCategory(s, 'dcc'))
         .map((s) => ({ value: s.id, label: `${s.name || s.staff_name}${s.staff_code ? ` (${s.staff_code})` : ''}` })),
     ],
-    [staffList]
+    [staffInCustomerScope]
   );
 
   const eligibleOneTimeStaff = useMemo(() => {
@@ -392,7 +429,7 @@ export function NewBookingModal({
     const cat = String(selectedService.category || '').toLowerCase();
     const normCat = cat === 'car_washing' ? 'car_wash' : cat.includes('detail') ? 'detailing' : cat;
     const dur = Number(selectedService.duration_minutes || 60);
-    return staffList
+    return staffInCustomerScope
       .filter((s) => isStaffActive(s) && staffMatchesCategory(s, normCat))
       .map((s) => {
         const onLeave = leaveRequests.some((lr) => {
@@ -714,6 +751,13 @@ export function NewBookingModal({
       }
     >
       {/* STEP 0: Compact Two-Option Booking-Type Selector */}
+      {handoffQueueMeta && handoffQueueMeta.total > 1 ? (
+        <div className="mb-3 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-950 flex items-center justify-between gap-2">
+          <span>
+            <strong>Onboarding Booking {handoffQueueMeta.current} of {handoffQueueMeta.total}:</strong> {handoffQueueMeta.label}
+          </span>
+        </div>
+      ) : null}
       {!flow ? (
         <div className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

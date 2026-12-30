@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppIcon, Button, Dialog, Input, Select, StatusBadge, Tabs, Textarea } from '../components/ui';
 import {
   CustomerAddressForm,
@@ -6,7 +6,7 @@ import {
   draftToLocationPayload,
   validateAddressDraft,
 } from '../components/CustomerAddressForm';
-import { restRequest as getV1 } from '../lib/apiClient';
+import { restRequest as getV1, formatIstDate } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 import {
   formatDisplayCustomerCode,
@@ -14,6 +14,16 @@ import {
   normalizeIndianPhoneDigits,
 } from '../lib/customerDisplay';
 import { formatIstDateDisplay } from '../lib/dateTime';
+import {
+  DOMAIN_LABELS,
+  classifyPackage,
+  classifyService,
+  filterEligibleStaff,
+  isPackageEligible,
+  isServiceEligible,
+  resolveItemPricing,
+  resolveOperationalDomains,
+} from '../lib/serviceClassification';
 
 const SEATER_OPTIONS = [
   { value: '5_seater', label: 'Hatchback / Sedan (Up to 5 Seater)' },
@@ -23,16 +33,16 @@ const SEATER_OPTIONS = [
 const CREATE_STEPS = [
   { id: 0, label: 'Customer Info', icon: 'person' },
   { id: 1, label: 'Vehicles & Assets', icon: 'directions_car' },
-  { id: 2, label: 'Plan & Billing', icon: 'loyalty' },
-  { id: 3, label: 'Operations', icon: 'route' },
+  { id: 2, label: 'Services & Packages', icon: 'loyalty' },
+  { id: 3, label: 'Service Operations', icon: 'tune' },
   { id: 4, label: 'Review & Save', icon: 'fact_check' },
 ];
 
 const EDIT_TABS = [
   { id: 'info', label: 'Info', icon: 'person' },
   { id: 'vehicles', label: 'Vehicles', icon: 'directions_car' },
-  { id: 'plan', label: 'Plan', icon: 'loyalty' },
-  { id: 'operations', label: 'Operations', icon: 'route' },
+  { id: 'plan', label: 'Services & Plans', icon: 'loyalty' },
+  { id: 'operations', label: 'Operations', icon: 'tune' },
 ];
 
 function emptyVehicle(isPrimary = false) {
@@ -52,16 +62,16 @@ function emptyVehicle(isPrimary = false) {
 function emptySolar() {
   return {
     id: null,
+    siteLabel: '',
     panelCount: '',
     kwLoad: '',
     notes: '',
   };
 }
 
-function fmtMoney(val) {
-  const num = Number(val);
-  if (!Number.isFinite(num)) return '₹0';
-  return `₹${num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+function formatStaffLabel(staff) {
+  const name = staff.name || staff.staff_name || 'Staff';
+  return staff.staff_code ? `${name} (${staff.staff_code})` : name;
 }
 
 export function CustomerFormDialog({
@@ -99,22 +109,55 @@ export function CustomerFormDialog({
   const [solars, setSolars] = useState([]);
   const [existingLocations, setExistingLocations] = useState([]);
 
-  // Step 3: Plan & Billing (read-only catalogue preview + interest selection — never fabricates payment/entitlement)
+  // Step 3: Services & Packages (typed independent selections — never fabricates payment/entitlement)
+  const [services, setServices] = useState([]);
   const [packages, setPackages] = useState([]);
-  const [selectedPlanIds, setSelectedPlanIds] = useState([]);
+  const [solarTiers, setSolarTiers] = useState([]);
+  const [selectedServiceIds, setSelectedServiceIds] = useState([]);
+  const [selectedPackageIds, setSelectedPackageIds] = useState([]);
+  const [itemAssetMap, setItemAssetMap] = useState({});
   const [existingBookings, setExistingBookings] = useState([]);
   const [existingContracts, setExistingContracts] = useState([]);
 
-  // Step 4: Operations
+  // Step 4: Service Operations (domain-conditional)
   const [routes, setRoutes] = useState([]);
+  const [staffList, setStaffList] = useState([]);
+
+  // DCC domain preferences
   const [selectedRouteId, setSelectedRouteId] = useState('');
+  const [dccStaffId, setDccStaffId] = useState('');
+  const [dccStartDate, setDccStartDate] = useState(() => formatIstDate());
+  const [dccSchedule, setDccSchedule] = useState('daily');
+  const [dccNotes, setDccNotes] = useState('');
+
+  // Car Wash / Detailing domain preferences
+  const [washStaffId, setWashStaffId] = useState('');
+  const [washStartDate, setWashStartDate] = useState(() => formatIstDate());
+  const [washPreferredTime, setWashPreferredTime] = useState('');
+  const [washNotes, setWashNotes] = useState('');
+
+  // Shared vehicle parking & access (shown only when vehicle domain is active)
   const [parkingNote, setParkingNote] = useState('');
   const [keyNote, setKeyNote] = useState('');
 
-  // Reference data
+  // Solar domain preferences
+  const [solarStaffId, setSolarStaffId] = useState('');
+  const [solarStartDate, setSolarStartDate] = useState(() => formatIstDate());
+  const [rooftopAccess, setRooftopAccess] = useState('');
+  const [waterAvailability, setWaterAvailability] = useState('');
+  const [solarNotes, setSolarNotes] = useState('');
+
+  // Reference data & explicit loading/error states
   const [businessUnits, setBusinessUnits] = useState([]);
   const [cities, setCities] = useState([]);
   const [zones, setZones] = useState([]);
+
+  const [catalogueLoading, setCatalogueLoading] = useState(false);
+  const [catalogueError, setCatalogueError] = useState('');
+  const [routesLoading, setRoutesLoading] = useState(false);
+  const [routesError, setRoutesError] = useState('');
+  const [staffLoading, setStaffLoading] = useState(false);
+  const [staffError, setStaffError] = useState('');
 
   // Form status
   const [phoneMatch, setPhoneMatch] = useState(null);
@@ -124,6 +167,8 @@ export function CustomerFormDialog({
   const [error, setError] = useState('');
   const [isDirty, setIsDirty] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [createdCustomerId, setCreatedCustomerId] = useState(null);
+  const [createdPrimaryLocationId, setCreatedPrimaryLocationId] = useState(null);
 
   // Reset / Initialize
   useEffect(() => {
@@ -135,11 +180,28 @@ export function CustomerFormDialog({
     setShowAddressErrors(false);
     setStep(0);
     setEditTab('info');
-    setSelectedPlanIds([]);
+    setSelectedServiceIds([]);
+    setSelectedPackageIds([]);
+    setItemAssetMap({});
     setSelectedRouteId('');
+    setDccStaffId('');
+    setDccStartDate(formatIstDate());
+    setDccSchedule('daily');
+    setDccNotes('');
+    setWashStaffId('');
+    setWashStartDate(formatIstDate());
+    setWashPreferredTime('');
+    setWashNotes('');
     setParkingNote('');
     setKeyNote('');
+    setSolarStaffId('');
+    setSolarStartDate(formatIstDate());
+    setRooftopAccess('');
+    setWaterAvailability('');
+    setSolarNotes('');
     setSolars([]);
+    setCreatedCustomerId(null);
+    setCreatedPrimaryLocationId(null);
 
     if (isEdit && initialCustomer) {
       setName(initialCustomer.customerName || initialCustomer.name || '');
@@ -154,7 +216,6 @@ export function CustomerFormDialog({
       setSelectedRouteId(initialCustomer.routeId || '');
       setParkingNote(initialCustomer.parkingDetails || '');
 
-      // Load full existing profile so Edit tabs have real pre-populated IDs
       setLoadingEditDetails(true);
       getV1(`/api/v1/crm/customers/${encodeURIComponent(initialCustomer.id)}/profile`)
         .then((res) => {
@@ -179,6 +240,14 @@ export function CustomerFormDialog({
             isPrimary: idx === 0 || Boolean(v.is_primary),
           }));
           setVehicles(vehList);
+          const solarList = (Array.isArray(prof.solarInstallations) ? prof.solarInstallations : []).map((s) => ({
+            id: s.id,
+            siteLabel: s.site_label || '',
+            panelCount: s.panel_count != null ? String(s.panel_count) : '',
+            kwLoad: s.kw_load != null ? String(s.kw_load) : '',
+            notes: s.notes || '',
+          }));
+          setSolars(solarList);
           setExistingBookings(Array.isArray(prof.bookings) ? prof.bookings : []);
           setExistingContracts(Array.isArray(prof.contracts) ? prof.contracts : []);
         })
@@ -204,7 +273,7 @@ export function CustomerFormDialog({
     }
   }, [open, isEdit, initialCustomer, isSuperadmin, user]);
 
-  // Load reference data (BUs, packages, routes)
+  // Load Business Units
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -217,24 +286,169 @@ export function CustomerFormDialog({
         }
       })
       .catch(() => {});
-    getV1('/api/v1/catalogue/packages')
-      .then((res) => {
-        if (!cancelled) {
-          const list = Array.isArray(res?.packages) ? res.packages : [];
-          setPackages(list.filter((p) => p.is_active !== false && String(p.status || 'published').toLowerCase() !== 'archived'));
-        }
-      })
-      .catch(() => {});
-    getV1('/api/v1/ops/routes')
-      .then((res) => {
-        if (!cancelled) {
-          const list = Array.isArray(res?.routes) ? res.routes : [];
-          setRoutes(list.filter((r) => r.is_active !== false));
-        }
-      })
-      .catch(() => {});
     return () => { cancelled = true; };
   }, [open, isEdit]);
+
+  // Load Catalogue (Services, Packages, Solar Pricing Tiers) with explicit error & retry
+  const loadCatalogue = useCallback(async () => {
+    setCatalogueLoading(true);
+    setCatalogueError('');
+    try {
+      const [svcRes, pkgRes, tiersRes] = await Promise.all([
+        getV1('/api/v1/catalogue/services'),
+        getV1('/api/v1/catalogue/packages'),
+        getV1('/api/v1/catalogue/solar-pricing-tiers').catch(() => ({ tiers: [] })),
+      ]);
+      setServices(Array.isArray(svcRes?.services) ? svcRes.services : []);
+      setPackages(Array.isArray(pkgRes?.packages) ? pkgRes.packages : []);
+      setSolarTiers(Array.isArray(tiersRes?.tiers) ? tiersRes.tiers : []);
+    } catch (err) {
+      setCatalogueError(err?.message || 'Unable to load services & packages catalogue.');
+    } finally {
+      setCatalogueLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    loadCatalogue();
+  }, [open, loadCatalogue]);
+
+  // Derived eligible services and packages for selected city
+  const eligibleServices = useMemo(
+    () => services.filter((s) => isServiceEligible(s, { cityId })),
+    [services, cityId]
+  );
+
+  const eligiblePackages = useMemo(
+    () => packages.filter((p) => isPackageEligible(p, { cityId })),
+    [packages, cityId]
+  );
+
+  // Revalidate selections when city/eligibility changes so stale selections never persist
+  useEffect(() => {
+    if (catalogueLoading || (services.length === 0 && packages.length === 0)) return;
+    const validSvcIds = new Set(eligibleServices.map((s) => String(s.id)));
+    const validPkgIds = new Set(eligiblePackages.map((p) => String(p.id)));
+    setSelectedServiceIds((prev) => {
+      const next = prev.filter((id) => validSvcIds.has(String(id)));
+      return next.length === prev.length ? prev : next;
+    });
+    setSelectedPackageIds((prev) => {
+      const next = prev.filter((id) => validPkgIds.has(String(id)));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [eligibleServices, eligiblePackages, catalogueLoading, services.length, packages.length]);
+
+  const selectedServices = useMemo(
+    () => eligibleServices.filter((s) => selectedServiceIds.includes(s.id)),
+    [eligibleServices, selectedServiceIds]
+  );
+
+  const selectedPackages = useMemo(
+    () => eligiblePackages.filter((p) => selectedPackageIds.includes(p.id)),
+    [eligiblePackages, selectedPackageIds]
+  );
+
+  const domainSummary = useMemo(
+    () => resolveOperationalDomains({ selectedServices, selectedPackages }),
+    [selectedServices, selectedPackages]
+  );
+
+  // Load DCC Routes ONLY when DCC is actually applicable (or in edit mode operations tab)
+  const loadRoutes = useCallback(async () => {
+    setRoutesLoading(true);
+    setRoutesError('');
+    try {
+      const res = await getV1('/api/v1/ops/routes');
+      const list = Array.isArray(res?.routes) ? res.routes : [];
+      setRoutes(list.filter((r) => r.is_active !== false));
+    } catch (err) {
+      setRoutesError(err?.message || 'Unable to load DCC operational routes.');
+    } finally {
+      setRoutesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    if (domainSummary.hasDcc || (isEdit && editTab === 'operations')) {
+      loadRoutes();
+    }
+  }, [open, domainSummary.hasDcc, isEdit, editTab, loadRoutes]);
+
+  // Load Staff when any service or package is selected
+  const loadStaff = useCallback(async () => {
+    setStaffLoading(true);
+    setStaffError('');
+    try {
+      const res = await getV1('/api/v1/workforce/staff');
+      setStaffList(Array.isArray(res?.staff) ? res.staff : []);
+    } catch (err) {
+      setStaffError(err?.message || 'Unable to load staff list.');
+    } finally {
+      setStaffLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open || isEdit) return;
+    if (domainSummary.hasAny && staffList.length === 0 && !staffLoading && !staffError) {
+      loadStaff();
+    }
+  }, [open, isEdit, domainSummary.hasAny, staffList.length, staffLoading, staffError, loadStaff]);
+
+  // Clear stale operational preferences when their applicable domain is deselected
+  useEffect(() => {
+    if (isEdit) return;
+    if (!domainSummary.hasDcc) {
+      setSelectedRouteId('');
+      setDccStaffId('');
+      setDccNotes('');
+    }
+    if (!domainSummary.hasVehicleWashOrDetailing) {
+      setWashStaffId('');
+      setWashPreferredTime('');
+      setWashNotes('');
+    }
+    if (!domainSummary.hasSolar) {
+      setSolarStaffId('');
+      setRooftopAccess('');
+      setWaterAvailability('');
+      setSolarNotes('');
+    }
+    if (!domainSummary.requiresVehicle) {
+      setParkingNote('');
+      setKeyNote('');
+    }
+  }, [isEdit, domainSummary.hasDcc, domainSummary.hasVehicleWashOrDetailing, domainSummary.hasSolar, domainSummary.requiresVehicle]);
+
+  // Eligible staff per domain (filtered by active status, capability, BU & city scope)
+  const eligibleDccStaff = useMemo(
+    () => filterEligibleStaff(staffList, { domain: 'dcc', businessUnitId, cityId }),
+    [staffList, businessUnitId, cityId]
+  );
+  const eligibleCarWashStaff = useMemo(
+    () => filterEligibleStaff(staffList, { domain: domainSummary.hasCarWash ? 'car_wash' : 'detailing', businessUnitId, cityId }),
+    [staffList, domainSummary.hasCarWash, businessUnitId, cityId]
+  );
+  const eligibleSolarStaff = useMemo(
+    () => filterEligibleStaff(staffList, { domain: 'solar', businessUnitId, cityId }),
+    [staffList, businessUnitId, cityId]
+  );
+
+  // Clear selected staff if they are no longer eligible after BU/City change
+  useEffect(() => {
+    if (dccStaffId && !eligibleDccStaff.some((s) => String(s.id) === String(dccStaffId))) {
+      setDccStaffId('');
+    }
+    if (washStaffId && !eligibleCarWashStaff.some((s) => String(s.id) === String(washStaffId))) {
+      setWashStaffId('');
+    }
+    if (solarStaffId && !eligibleSolarStaff.some((s) => String(s.id) === String(solarStaffId))) {
+      setSolarStaffId('');
+    }
+  }, [dccStaffId, washStaffId, solarStaffId, eligibleDccStaff, eligibleCarWashStaff, eligibleSolarStaff]);
 
   // Load Cities
   useEffect(() => {
@@ -349,11 +563,51 @@ export function CustomerFormDialog({
     setStep((s) => Math.min(CREATE_STEPS.length - 1, s + 1));
   };
 
-  const togglePlan = (pkgId) => {
+  const toggleService = (svcId) => {
     markDirty();
-    setSelectedPlanIds((prev) =>
+    setSelectedServiceIds((prev) =>
+      prev.includes(svcId) ? prev.filter((id) => id !== svcId) : [...prev, svcId]
+    );
+  };
+
+  const togglePackage = (pkgId) => {
+    markDirty();
+    setSelectedPackageIds((prev) =>
       prev.includes(pkgId) ? prev.filter((id) => id !== pkgId) : [...prev, pkgId]
     );
+  };
+
+  const clearAllSelections = () => {
+    markDirty();
+    setSelectedServiceIds([]);
+    setSelectedPackageIds([]);
+    setItemAssetMap({});
+  };
+
+  const setItemAsset = (key, assetField, idxVal) => {
+    markDirty();
+    setItemAssetMap((prev) => ({
+      ...prev,
+      [key]: { ...(prev[key] || {}), [assetField]: idxVal === '' ? null : Number(idxVal) },
+    }));
+  };
+
+  const getPrimaryVehicleIdx = () => {
+    const idx = vehicles.findIndex((v) => v.isPrimary);
+    return idx >= 0 ? idx : (vehicles.length > 0 ? 0 : null);
+  };
+
+  const getAssociatedVehicle = (key) => {
+    const mappedIdx = itemAssetMap[key]?.vehicleIdx;
+    if (mappedIdx !== undefined && mappedIdx !== null && vehicles[mappedIdx]) return vehicles[mappedIdx];
+    const pIdx = getPrimaryVehicleIdx();
+    return pIdx !== null ? vehicles[pIdx] : null;
+  };
+
+  const getAssociatedSolar = (key) => {
+    const mappedIdx = itemAssetMap[key]?.solarIdx;
+    if (mappedIdx !== undefined && mappedIdx !== null && solars[mappedIdx]) return solars[mappedIdx];
+    return solars.length > 0 ? solars[0] : null;
   };
 
   const updateVehicle = (idx, key, val) => {
@@ -378,12 +632,269 @@ export function CustomerFormDialog({
     () => routes.find((r) => String(r.id) === String(selectedRouteId))?.name || '',
     [routes, selectedRouteId]
   );
-  const selectedPlans = useMemo(
-    () => packages.filter((p) => selectedPlanIds.includes(p.id)),
-    [packages, selectedPlanIds]
+  const dccStaffObj = useMemo(
+    () => eligibleDccStaff.find((s) => String(s.id) === String(dccStaffId)) || null,
+    [eligibleDccStaff, dccStaffId]
+  );
+  const washStaffObj = useMemo(
+    () => eligibleCarWashStaff.find((s) => String(s.id) === String(washStaffId)) || null,
+    [eligibleCarWashStaff, washStaffId]
+  );
+  const solarStaffObj = useMemo(
+    () => eligibleSolarStaff.find((s) => String(s.id) === String(solarStaffId)) || null,
+    [eligibleSolarStaff, solarStaffId]
   );
 
-  const handleSubmit = async (e) => {
+  const buildBookingHandoffItems = (locationId, createdVehicles = [], createdSolars = []) => {
+    const items = [];
+    const resolveCreatedVehicleId = (key) => {
+      const assoc = getAssociatedVehicle(key);
+      if (!assoc || createdVehicles.length === 0) return createdVehicles[0]?.id || '';
+      const cleanReg = assoc.platePending ? '' : String(assoc.registrationNo || '').trim().toUpperCase();
+      const match = createdVehicles.find((cv) =>
+        cleanReg ? String(cv.registration_no || '').toUpperCase() === cleanReg : false
+      );
+      return match?.id || createdVehicles[0]?.id || '';
+    };
+    const resolveCreatedSolarId = (key) => {
+      const assoc = getAssociatedSolar(key);
+      if (!assoc || createdSolars.length === 0) return createdSolars[0]?.id || '';
+      const match = createdSolars.find((cs) => Number(cs.panel_count) === Number(assoc.panelCount));
+      return match?.id || createdSolars[0]?.id || '';
+    };
+
+    for (const pkg of selectedPackages) {
+      const info = classifyPackage(pkg);
+      const key = `package:${pkg.id}`;
+      const isSolarOnly = info.hasSolar && !info.requiresVehicle;
+      const pubVer = (pkg.versions || []).find((v) => String(v.status || '').toLowerCase() === 'published') || pkg.versions?.[0] || null;
+      items.push({
+        kind: 'package',
+        label: pkg.name,
+        flow: 'package',
+        assetType: isSolarOnly ? 'solar' : 'vehicle',
+        packageId: pkg.id,
+        solarPlanTarget: isSolarOnly && pubVer?.id ? `package:${pubVer.id}` : '',
+        vehicleId: isSolarOnly ? '' : resolveCreatedVehicleId(key),
+        solarId: isSolarOnly ? resolveCreatedSolarId(key) : '',
+        locationId: locationId || '',
+        startDate: isSolarOnly ? solarStartDate : (info.hasDcc ? dccStartDate : washStartDate),
+        assignedDccStaffId: info.hasDcc ? (dccStaffId || '') : '',
+        notes: [
+          info.hasDcc && dccNotes.trim() ? `DCC: ${dccNotes.trim()}` : '',
+          (info.hasCarWash || info.hasDetailing) && washNotes.trim() ? `Wash: ${washNotes.trim()}` : '',
+          info.hasSolar && solarNotes.trim() ? `Solar: ${solarNotes.trim()}` : '',
+        ].filter(Boolean).join('\n'),
+      });
+    }
+
+    for (const svc of selectedServices) {
+      const info = classifyService(svc);
+      const key = `service:${svc.id}`;
+      const isSolar = info.domain === 'solar';
+      const isDcc = info.domain === 'dcc';
+      const pubVer = (svc.versions || []).find((v) => String(v.status || '').toLowerCase() === 'published') || svc.versions?.[0] || null;
+      items.push({
+        kind: 'service',
+        label: svc.name,
+        flow: isSolar || isDcc ? 'package' : 'one_time',
+        assetType: isSolar ? 'solar' : 'vehicle',
+        serviceId: svc.id,
+        solarPlanTarget: isSolar && pubVer?.id ? `service:${pubVer.id}` : '',
+        vehicleId: isSolar ? '' : resolveCreatedVehicleId(key),
+        solarId: isSolar ? resolveCreatedSolarId(key) : '',
+        locationId: locationId || '',
+        startDate: isSolar ? solarStartDate : (isDcc ? dccStartDate : washStartDate),
+        assignedStaffId: isSolar ? (solarStaffId || '') : (isDcc ? '' : (washStaffId || '')),
+        assignedDccStaffId: isDcc ? (dccStaffId || '') : '',
+        notes: isSolar ? solarNotes.trim() : (isDcc ? dccNotes.trim() : washNotes.trim()),
+      });
+    }
+
+    return items;
+  };
+
+  const persistCustomer = async () => {
+    const normPhone = normalizeIndianPhoneDigits(phone);
+    const normAlt = altPhone.trim() ? normalizeIndianPhoneDigits(altPhone) : null;
+
+    if (isEdit) {
+      const res = await getV1(`/api/v1/crm/customers/${encodeURIComponent(initialCustomer.id)}`, {
+        method: 'PATCH',
+        body: {
+          customerData: {
+            id: initialCustomer.id,
+            profileOnly: true,
+            customerName: name.trim(),
+            customerNumber: normPhone,
+            altPhone: normAlt || null,
+            email: email.trim() || null,
+            notes: notes.trim() || null,
+            businessUnitId: businessUnitId || null,
+            cityId: cityId || null,
+            zoneId: zoneId || null,
+            isActive,
+          },
+        },
+      });
+      if (!res || res.success === false) {
+        throw new Error(res?.error || 'Failed to update customer profile.');
+      }
+
+      const defaultLocId = existingLocations.find((l) => l.is_primary)?.id || existingLocations[0]?.id || '';
+      for (const v of vehicles) {
+        const targetLoc = v.locationId || defaultLocId;
+        if (!targetLoc) continue;
+        const cleanReg = v.platePending ? '' : String(v.registrationNo || '').trim().toUpperCase();
+        if (!cleanReg && !v.platePending) continue;
+        const combinedModel = [String(v.carMake || '').trim(), String(v.carModel || '').trim()]
+          .filter((part, idx, arr) => part && arr.indexOf(part) === idx)
+          .join(' ');
+        await getV1('/api/v1/crm/vehicles', {
+          method: 'POST',
+          body: {
+            vehicle: {
+              id: v.id || undefined,
+              customerId: initialCustomer.id,
+              locationId: targetLoc,
+              registrationNo: cleanReg || 'PLATE-PENDING',
+              carModel: combinedModel || null,
+              seaterType: v.seaterType || '5_seater',
+              carColor: String(v.carColor || '').trim() || null,
+            },
+          },
+        }).catch(() => {});
+      }
+      return { customerId: initialCustomer.id, primaryLocId: defaultLocId, createdVehicles: [], createdSolars: [] };
+    }
+
+    // Create mode: if customer was already created in an earlier attempt (e.g. partial handoff retry), reuse it!
+    if (createdCustomerId) {
+      const profRes = await getV1(`/api/v1/crm/customers/${encodeURIComponent(createdCustomerId)}/profile`).catch(() => null);
+      const prof = profRes?.profile;
+      return {
+        customerId: createdCustomerId,
+        primaryLocId: prof?.addresses?.[0]?.id || createdPrimaryLocationId || '',
+        createdVehicles: prof?.vehicles || [],
+        createdSolars: prof?.solarInstallations || [],
+      };
+    }
+
+    // Build honest preference notes ONLY for active selected domains (never fabricate bookings/assignments)
+    const noteLines = [];
+    if (notes.trim()) noteLines.push(notes.trim());
+    if (selectedServices.length > 0) {
+      noteLines.push(`Preferred Service(s): ${selectedServices.map((s) => s.name).join(', ')}`);
+    }
+    if (selectedPackages.length > 0) {
+      noteLines.push(`Preferred Package(s): ${selectedPackages.map((p) => p.name).join(', ')}`);
+    }
+    if (domainSummary.hasDcc) {
+      if (selectedRouteName) noteLines.push(`Preferred DCC Route: ${selectedRouteName}`);
+      if (dccStaffObj) noteLines.push(`Preferred DCC Staff: ${formatStaffLabel(dccStaffObj)}`);
+      if (dccSchedule) noteLines.push(`Preferred DCC Schedule: ${dccSchedule}`);
+      if (dccNotes.trim()) noteLines.push(`DCC Notes: ${dccNotes.trim()}`);
+    }
+    if (domainSummary.hasVehicleWashOrDetailing) {
+      if (washStaffObj) noteLines.push(`Preferred Car Wash Staff: ${formatStaffLabel(washStaffObj)}`);
+      if (washPreferredTime.trim()) noteLines.push(`Preferred Wash Time: ${washPreferredTime.trim()}`);
+      if (washNotes.trim()) noteLines.push(`Car Wash Notes: ${washNotes.trim()}`);
+    }
+    if (domainSummary.hasSolar) {
+      if (solarStaffObj) noteLines.push(`Preferred Solar Staff: ${formatStaffLabel(solarStaffObj)}`);
+      if (rooftopAccess.trim()) noteLines.push(`Solar Rooftop Access: ${rooftopAccess.trim()}`);
+      if (waterAvailability) noteLines.push(`Solar Water Availability: ${waterAvailability}`);
+      if (solarNotes.trim()) noteLines.push(`Solar Notes: ${solarNotes.trim()}`);
+    }
+    if (domainSummary.requiresVehicle && keyNote.trim()) {
+      noteLines.push(`Key / Access: ${keyNote.trim()}`);
+    }
+
+    const primaryLocPayload = draftToLocationPayload(
+      {
+        ...primaryLocationDraft,
+        parkingDetails: domainSummary.requiresVehicle ? (parkingNote.trim() || primaryLocationDraft.parkingDetails) : primaryLocationDraft.parkingDetails,
+        gateEntryInstructions: domainSummary.requiresVehicle ? (keyNote.trim() || primaryLocationDraft.gateEntryInstructions) : primaryLocationDraft.gateEntryInstructions,
+      },
+      { cityId: cityId || null, zoneId: zoneId || null, isPrimary: true }
+    );
+
+    const cleanedVehicles = vehicles
+      .filter((v) => v.platePending || String(v.registrationNo || '').trim())
+      .map((v) => ({
+        registrationNo: v.platePending ? '' : String(v.registrationNo || '').trim().toUpperCase(),
+        platePending: Boolean(v.platePending),
+        carMake: String(v.carMake || '').trim() || null,
+        carModel: [String(v.carMake || '').trim(), String(v.carModel || '').trim()].filter(Boolean).join(' ') || null,
+        seaterType: v.seaterType || '5_seater',
+        carColor: String(v.carColor || '').trim() || null,
+      }));
+
+    const res = await getV1('/api/v1/crm/customers', {
+      method: 'POST',
+      body: {
+        customerData: {
+          profileOnly: true,
+          customerName: name.trim(),
+          customerNumber: normPhone,
+          altPhone: normAlt || null,
+          email: email.trim() || null,
+          notes: noteLines.join('\n') || null,
+          businessUnitId: businessUnitId || null,
+          cityId: cityId || null,
+          zoneId: zoneId || null,
+          locations: [primaryLocPayload],
+          vehicles: cleanedVehicles,
+        },
+      },
+    });
+    if (!res || res.success === false) {
+      throw new Error(res?.error || 'Failed to create customer.');
+    }
+
+    const newCustomerId = res.customerId || res.customer?.id || null;
+    setCreatedCustomerId(newCustomerId);
+
+    let primaryLocId = '';
+    let createdVehicles = [];
+    const createdSolars = [];
+
+    if (newCustomerId) {
+      try {
+        const profRes = await getV1(`/api/v1/crm/customers/${encodeURIComponent(newCustomerId)}/profile`);
+        primaryLocId = profRes?.profile?.addresses?.[0]?.id || '';
+        setCreatedPrimaryLocationId(primaryLocId);
+        createdVehicles = Array.isArray(profRes?.profile?.vehicles) ? profRes.profile.vehicles : [];
+
+        if (primaryLocId && solars.length > 0) {
+          for (const s of solars) {
+            const panels = parseInt(s.panelCount, 10);
+            if (!Number.isInteger(panels) || panels <= 0) continue;
+            const sRes = await getV1('/api/v1/crm/solar-installations', {
+              method: 'POST',
+              body: {
+                solarInstallation: {
+                  customerId: newCustomerId,
+                  locationId: primaryLocId,
+                  siteLabel: s.siteLabel?.trim() || undefined,
+                  panelCount: panels,
+                  kwLoad: s.kwLoad ? Number(s.kwLoad) : null,
+                  notes: s.notes.trim() || null,
+                },
+              },
+            }).catch(() => null);
+            if (sRes?.solarInstallation) createdSolars.push(sRes.solarInstallation);
+          }
+        }
+      } catch {
+        // Do not fail customer creation if optional profile/solar attachment lookup fails
+      }
+    }
+
+    return { customerId: newCustomerId, primaryLocId, createdVehicles, createdSolars };
+  };
+
+  const handleSubmit = async (e, { openBookingAfterSave = false } = {}) => {
     e?.preventDefault?.();
     if (submitting) return;
     setError('');
@@ -403,152 +914,25 @@ export function CustomerFormDialog({
       return;
     }
 
-    const normPhone = normalizeIndianPhoneDigits(phone);
-    const normAlt = altPhone.trim() ? normalizeIndianPhoneDigits(altPhone) : null;
-
     setSubmitting(true);
     try {
+      const saved = await persistCustomer();
+      setIsDirty(false);
       if (isEdit) {
-        const res = await getV1(`/api/v1/crm/customers/${encodeURIComponent(initialCustomer.id)}`, {
-          method: 'PATCH',
-          body: {
-            customerData: {
-              id: initialCustomer.id,
-              profileOnly: true,
-              customerName: name.trim(),
-              customerNumber: normPhone,
-              altPhone: normAlt || null,
-              email: email.trim() || null,
-              notes: notes.trim() || null,
-              businessUnitId: businessUnitId || null,
-              cityId: cityId || null,
-              zoneId: zoneId || null,
-              isActive,
-            },
-          },
-        });
-        if (!res || res.success === false) {
-          throw new Error(res?.error || 'Failed to update customer profile.');
-        }
-
-        // Preserve existing vehicle IDs: update existing vehicles and create only new ones
-        const defaultLocId = existingLocations.find((l) => l.is_primary)?.id || existingLocations[0]?.id || '';
-        for (const v of vehicles) {
-          const targetLoc = v.locationId || defaultLocId;
-          if (!targetLoc) continue;
-          const cleanReg = v.platePending ? '' : String(v.registrationNo || '').trim().toUpperCase();
-          if (!cleanReg && !v.platePending) continue;
-          const combinedModel = [String(v.carMake || '').trim(), String(v.carModel || '').trim()]
-            .filter((part, idx, arr) => part && arr.indexOf(part) === idx)
-            .join(' ');
-          await getV1('/api/v1/crm/vehicles', {
-            method: 'POST',
-            body: {
-              vehicle: {
-                id: v.id || undefined,
-                customerId: initialCustomer.id,
-                locationId: targetLoc,
-                registrationNo: cleanReg || 'PLATE-PENDING',
-                carModel: combinedModel || null,
-                seaterType: v.seaterType || '5_seater',
-                carColor: String(v.carColor || '').trim() || null,
-              },
-            },
-          }).catch(() => {});
-        }
-
-        setIsDirty(false);
-        onSaved?.(initialCustomer.id, { mode: 'edit', customerName: name.trim() });
-      } else {
-        // Combine operational preference notes honestly (never fabricate entitlements or payments)
-        const noteLines = [];
-        if (notes.trim()) noteLines.push(notes.trim());
-        if (selectedPlans.length > 0) {
-          noteLines.push(`Preferred Plan(s): ${selectedPlans.map((p) => p.name).join(', ')}`);
-        }
-        if (selectedRouteName) {
-          noteLines.push(`Preferred Route: ${selectedRouteName}`);
-        }
-        if (keyNote.trim()) {
-          noteLines.push(`Key / Access: ${keyNote.trim()}`);
-        }
-
-        const primaryLocPayload = draftToLocationPayload(
-          {
-            ...primaryLocationDraft,
-            parkingDetails: parkingNote.trim() || primaryLocationDraft.parkingDetails,
-            gateEntryInstructions: keyNote.trim() || primaryLocationDraft.gateEntryInstructions,
-          },
-          { cityId: cityId || null, zoneId: zoneId || null, isPrimary: true }
-        );
-
-        const cleanedVehicles = vehicles
-          .filter((v) => v.platePending || String(v.registrationNo || '').trim())
-          .map((v) => ({
-            registrationNo: v.platePending ? '' : String(v.registrationNo || '').trim().toUpperCase(),
-            platePending: Boolean(v.platePending),
-            carMake: String(v.carMake || '').trim() || null,
-            carModel: [String(v.carMake || '').trim(), String(v.carModel || '').trim()].filter(Boolean).join(' ') || null,
-            seaterType: v.seaterType || '5_seater',
-            carColor: String(v.carColor || '').trim() || null,
-          }));
-
-        const res = await getV1('/api/v1/crm/customers', {
-          method: 'POST',
-          body: {
-            customerData: {
-              profileOnly: true,
-              customerName: name.trim(),
-              customerNumber: normPhone,
-              altPhone: normAlt || null,
-              email: email.trim() || null,
-              notes: noteLines.join('\n') || null,
-              businessUnitId: businessUnitId || null,
-              cityId: cityId || null,
-              zoneId: zoneId || null,
-              locations: [primaryLocPayload],
-              vehicles: cleanedVehicles,
-            },
-          },
-        });
-        if (!res || res.success === false) {
-          throw new Error(res?.error || 'Failed to create customer.');
-        }
-
-        const newCustomerId = res.customerId || res.customer?.id || null;
-        // Persist optional solar installations if added
-        if (newCustomerId && solars.length > 0) {
-          try {
-            const profRes = await getV1(`/api/v1/crm/customers/${encodeURIComponent(newCustomerId)}/profile`);
-            const primaryLocId = profRes?.profile?.addresses?.[0]?.id;
-            if (primaryLocId) {
-              for (const s of solars) {
-                const panels = parseInt(s.panelCount, 10);
-                if (!Number.isInteger(panels) || panels <= 0) continue;
-                await getV1('/api/v1/crm/solar-installations', {
-                  method: 'POST',
-                  body: {
-                    solarInstallation: {
-                      customerId: newCustomerId,
-                      locationId: primaryLocId,
-                      panelCount: panels,
-                      kwLoad: s.kwLoad ? Number(s.kwLoad) : null,
-                      notes: s.notes.trim() || null,
-                    },
-                  },
-                }).catch(() => {});
-              }
-            }
-          } catch {
-            // Do not fail customer creation if optional solar attachment fails
-          }
-        }
-
-        setIsDirty(false);
-        onSaved?.(newCustomerId, { mode: 'create', customerName: name.trim() });
+        onSaved?.(saved.customerId, { mode: 'edit', customerName: name.trim() });
+        return;
       }
+      const bookingHandoffItems = openBookingAfterSave
+        ? buildBookingHandoffItems(saved.primaryLocId, saved.createdVehicles, saved.createdSolars)
+        : [];
+      onSaved?.(saved.customerId, {
+        mode: 'create',
+        customerName: name.trim(),
+        openBooking: openBookingAfterSave,
+        bookingHandoffItems,
+      });
     } catch (err) {
-      setError(err.message || 'Failed to save customer.');
+      setError(err?.message || 'Failed to save customer.');
     } finally {
       setSubmitting(false);
     }
@@ -563,6 +947,43 @@ export function CustomerFormDialog({
   const showPlan = (!isEdit && step === 2) || (isEdit && editTab === 'plan');
   const showOps = (!isEdit && step === 3) || (isEdit && editTab === 'operations');
   const showReview = !isEdit && step === 4;
+
+  const renderStaffSelector = ({ label, value, onChange, eligibleList, domainLabel }) => {
+    if (staffLoading) {
+      return (
+        <div className="space-y-1">
+          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">{label}</label>
+          <p className="text-xs text-slate-500 py-1.5">Loading eligible {domainLabel} staff...</p>
+        </div>
+      );
+    }
+    if (staffError) {
+      return (
+        <div className="space-y-1">
+          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">{label}</label>
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 flex items-center justify-between gap-2 text-xs text-rose-800">
+            <span>{staffError}</span>
+            <Button type="button" size="sm" variant="secondary" onClick={loadStaff}>Retry</Button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="space-y-1">
+        <Select label={label} value={value} onChange={onChange}>
+          <option value="">Assign later</option>
+          {eligibleList.map((s) => (
+            <option key={s.id} value={s.id}>{formatStaffLabel(s)}</option>
+          ))}
+        </Select>
+        {eligibleList.length === 0 && (
+          <p className="text-[11px] text-amber-700">
+            No active {domainLabel} staff eligible for the selected business unit / city. You can proceed with "Assign later".
+          </p>
+        )}
+      </div>
+    );
+  };
 
   return (
     <Dialog
@@ -586,7 +1007,7 @@ export function CustomerFormDialog({
             </Button>
           </>
         ) : (
-          <div className="flex items-center justify-between w-full gap-2">
+          <div className="flex flex-wrap items-center justify-between w-full gap-2">
             <Button
               type="button"
               variant="secondary"
@@ -595,22 +1016,54 @@ export function CustomerFormDialog({
             >
               {step === 0 ? 'Cancel' : 'Back'}
             </Button>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {step < CREATE_STEPS.length - 1 ? (
-                <Button type="button" variant="primary" onClick={goNext} icon="arrow_forward">
+                <Button key="wizard-next-btn" type="button" variant="primary" onClick={goNext} icon="arrow_forward">
                   Next
                 </Button>
               ) : (
-                <Button type="submit" form="customer-form" loading={submitting} icon="person_add">
-                  Create Customer
-                </Button>
+                <>
+                  <Button
+                    key="wizard-save-btn"
+                    type="button"
+                    variant={domainSummary.hasAny ? 'secondary' : 'primary'}
+                    loading={submitting}
+                    icon="person_add"
+                    onClick={(e) => handleSubmit(e, { openBookingAfterSave: false })}
+                  >
+                    {createdCustomerId ? 'Profile Saved' : 'Save Customer'}
+                  </Button>
+                  {domainSummary.hasAny && (
+                    <Button
+                      key="wizard-save-book-btn"
+                      type="button"
+                      variant="primary"
+                      loading={submitting}
+                      icon="event_available"
+                      onClick={(e) => handleSubmit(e, { openBookingAfterSave: true })}
+                    >
+                      {createdCustomerId ? 'Continue to Booking' : 'Save & Create Booking'}
+                    </Button>
+                  )}
+                </>
               )}
             </div>
           </div>
         )
       }
     >
-      <form id="customer-form" onSubmit={handleSubmit} className="space-y-4" noValidate>
+      <form
+        id="customer-form"
+        onSubmit={(e) => {
+          if (!isEdit && step < CREATE_STEPS.length - 1) {
+            e.preventDefault();
+            return;
+          }
+          handleSubmit(e, { openBookingAfterSave: false });
+        }}
+        className="space-y-4"
+        noValidate
+      >
         {/* 5-step stepper for Create OR 4 direct tabs for Edit */}
         {isEdit ? (
           <div className="border-b border-slate-200 -mx-1 px-1">
@@ -625,17 +1078,18 @@ export function CustomerFormDialog({
                 <li key={s.id}>
                   <button
                     type="button"
+                    disabled={s.id > step}
                     onClick={() => {
                       if (s.id <= step) {
                         setError('');
                         setStep(s.id);
                       }
                     }}
-                    className={`w-full flex flex-col sm:flex-row items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                    className={`w-full flex flex-col sm:flex-row items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors ${
                       active
-                        ? 'bg-blue-600 text-white'
+                        ? 'bg-blue-600 text-white cursor-pointer'
                         : done
-                          ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                          ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 cursor-pointer'
                           : 'bg-slate-50 text-slate-400 cursor-default'
                     }`}
                   >
@@ -665,7 +1119,7 @@ export function CustomerFormDialog({
           </div>
         )}
 
-        {/* INFO */}
+        {/* STEP 1: INFO */}
         {showInfo && (
           <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -787,7 +1241,7 @@ export function CustomerFormDialog({
           </div>
         )}
 
-        {/* VEHICLES & ASSETS */}
+        {/* STEP 2: VEHICLES & ASSETS */}
         {showVehicles && (
           <div className="space-y-4">
             <div className="flex items-center justify-between">
@@ -901,7 +1355,10 @@ export function CustomerFormDialog({
             {!isEdit && (
               <div className="pt-3 border-t border-slate-100 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-semibold text-slate-800">Solar Installations (optional)</h4>
+                  <div>
+                    <h4 className="text-xs font-semibold text-slate-800">Solar Installations ({solars.length})</h4>
+                    <p className="text-[11px] text-slate-500">Optional. Add solar sites if booking Solar Cleaning or Solar AMC.</p>
+                  </div>
                   <Button
                     type="button"
                     size="sm"
@@ -916,11 +1373,21 @@ export function CustomerFormDialog({
                   </Button>
                 </div>
                 {solars.map((s, idx) => (
-                  <div key={idx} className="rounded-lg border border-amber-200 bg-amber-50/30 p-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                  <div key={idx} className="rounded-lg border border-amber-200 bg-amber-50/30 p-3 grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
+                    <Input
+                      label="Site Label (optional)"
+                      placeholder="e.g. Rooftop Main"
+                      value={s.siteLabel}
+                      onChange={(e) => {
+                        markDirty();
+                        setSolars((prev) => prev.map((it, i) => (i === idx ? { ...it, siteLabel: e.target.value } : it)));
+                      }}
+                    />
                     <Input
                       label="Panel Count"
                       type="number"
                       min="1"
+                      placeholder="e.g. 12"
                       value={s.panelCount}
                       onChange={(e) => {
                         markDirty();
@@ -932,13 +1399,14 @@ export function CustomerFormDialog({
                       type="number"
                       step="0.1"
                       min="0.1"
+                      placeholder="e.g. 5.5"
                       value={s.kwLoad}
                       onChange={(e) => {
                         markDirty();
                         setSolars((prev) => prev.map((it, i) => (i === idx ? { ...it, kwLoad: e.target.value } : it)));
                       }}
                     />
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-end gap-2">
                       <Input
                         label="Notes"
                         value={s.notes}
@@ -952,7 +1420,11 @@ export function CustomerFormDialog({
                         size="sm"
                         variant="ghost"
                         icon="delete"
-                        onClick={() => setSolars((prev) => prev.filter((_, i) => i !== idx))}
+                        aria-label={`Remove solar site ${idx + 1}`}
+                        onClick={() => {
+                          markDirty();
+                          setSolars((prev) => prev.filter((_, i) => i !== idx));
+                        }}
                       />
                     </div>
                   </div>
@@ -962,121 +1434,708 @@ export function CustomerFormDialog({
           </div>
         )}
 
-        {/* PLAN & BILLING */}
+        {/* STEP 3: SERVICES & PACKAGES */}
         {showPlan && (
-          <div className="space-y-3 text-xs">
-            {isEdit && (existingBookings.length > 0 || existingContracts.length > 0) && (
-              <div className="space-y-2 pb-2 border-b border-slate-100">
-                <h4 className="font-semibold text-slate-800">Active / Existing Plans</h4>
-                {existingBookings.filter((b) => b.status === 'active').map((b) => (
-                  <div key={b.id} className="rounded-lg border border-slate-200 p-2.5 flex items-center justify-between">
-                    <span>{b.package_name || b.service_type || 'Active Booking'}</span>
-                    <StatusBadge label="Active" tone="success" />
+          <div className="space-y-4 text-xs">
+            {isEdit ? (
+              <div className="space-y-3">
+                <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-700">
+                  Existing active plans and contracts are shown below. To purchase a new package or book a new service for this customer, use the Bookings workflow from the customer directory.
+                </div>
+                {existingBookings.filter((b) => b.status === 'active').length === 0 &&
+                 existingContracts.filter((c) => c.status === 'active').length === 0 ? (
+                  <p className="text-slate-500">No active bookings or contracts on file.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {existingBookings.filter((b) => b.status === 'active').map((b) => (
+                      <div key={b.id} className="rounded-lg border border-slate-200 p-2.5 flex items-center justify-between">
+                        <span className="font-medium text-slate-900">{b.package_name || b.service_type || 'Active Booking'}</span>
+                        <StatusBadge label="Active" tone="success" />
+                      </div>
+                    ))}
+                    {existingContracts.filter((c) => c.status === 'active').map((c) => (
+                      <div key={c.id} className="rounded-lg border border-slate-200 p-2.5 flex items-center justify-between">
+                        <span className="font-medium text-slate-900">
+                          {c.contract_number || 'Contract'} ({formatIstDateDisplay(c.start_date, { compact: true })} → {formatIstDateDisplay(c.end_date, { compact: true })})
+                        </span>
+                        <StatusBadge label="Contract" tone="info" />
+                      </div>
+                    ))}
                   </div>
-                ))}
-                {existingContracts.filter((c) => c.status === 'active').map((c) => (
-                  <div key={c.id} className="rounded-lg border border-slate-200 p-2.5 flex items-center justify-between">
-                    <span>{c.contract_number || 'Contract'} ({formatIstDateDisplay(c.start_date, { compact: true })} → {formatIstDateDisplay(c.end_date, { compact: true })})</span>
-                    <StatusBadge label="Contract" tone="info" />
-                  </div>
-                ))}
+                )}
               </div>
-            )}
-
-            <div className="rounded-lg bg-blue-50/70 border border-blue-200 px-3 py-2 text-[11px] text-blue-950">
-              Canonical catalogue prices are shown below. Selecting a plan records customer preference only — active entitlements and payments are created via the Bookings &amp; Billing workflow after customer confirmation.
-            </div>
-
-            {packages.length === 0 ? (
-              <p className="text-slate-500">No published catalogue packages available right now.</p>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
-                {packages.map((pkg) => {
-                  const selected = selectedPlanIds.includes(pkg.id);
-                  const price = pkg.base_price ?? pkg.price ?? pkg.amount;
-                  return (
+              <>
+                <div className="rounded-lg bg-blue-50/70 border border-blue-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-blue-950">
+                  <span>
+                    Select individual services and/or packages below, or skip to register a customer profile only. Final commercial pricing and entitlements are created only upon booking confirmation.
+                  </span>
+                  {(selectedServiceIds.length > 0 || selectedPackageIds.length > 0) && (
                     <button
-                      key={pkg.id}
                       type="button"
-                      onClick={() => !isEdit && togglePlan(pkg.id)}
-                      className={`text-left rounded-lg border p-2.5 transition-colors cursor-pointer ${
-                        selected ? 'border-blue-600 bg-blue-50/50' : 'border-slate-200 hover:bg-slate-50'
-                      }`}
+                      onClick={clearAllSelections}
+                      className="font-semibold text-blue-700 hover:underline cursor-pointer shrink-0"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="font-semibold text-slate-900">{pkg.name}</span>
-                        {price !== undefined && price !== null && Number(price) > 0 ? (
-                          <span className="font-semibold text-slate-900 tabular-nums shrink-0">{fmtMoney(price)}</span>
+                      Clear selections ({selectedServiceIds.length + selectedPackageIds.length})
+                    </button>
+                  )}
+                </div>
+
+                {catalogueError && (
+                  <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 flex items-center justify-between gap-2 text-rose-800">
+                    <span>{catalogueError}</span>
+                    <Button type="button" size="sm" variant="secondary" onClick={loadCatalogue}>Retry</Button>
+                  </div>
+                )}
+
+                {catalogueLoading ? (
+                  <p className="text-slate-500 py-4 text-center">Loading active services &amp; packages...</p>
+                ) : (
+                  <div className="space-y-4">
+                    {/* Individual Services */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <h4 className="font-semibold text-slate-800">Individual Services ({eligibleServices.length})</h4>
+                        <span className="text-[11px] text-slate-500">One-time &amp; standalone services</span>
+                      </div>
+                      {eligibleServices.length === 0 ? (
+                        <p className="text-slate-500 rounded-lg border border-dashed border-slate-200 p-3">
+                          No active standalone services available for the selected city.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {eligibleServices.map((svc) => {
+                            const selected = selectedServiceIds.includes(svc.id);
+                            const key = `service:${svc.id}`;
+                            const info = classifyService(svc);
+                            const assocVehicle = info.assetType === 'vehicle' ? getAssociatedVehicle(key) : null;
+                            const assocSolar = info.assetType === 'solar' ? getAssociatedSolar(key) : null;
+                            const priceInfo = resolveItemPricing(svc, {
+                              kind: 'service',
+                              vehicle: assocVehicle,
+                              solar: assocSolar,
+                              solarTiers,
+                            });
+                            return (
+                              <div
+                                key={key}
+                                className={`rounded-lg border p-2.5 transition-colors ${
+                                  selected ? 'border-blue-600 bg-blue-50/50 ring-1 ring-blue-600/20' : 'border-slate-200 hover:bg-slate-50'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  aria-pressed={selected}
+                                  onClick={() => toggleService(svc.id)}
+                                  className="w-full text-left cursor-pointer space-y-1"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <AppIcon
+                                        name={selected ? 'check_circle' : 'radio_button_unchecked'}
+                                        size={16}
+                                        className={selected ? 'text-blue-600 shrink-0' : 'text-slate-400 shrink-0'}
+                                      />
+                                      <span className="font-semibold text-slate-900 truncate">{svc.name}</span>
+                                    </div>
+                                    <span className={`font-semibold tabular-nums shrink-0 ${priceInfo.status === 'resolved' ? 'text-slate-900' : 'text-amber-700 text-[11px]'}`}>
+                                      {priceInfo.label}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 pl-5 text-[11px] text-slate-500">
+                                    <span>{DOMAIN_LABELS[info.domain] || svc.category || 'Service'}</span>
+                                    <span>·</span>
+                                    <span>{info.isRecurring ? 'Recurring' : 'One-Time'}</span>
+                                    {svc.duration_minutes ? (
+                                      <>
+                                        <span>·</span>
+                                        <span>{svc.duration_minutes} min</span>
+                                      </>
+                                    ) : null}
+                                  </div>
+                                </button>
+                                {selected && info.assetType === 'vehicle' && vehicles.length > 1 && (
+                                  <div className="mt-2 pt-2 border-t border-blue-200/70 pl-5">
+                                    <Select
+                                      label="Target Vehicle"
+                                      value={itemAssetMap[key]?.vehicleIdx ?? getPrimaryVehicleIdx() ?? ''}
+                                      onChange={(e) => setItemAsset(key, 'vehicleIdx', e.target.value)}
+                                    >
+                                      {vehicles.map((v, idx) => (
+                                        <option key={idx} value={idx}>
+                                          {v.registrationNo || `Vehicle #${idx + 1} (Plate Pending)`} ({v.seaterType === '5_plus_seater' ? '5+ Seater' : '5 Seater'})
+                                        </option>
+                                      ))}
+                                    </Select>
+                                  </div>
+                                )}
+                                {selected && info.assetType === 'solar' && solars.length > 1 && (
+                                  <div className="mt-2 pt-2 border-t border-blue-200/70 pl-5">
+                                    <Select
+                                      label="Target Solar Site"
+                                      value={itemAssetMap[key]?.solarIdx ?? 0}
+                                      onChange={(e) => setItemAsset(key, 'solarIdx', e.target.value)}
+                                    >
+                                      {solars.map((s, idx) => (
+                                        <option key={idx} value={idx}>
+                                          {s.siteLabel || `Solar Site #${idx + 1}`} ({s.panelCount || '?'} panels)
+                                        </option>
+                                      ))}
+                                    </Select>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Packages & Subscriptions */}
+                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                      <div className="flex items-center justify-between">
+                        <h4 className="font-semibold text-slate-800">Packages &amp; Subscriptions ({eligiblePackages.length})</h4>
+                        <span className="text-[11px] text-slate-500">Plans, visit packs &amp; Solar AMC</span>
+                      </div>
+                      {eligiblePackages.length === 0 ? (
+                        <p className="text-slate-500 rounded-lg border border-dashed border-slate-200 p-3">
+                          No published packages available for the selected city.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {eligiblePackages.map((pkg) => {
+                            const selected = selectedPackageIds.includes(pkg.id);
+                            const key = `package:${pkg.id}`;
+                            const info = classifyPackage(pkg);
+                            const assocVehicle = info.requiresVehicle ? getAssociatedVehicle(key) : null;
+                            const assocSolar = info.requiresSolar ? getAssociatedSolar(key) : null;
+                            const priceInfo = resolveItemPricing(pkg, {
+                              kind: 'package',
+                              vehicle: assocVehicle,
+                              solar: assocSolar,
+                              solarTiers,
+                            });
+                            const itemsSummary = Array.isArray(pkg.items) && pkg.items.length > 0
+                              ? pkg.items.map((it) => `${it.service_name}${Number(it.quantity) > 1 ? ` ×${it.quantity}` : ''}`).join(' + ')
+                              : '';
+
+                            return (
+                              <div
+                                key={key}
+                                className={`rounded-lg border p-2.5 transition-colors ${
+                                  selected ? 'border-blue-600 bg-blue-50/50 ring-1 ring-blue-600/20' : 'border-slate-200 hover:bg-slate-50'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  aria-pressed={selected}
+                                  onClick={() => togglePackage(pkg.id)}
+                                  className="w-full text-left cursor-pointer space-y-1"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <AppIcon
+                                        name={selected ? 'check_circle' : 'radio_button_unchecked'}
+                                        size={16}
+                                        className={selected ? 'text-blue-600 shrink-0' : 'text-slate-400 shrink-0'}
+                                      />
+                                      <span className="font-semibold text-slate-900 truncate">{pkg.name}</span>
+                                    </div>
+                                    <span className={`font-semibold tabular-nums shrink-0 ${priceInfo.status === 'resolved' ? 'text-slate-900' : 'text-amber-700 text-[11px]'}`}>
+                                      {priceInfo.label}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 pl-5 text-[11px] text-slate-500">
+                                    <span>{pkg.validity_days || 30} days</span>
+                                    {info.domains.length > 0 ? (
+                                      <>
+                                        <span>·</span>
+                                        <span>{info.domains.map((d) => DOMAIN_LABELS[d] || d).join(' + ')}</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <span>·</span>
+                                        <span className="text-amber-700">Unresolved items</span>
+                                      </>
+                                    )}
+                                  </div>
+                                  {itemsSummary && (
+                                    <p className="pl-5 text-[11px] text-slate-500 truncate">{itemsSummary}</p>
+                                  )}
+                                </button>
+                                {selected && info.requiresVehicle && vehicles.length > 1 && (
+                                  <div className="mt-2 pt-2 border-t border-blue-200/70 pl-5">
+                                    <Select
+                                      label="Target Vehicle"
+                                      value={itemAssetMap[key]?.vehicleIdx ?? getPrimaryVehicleIdx() ?? ''}
+                                      onChange={(e) => setItemAsset(key, 'vehicleIdx', e.target.value)}
+                                    >
+                                      {vehicles.map((v, idx) => (
+                                        <option key={idx} value={idx}>
+                                          {v.registrationNo || `Vehicle #${idx + 1} (Plate Pending)`} ({v.seaterType === '5_plus_seater' ? '5+ Seater' : '5 Seater'})
+                                        </option>
+                                      ))}
+                                    </Select>
+                                  </div>
+                                )}
+                                {selected && info.requiresSolar && solars.length > 1 && (
+                                  <div className="mt-2 pt-2 border-t border-blue-200/70 pl-5">
+                                    <Select
+                                      label="Target Solar Site"
+                                      value={itemAssetMap[key]?.solarIdx ?? 0}
+                                      onChange={(e) => setItemAsset(key, 'solarIdx', e.target.value)}
+                                    >
+                                      {solars.map((s, idx) => (
+                                        <option key={idx} value={idx}>
+                                          {s.siteLabel || `Solar Site #${idx + 1}`} ({s.panelCount || '?'} panels)
+                                        </option>
+                                      ))}
+                                    </Select>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Missing required asset prompt */}
+                    {((domainSummary.requiresVehicle && vehicles.length === 0) ||
+                      (domainSummary.requiresSolar && solars.length === 0)) && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-amber-900">
+                        <span>
+                          {domainSummary.requiresVehicle && vehicles.length === 0 && domainSummary.requiresSolar && solars.length === 0
+                            ? 'Selected services require a vehicle and a solar installation before booking.'
+                            : domainSummary.requiresVehicle && vehicles.length === 0
+                              ? 'Selected vehicle service/package requires a vehicle before booking.'
+                              : 'Selected solar service/package requires a solar installation before booking.'}
+                        </span>
+                        <Button type="button" size="sm" variant="secondary" onClick={() => setStep(1)}>
+                          Go to Vehicles &amp; Assets
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* STEP 4: SERVICE OPERATIONS (Domain-Conditional) */}
+        {showOps && (
+          <div className="space-y-4 text-xs">
+            {isEdit ? (
+              <div className="space-y-3">
+                <Select
+                  label="Operational Route (DCC)"
+                  value={selectedRouteId}
+                  onChange={(e) => { markDirty(); setSelectedRouteId(e.target.value); }}
+                >
+                  <option value="">Assign later</option>
+                  {routes.map((r) => (
+                    <option key={r.id} value={r.id}>{r.name}</option>
+                  ))}
+                </Select>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input
+                    label="Parking Instructions (optional)"
+                    placeholder="e.g. Covered bay B-12"
+                    value={parkingNote}
+                    onChange={(e) => { markDirty(); setParkingNote(e.target.value); }}
+                  />
+                  <Input
+                    label="Key / Gate Access Instructions (optional)"
+                    placeholder="e.g. Watchman at Gate 2"
+                    value={keyNote}
+                    onChange={(e) => { markDirty(); setKeyNote(e.target.value); }}
+                  />
+                </div>
+                <Textarea
+                  label="Operational Notes (optional)"
+                  rows={3}
+                  placeholder="Preferred call window or service instructions..."
+                  value={notes}
+                  onChange={(e) => { markDirty(); setNotes(e.target.value); }}
+                />
+              </div>
+            ) : !domainSummary.hasAny ? (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-slate-700">
+                  <p className="font-semibold text-slate-900">No services or packages selected</p>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    Service-specific operational controls are hidden. You can register the customer profile now and book services later.
+                  </p>
+                </div>
+                <Textarea
+                  label="General Customer / Location Notes (optional)"
+                  rows={3}
+                  placeholder="Preferred call window or general instructions..."
+                  value={notes}
+                  onChange={(e) => { markDirty(); setNotes(e.target.value); }}
+                />
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {domainSummary.unresolvedPackages.length > 0 && (
+                  <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
+                    Package composition is unresolved for: {domainSummary.unresolvedPackages.map((p) => p.name).join(', ')}. Please verify package items in Services &amp; Add-ons.
+                  </div>
+                )}
+
+                {/* D1. Daily Car Cleaning Operations */}
+                {domainSummary.hasDcc && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                      <div className="flex items-center gap-2">
+                        <AppIcon name="route" size={16} className="text-blue-600" />
+                        <h4 className="font-semibold text-slate-900">Daily Car Cleaning (DCC) Operations</h4>
+                      </div>
+                      <StatusBadge label="Recurring Daily" tone="info" />
+                    </div>
+
+                    {vehicles.length === 0 && (
+                      <div className="rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1.5 flex items-center justify-between gap-2 text-amber-900">
+                        <span>No vehicle registered yet. Add a vehicle before creating a confirmed DCC booking.</span>
+                        <Button type="button" size="sm" variant="secondary" onClick={() => setStep(1)}>Add Vehicle</Button>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        {routesLoading ? (
+                          <p className="text-slate-500 py-1.5">Loading DCC routes...</p>
+                        ) : routesError ? (
+                          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 flex items-center justify-between gap-2 text-rose-800">
+                            <span>{routesError}</span>
+                            <Button type="button" size="sm" variant="secondary" onClick={loadRoutes}>Retry</Button>
+                          </div>
                         ) : (
-                          <span className="text-[11px] text-slate-400 shrink-0">Quote</span>
+                          <Select
+                            label="DCC Operational Route (optional)"
+                            value={selectedRouteId}
+                            onChange={(e) => { markDirty(); setSelectedRouteId(e.target.value); }}
+                          >
+                            <option value="">Assign later</option>
+                            {routes.map((r) => (
+                              <option key={r.id} value={r.id}>{r.name}</option>
+                            ))}
+                          </Select>
                         )}
                       </div>
-                      <p className="text-[11px] text-slate-500 mt-0.5">{pkg.category || pkg.package_type || 'Package'}</p>
-                    </button>
-                  );
-                })}
+
+                      {renderStaffSelector({
+                        label: 'Preferred DCC Staff (optional)',
+                        value: dccStaffId,
+                        onChange: (e) => { markDirty(); setDccStaffId(e.target.value); },
+                        eligibleList: eligibleDccStaff,
+                        domainLabel: 'DCC',
+                      })}
+
+                      <Input
+                        label="Preferred Start Date"
+                        type="date"
+                        value={dccStartDate}
+                        onChange={(e) => { markDirty(); setDccStartDate(e.target.value); }}
+                      />
+
+                      <Select
+                        label="DCC Cleaning Schedule"
+                        value={dccSchedule}
+                        onChange={(e) => { markDirty(); setDccSchedule(e.target.value); }}
+                      >
+                        <option value="daily">Daily</option>
+                        <option value="alternate">Alternate Days</option>
+                      </Select>
+                    </div>
+
+                    <Textarea
+                      label="DCC Operational Notes (optional)"
+                      rows={2}
+                      placeholder="Morning slot preference, building gate rules..."
+                      value={dccNotes}
+                      onChange={(e) => { markDirty(); setDccNotes(e.target.value); }}
+                    />
+                  </div>
+                )}
+
+                {/* D2 / D3. Car Wash & Detailing Operations */}
+                {domainSummary.hasVehicleWashOrDetailing && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                      <div className="flex items-center gap-2">
+                        <AppIcon name="local_car_wash" size={16} className="text-emerald-700" />
+                        <h4 className="font-semibold text-slate-900">Car Wash &amp; Detailing Operations</h4>
+                      </div>
+                      <StatusBadge
+                        label={domainSummary.hasRecurringCarWash && !domainSummary.hasOneTimeCarWash ? 'Visit Credits' : 'Appointment'}
+                        tone="success"
+                      />
+                    </div>
+
+                    {vehicles.length === 0 && (
+                      <div className="rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1.5 flex items-center justify-between gap-2 text-amber-900">
+                        <span>No vehicle registered yet. Add a vehicle before booking a car wash.</span>
+                        <Button type="button" size="sm" variant="secondary" onClick={() => setStep(1)}>Add Vehicle</Button>
+                      </div>
+                    )}
+
+                    {domainSummary.hasRecurringCarWash && (
+                      <p className="text-[11px] text-slate-600 bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
+                        Visit entitlements are tracked independently from daily cleaning. A preferred staff selection here does not lock future visits.
+                      </p>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {renderStaffSelector({
+                        label: 'Preferred Car Wash Staff (optional)',
+                        value: washStaffId,
+                        onChange: (e) => { markDirty(); setWashStaffId(e.target.value); },
+                        eligibleList: eligibleCarWashStaff,
+                        domainLabel: 'car wash',
+                      })}
+
+                      <Input
+                        label={domainSummary.hasOneTimeCarWash ? 'Preferred Booking Date' : 'Preferred Start Date'}
+                        type="date"
+                        value={washStartDate}
+                        onChange={(e) => { markDirty(); setWashStartDate(e.target.value); }}
+                      />
+
+                      {domainSummary.hasOneTimeCarWash && (
+                        <Select
+                          label="Preferred Time Window (optional)"
+                          value={washPreferredTime}
+                          onChange={(e) => { markDirty(); setWashPreferredTime(e.target.value); }}
+                        >
+                          <option value="">Any available slot</option>
+                          <option value="Morning (08:00 - 12:00)">Morning (08:00 - 12:00)</option>
+                          <option value="Afternoon (12:00 - 16:00)">Afternoon (12:00 - 16:00)</option>
+                          <option value="Evening (16:00 - 19:00)">Evening (16:00 - 19:00)</option>
+                        </Select>
+                      )}
+                    </div>
+
+                    <Textarea
+                      label="Car Wash Operational Notes (optional)"
+                      rows={2}
+                      placeholder="Water/power point access, special wash instructions..."
+                      value={washNotes}
+                      onChange={(e) => { markDirty(); setWashNotes(e.target.value); }}
+                    />
+                  </div>
+                )}
+
+                {/* Shared Vehicle Parking & Key Access (shown once when any vehicle domain is active) */}
+                {domainSummary.requiresVehicle && (
+                  <div className="rounded-lg border border-slate-200 p-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <Input
+                      label="Vehicle Parking Instructions (optional)"
+                      placeholder="e.g. Covered bay B-12"
+                      value={parkingNote}
+                      onChange={(e) => { markDirty(); setParkingNote(e.target.value); }}
+                    />
+                    <Input
+                      label="Key / Gate Access Instructions (optional)"
+                      placeholder="e.g. Watchman at Gate 2"
+                      value={keyNote}
+                      onChange={(e) => { markDirty(); setKeyNote(e.target.value); }}
+                    />
+                  </div>
+                )}
+
+                {/* D4 / D5. Solar Cleaning Operations */}
+                {domainSummary.hasSolar && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/30 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between border-b border-amber-200 pb-2">
+                      <div className="flex items-center gap-2">
+                        <AppIcon name="solar_power" size={16} className="text-amber-700" />
+                        <h4 className="font-semibold text-slate-900">Solar Cleaning Operations</h4>
+                      </div>
+                      <StatusBadge label={domainSummary.hasSolarAmc ? 'Solar AMC' : 'Solar Service'} tone="warning" />
+                    </div>
+
+                    {solars.length === 0 ? (
+                      <div className="rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1.5 flex items-center justify-between gap-2 text-amber-900">
+                        <span>No solar installation registered yet. Add panel count &amp; capacity in Step 2 for accurate quoting.</span>
+                        <Button type="button" size="sm" variant="secondary" onClick={() => setStep(1)}>Add Solar Site</Button>
+                      </div>
+                    ) : (
+                      <div className="rounded-md bg-white border border-amber-200/80 px-2.5 py-2 text-[11px] text-slate-700">
+                        Registered Solar Site(s): {solars.map((s, idx) => `${s.siteLabel || `Site #${idx + 1}`}: ${s.panelCount || '?'} panels${s.kwLoad ? ` (${s.kwLoad} kW)` : ''}`).join(' · ')}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {renderStaffSelector({
+                        label: 'Preferred Solar Staff (optional)',
+                        value: solarStaffId,
+                        onChange: (e) => { markDirty(); setSolarStaffId(e.target.value); },
+                        eligibleList: eligibleSolarStaff,
+                        domainLabel: 'solar',
+                      })}
+
+                      <Input
+                        label={domainSummary.hasSolarAmc ? 'Preferred AMC Commencement Date' : 'Preferred Solar Booking Date'}
+                        type="date"
+                        value={solarStartDate}
+                        onChange={(e) => { markDirty(); setSolarStartDate(e.target.value); }}
+                      />
+
+                      <Input
+                        label="Rooftop / Site Access Instructions (optional)"
+                        placeholder="e.g. Terrace key with security"
+                        value={rooftopAccess}
+                        onChange={(e) => { markDirty(); setRooftopAccess(e.target.value); }}
+                      />
+
+                      <Select
+                        label="Water Availability (optional)"
+                        value={waterAvailability}
+                        onChange={(e) => { markDirty(); setWaterAvailability(e.target.value); }}
+                      >
+                        <option value="">Not specified</option>
+                        <option value="Available on rooftop">Available on rooftop</option>
+                        <option value="Customer to arrange">Customer to arrange</option>
+                        <option value="Pipe / tap on ground floor">Pipe / tap on ground floor</option>
+                      </Select>
+                    </div>
+
+                    <Textarea
+                      label="Solar Safety &amp; Operational Notes (optional)"
+                      rows={2}
+                      placeholder="Inverter location, ladder requirement, safety notes..."
+                      value={solarNotes}
+                      onChange={(e) => { markDirty(); setSolarNotes(e.target.value); }}
+                    />
+                  </div>
+                )}
               </div>
             )}
           </div>
         )}
 
-        {/* OPERATIONS */}
-        {showOps && (
-          <div className="space-y-3">
-            <Select
-              label="Operational Route (optional)"
-              value={selectedRouteId}
-              onChange={(e) => { markDirty(); setSelectedRouteId(e.target.value); }}
-            >
-              <option value="">Assign later</option>
-              {routes.map((r) => (
-                <option key={r.id} value={r.id}>{r.name}</option>
-              ))}
-            </Select>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Input
-                label="Parking Instructions (optional)"
-                placeholder="e.g. Covered bay B-12"
-                value={parkingNote}
-                onChange={(e) => { markDirty(); setParkingNote(e.target.value); }}
-              />
-              <Input
-                label="Key / Gate Access Instructions (optional)"
-                placeholder="e.g. Watchman at Gate 2"
-                value={keyNote}
-                onChange={(e) => { markDirty(); setKeyNote(e.target.value); }}
-              />
-            </div>
-            <Textarea
-              label="Operational Notes (optional)"
-              rows={3}
-              placeholder="Preferred call window or service instructions..."
-              value={notes}
-              onChange={(e) => { markDirty(); setNotes(e.target.value); }}
-            />
-          </div>
-        )}
-
-        {/* REVIEW & SAVE */}
+        {/* STEP 5: REVIEW & SAVE */}
         {showReview && (
           <div className="space-y-3 text-xs">
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
-              <h4 className="font-semibold text-slate-900">Review Customer Profile</h4>
+              <h4 className="font-semibold text-slate-900">1. Customer Information</h4>
               <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div><dt className="text-slate-500">Name</dt><dd className="font-semibold text-slate-900">{name}</dd></div>
                 <div><dt className="text-slate-500">Primary Mobile</dt><dd className="font-semibold text-slate-900">{phone}</dd></div>
                 <div><dt className="text-slate-500">Business Unit / City</dt><dd className="text-slate-800">{selectedBuName} · {selectedCityName}</dd></div>
-                <div><dt className="text-slate-500">Vehicles / Solar</dt><dd className="text-slate-800">{vehicles.length} vehicle(s) · {solars.length} solar site(s)</dd></div>
-                {selectedPlans.length > 0 && (
-                  <div className="sm:col-span-2"><dt className="text-slate-500">Preferred Plan(s)</dt><dd className="text-slate-800">{selectedPlans.map((p) => p.name).join(', ')}</dd></div>
-                )}
-                {selectedRouteName && (
-                  <div className="sm:col-span-2"><dt className="text-slate-500">Preferred Route</dt><dd className="text-slate-800">{selectedRouteName}</dd></div>
-                )}
+                <div>
+                  <dt className="text-slate-500">Primary Service Location</dt>
+                  <dd className="text-slate-800">
+                    {[primaryLocationDraft.housePlotNo, primaryLocationDraft.localityArea].filter(Boolean).join(', ') || 'Configured'}
+                  </dd>
+                </div>
               </dl>
             </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+              <h4 className="font-semibold text-slate-900">2. Registered Assets</h4>
+              {vehicles.length === 0 && solars.length === 0 ? (
+                <p className="text-slate-500">No vehicles or solar installations added yet.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {vehicles.map((v, idx) => (
+                    <div key={idx} className="flex items-center justify-between text-slate-800">
+                      <span>
+                        Vehicle #{idx + 1}: {v.platePending ? 'Plate Pending' : v.registrationNo}
+                        {v.carMake || v.carModel ? ` · ${[v.carMake, v.carModel].filter(Boolean).join(' ')}` : ''}
+                      </span>
+                      <StatusBadge label={v.seaterType === '5_plus_seater' ? '5+ Seater' : '5 Seater'} tone="neutral" />
+                    </div>
+                  ))}
+                  {solars.map((s, idx) => (
+                    <div key={idx} className="flex items-center justify-between text-slate-800">
+                      <span>Solar #{idx + 1}{s.siteLabel ? ` (${s.siteLabel})` : ''}: {s.panelCount || '?'} panels</span>
+                      {s.kwLoad ? <StatusBadge label={`${s.kwLoad} kW`} tone="warning" /> : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+              <h4 className="font-semibold text-slate-900">3. Selected Services &amp; Packages</h4>
+              {!domainSummary.hasAny ? (
+                <p className="text-slate-500">Customer-only registration (no services or packages selected).</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {selectedServices.map((svc) => {
+                    const key = `service:${svc.id}`;
+                    const info = classifyService(svc);
+                    const priceInfo = resolveItemPricing(svc, {
+                      kind: 'service',
+                      vehicle: info.assetType === 'vehicle' ? getAssociatedVehicle(key) : null,
+                      solar: info.assetType === 'solar' ? getAssociatedSolar(key) : null,
+                      solarTiers,
+                    });
+                    return (
+                      <div key={key} className="flex items-center justify-between gap-2 text-slate-800">
+                        <span><strong className="text-slate-900">Service:</strong> {svc.name}</span>
+                        <span className="font-semibold tabular-nums">{priceInfo.label}</span>
+                      </div>
+                    );
+                  })}
+                  {selectedPackages.map((pkg) => {
+                    const key = `package:${pkg.id}`;
+                    const info = classifyPackage(pkg);
+                    const priceInfo = resolveItemPricing(pkg, {
+                      kind: 'package',
+                      vehicle: info.requiresVehicle ? getAssociatedVehicle(key) : null,
+                      solar: info.requiresSolar ? getAssociatedSolar(key) : null,
+                      solarTiers,
+                    });
+                    return (
+                      <div key={key} className="flex items-center justify-between gap-2 text-slate-800">
+                        <span><strong className="text-slate-900">Package:</strong> {pkg.name}</span>
+                        <span className="font-semibold tabular-nums">{priceInfo.label}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {domainSummary.hasAny && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+                <h4 className="font-semibold text-slate-900">4. Operational Preferences</h4>
+                <div className="space-y-1.5 text-slate-800">
+                  {domainSummary.hasDcc && (
+                    <div>
+                      <span className="font-semibold text-slate-900">Daily Car Cleaning: </span>
+                      Route: {selectedRouteName || 'Pending (Assign later)'} · Staff: {dccStaffObj ? `Preferred (${formatStaffLabel(dccStaffObj)})` : 'Pending (Assign later)'} · Schedule: {dccSchedule}
+                    </div>
+                  )}
+                  {domainSummary.hasVehicleWashOrDetailing && (
+                    <div>
+                      <span className="font-semibold text-slate-900">Car Wash / Detailing: </span>
+                      Staff: {washStaffObj ? `Preferred (${formatStaffLabel(washStaffObj)})` : 'Pending (Assign later)'}
+                      {washPreferredTime ? ` · Window: ${washPreferredTime}` : ''}
+                    </div>
+                  )}
+                  {domainSummary.hasSolar && (
+                    <div>
+                      <span className="font-semibold text-slate-900">Solar Cleaning: </span>
+                      Staff: {solarStaffObj ? `Preferred (${formatStaffLabel(solarStaffObj)})` : 'Pending (Assign later)'}
+                      {waterAvailability ? ` · Water: ${waterAvailability}` : ''}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             <p className="text-[11px] text-slate-500">
-              Saving creates the customer identity, primary location, and optional vehicles/solar assets without fabricating payments or unverified entitlements.
+              <strong>Save Customer</strong> records the profile and preferences only (no bookings, invoices, or entitlements).{' '}
+              {domainSummary.hasAny && (
+                <>
+                  <strong>Save &amp; Create Booking</strong> saves the profile and opens the canonical booking workflow with your selected items prefilled.
+                </>
+              )}
             </p>
           </div>
         )}
