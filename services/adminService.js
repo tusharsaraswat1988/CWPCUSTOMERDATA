@@ -183,6 +183,7 @@ const serviceCatalog = {
 };
 
 const staffCapabilityService = require('./staffCapabilityService');
+const operationalCalendarService = require('./operationalCalendarService');
 
 const CANONICAL_STAFF_DESIGNATIONS = [
   { id: 'cleaner', name: 'Cleaner', hierarchyLevel: 1, isSupervisory: false },

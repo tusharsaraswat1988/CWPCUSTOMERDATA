@@ -294,7 +294,7 @@ async function assignStaff(id, staffId, { scheduledDate = null, scheduledTime = 
      SET assigned_staff_id = $2,
          status = 'assigned'${enrolledReset},
          scheduled_date = COALESCE($3::date, scheduled_date),
-         scheduled_time = COALESCE($4::time, scheduled_time),
+         scheduled_time = COALESCE($4, scheduled_time),
          notes = COALESCE($5, notes),
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $1 AND ${statusGuard}
