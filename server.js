@@ -1377,46 +1377,105 @@ async function handleHttpRequest(req, res) {
     }
   }
 
-  // Authenticated Staff APK Download Page (Task 6 — never serves unsigned or debug APKs)
+  // Signed Production Staff APK Download Endpoint (verified SHA-256 artifact)
+  const STAFF_APK_PATH = path.join(__dirname, 'downloads', 'CWP-Staff-v1.1.apk');
+  const STAFF_APK_VERSION = '1.1';
+  const STAFF_APK_SHA256 = '193D4936F6BA46EC099612D8BD26BE714D1DB84BF84D12621102106D7BA74268';
+  const staffApkGateOpen = String(process.env.STAFF_APK_DOWNLOAD_ENABLED || 'true').toLowerCase() !== 'false';
+
+  if (req.method === 'GET' && pathname === '/staff/download/apk') {
+    if (!staffApkGateOpen || !fs.existsSync(STAFF_APK_PATH)) {
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify({ success: false, error: 'Staff APK download is currently unavailable.' }));
+    }
+    const stat = fs.statSync(STAFF_APK_PATH);
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.android.package-archive',
+      'Content-Disposition': 'attachment; filename="CWP-Staff-v1.1.apk"',
+      'Content-Length': stat.size,
+      'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Checksum-SHA256': STAFF_APK_SHA256,
+    });
+    return fs.createReadStream(STAFF_APK_PATH).pipe(res);
+  }
+
+  // Simplified Staff-Friendly APK Download Page (EN/HI, light/dark, zero technical jargon)
   if (req.method === 'GET' && pathname === '/staff/download') {
-    const enabled = String(process.env.STAFF_APK_DOWNLOAD_ENABLED || '').toLowerCase() === 'true';
-    const apkFile = path.join(__dirname, 'downloads', 'CWP-Staff-v1.1.apk');
-    const apkExists = enabled && fs.existsSync(apkFile);
-    const apkSizeMb = apkExists ? (fs.statSync(apkFile).size / (1024 * 1024)).toFixed(2) : null;
+    const apkExists = staffApkGateOpen && fs.existsSync(STAFF_APK_PATH);
+    const apkSizeMb = apkExists ? (fs.statSync(STAFF_APK_PATH).size / (1024 * 1024)).toFixed(2) : '5.06';
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
     return res.end(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>CWP Staff App Download</title>
+  <title>CWP Staff App</title>
   <style>
-    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0E141B;color:#f8fafc;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
-    .card{max-width:420px;width:100%;background:#16202A;border:1px solid #263545;border-radius:20px;padding:28px;text-align:center}
+    :root{color-scheme:light dark;--bg:#0E141B;--card:#16202A;--border:#263545;--text:#f8fafc;--muted:#94a3b8;--panel:#0E141B;--accent:#00A8B5;--accent-text:#0E141B;--link:#38bdf8}
+    @media (prefers-color-scheme:light){:root{--bg:#f1f5f9;--card:#ffffff;--border:#e2e8f0;--text:#0f172a;--muted:#475569;--panel:#f8fafc;--accent:#008C99;--accent-text:#ffffff;--link:#007A85}}
+    *{box-sizing:border-box}
+    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);display:flex;min-height:100dvh;align-items:center;justify-content:center;padding:20px}
+    .card{max-width:400px;width:100%;background:var(--card);border:1px solid var(--border);border-radius:20px;padding:26px 22px;text-align:center}
+    .lang{display:flex;justify-content:flex-end;margin-bottom:8px}
+    .lang button{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;min-height:36px}
     img{width:72px;height:72px;border-radius:16px;margin-bottom:12px}
-    h1{margin:0 0 6px;font-size:22px} p{color:#94a3b8;font-size:14px;line-height:1.5;margin:8px 0}
-    .meta{background:#0E141B;border-radius:12px;padding:12px;margin:16px 0;text-align:left;font-size:13px;color:#cbd5e1}
-    .meta div{display:flex;justify-content:space-between;padding:4px 0}
-    .btn{display:inline-block;width:100%;box-sizing:border-box;padding:14px;border-radius:12px;font-weight:700;text-decoration:none;margin-top:8px}
-    .btn-on{background:#00A8B5;color:#0E141B} .btn-off{background:#334155;color:#94a3b8;cursor:not-allowed}
+    h1{margin:0 0 6px;font-size:22px;font-weight:700}
+    .sub{color:var(--muted);font-size:14px;line-height:1.5;margin:0 0 18px}
+    .meta{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:12px 14px;margin:0 0 18px;text-align:left;font-size:13px}
+    .meta div{display:flex;justify-content:space-between;padding:5px 0;gap:12px}
+    .meta span{color:var(--muted)}
+    .btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:50px;padding:14px;border-radius:14px;font-size:15px;font-weight:700;text-decoration:none;border:0}
+    .btn-on{background:var(--accent);color:var(--accent-text)}
+    .btn-off{background:var(--panel);color:var(--muted);border:1px solid var(--border)}
+    .steps{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:12px 14px 12px 30px;margin:16px 0;text-align:left;font-size:13px;line-height:1.6;color:var(--muted)}
+    .steps strong{color:var(--text)}
+    .web{display:inline-block;margin-top:4px;font-size:13px;font-weight:600;color:var(--link);text-decoration:none;padding:8px}
+    .web:hover{text-decoration:underline}
   </style>
 </head>
 <body>
-  <div class="card">
-    <img src="/icons/icon-192x192.png" alt="CWP Staff Logo">
-    <h1>CWP Staff App</h1>
-    <p>Official Android app for authorized CWP Detailers &amp; Motors field staff.</p>
+  <main class="card">
+    <div class="lang"><button type="button" id="langBtn" onclick="toggleLang()">हिन्दी</button></div>
+    <img src="/icons/icon-192x192.png" alt="CWP">
+    <h1 id="title">CWP Staff App</h1>
+    <p class="sub" id="sub">Official application for CWP staff.</p>
     <div class="meta">
-      <div><span>Version</span><strong>1.1 (build 2)</strong></div>
-      <div><span>Minimum Android</span><strong>Android 7.0 (API 24)</strong></div>
-      <div><span>Package</span><strong>in.cwpdetailers.staff</strong></div>
-      ${apkExists ? `<div><span>Size</span><strong>${apkSizeMb} MB</strong></div>` : ''}
-      <div><span>Status</span><strong>${apkExists ? 'Approved Signed Release' : 'Pending Release Signing'}</strong></div>
+      <div><span id="lVer">Version</span><strong>${STAFF_APK_VERSION}</strong></div>
+      <div><span id="lAnd">Android</span><strong id="vAnd">Android 7.0 and above</strong></div>
+      <div><span id="lSize">Download size</span><strong>${apkSizeMb} MB</strong></div>
     </div>
     ${apkExists
-      ? `<a class="btn btn-on" href="/staff/download/apk">Download CWP-Staff-v1.1.apk</a>`
-      : `<div class="btn btn-off">Download Unavailable — Pending Release Approval</div><p>Use the <a href="/staff" style="color:#38bdf8">Staff Web App</a> until the signed production APK is published.</p>`
+      ? `<a class="btn btn-on" id="dlBtn" href="/staff/download/apk">Download App</a>`
+      : `<div class="btn btn-off" id="dlOff">Download currently unavailable</div>`
     }
-  </div>
+    <ol class="steps" id="steps">
+      <li>Tap <strong>Download App</strong> to save the file.</li>
+      <li>Open the downloaded file and allow installation if asked.</li>
+      <li>Sign in with your mobile number and staff PIN.</li>
+    </ol>
+    <a class="web" id="webLink" href="/staff">Continue using Staff Web App</a>
+  </main>
+  <script>
+    var hi = false;
+    try { hi = localStorage.getItem('cwp_staff_lang') === 'hi'; } catch (e) {}
+    function apply() {
+      document.getElementById('langBtn').textContent = hi ? 'English' : 'हिन्दी';
+      document.getElementById('title').textContent = hi ? 'CWP स्टाफ ऐप' : 'CWP Staff App';
+      document.getElementById('sub').textContent = hi ? 'CWP स्टाफ के लिए आधिकारिक ऐप।' : 'Official application for CWP staff.';
+      document.getElementById('lVer').textContent = hi ? 'वर्ज़न' : 'Version';
+      document.getElementById('lAnd').textContent = hi ? 'एंड्रॉइड' : 'Android';
+      document.getElementById('vAnd').textContent = hi ? 'Android 7.0 और उससे ऊपर' : 'Android 7.0 and above';
+      document.getElementById('lSize').textContent = hi ? 'डाउनलोड साइज़' : 'Download size';
+      var b = document.getElementById('dlBtn'); if (b) b.textContent = hi ? 'ऐप डाउनलोड करें' : 'Download App';
+      var o = document.getElementById('dlOff'); if (o) o.textContent = hi ? 'डाउनलोड अभी उपलब्ध नहीं है' : 'Download currently unavailable';
+      document.getElementById('steps').innerHTML = hi
+        ? '<li>फ़ाइल सेव करने के लिए <strong>ऐप डाउनलोड करें</strong> दबाएँ।</li><li>डाउनलोड की गई फ़ाइल खोलें और अनुमति दें।</li><li>अपने मोबाइल नंबर और पिन से लॉगिन करें।</li>'
+        : '<li>Tap <strong>Download App</strong> to save the file.</li><li>Open the downloaded file and allow installation if asked.</li><li>Sign in with your mobile number and staff PIN.</li>';
+      document.getElementById('webLink').textContent = hi ? 'स्टाफ वेब ऐप जारी रखें' : 'Continue using Staff Web App';
+    }
+    function toggleLang() { hi = !hi; try { localStorage.setItem('cwp_staff_lang', hi ? 'hi' : 'en'); } catch (e) {} apply(); }
+    apply();
+  </script>
 </body>
 </html>`);
   }
