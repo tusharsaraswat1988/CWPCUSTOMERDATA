@@ -281,6 +281,8 @@ export function NewBookingModal({
   }, [customersQuery.data]);
 
   const profile = profileQuery.data?.profile || null;
+  const customerBuId = profile?.customer?.business_unit_id || '';
+  const customerCityId = profile?.customer?.city_id || '';
 
   useEffect(() => {
     if (profile?.customer && String(profile.customer.id) === String(form.customerId)) {
@@ -402,9 +404,6 @@ export function NewBookingModal({
     if (!selectedPackage) return false;
     return classifyPackage(selectedPackage).hasDcc;
   }, [selectedPackage]);
-
-  const customerBuId = profile?.customer?.business_unit_id || '';
-  const customerCityId = profile?.customer?.city_id || '';
 
   const staffInCustomerScope = useMemo(() => {
     return staffList.filter((s) => {

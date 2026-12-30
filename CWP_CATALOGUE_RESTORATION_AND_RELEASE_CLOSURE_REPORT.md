@@ -15,7 +15,7 @@
 | Historical Archived DB (`DB-A`, `.env.prod.txt`) | **Accessible (read-only audit complete)** | `ep-gentle-flower-aoym4u09` |
 | Active Production DB (`ep-still-block-bifdmum1`) | **Not configured locally** | No `.env.prod.env` file or `ep-still-block-bifdmum1` URL exists in this workspace |
 | Railway CLI | **Not installed locally** | `Get-Command railway` returned empty |
-| Production Browser (`https://cwpdetailers.in/admin/catalogue`) | **Paused at login screen** | Browser subagent reached `CWP Admin Portal` login (`GET /api/v1/auth/session -> HTTP 401`) |
+| Production Browser (`https://cwpdetailers.in/admin/catalogue`) | **Verified (Sections 1–3 complete; Section 4 blocked by live JS crash)** | Read-only inspection completed for `/admin/catalogue`, `/admin/pricing`, and `/admin/solar` (zero DB changes) |
 
 > **Security Note:** Zero connection strings, credentials, tokens, or customer PII were printed or committed.
 
@@ -80,7 +80,42 @@
 
 ---
 
-## 4. Verification Results
+## 4. Live Production Verified Inventory (Read-Only Browser Audit, 2026-12-30)
+
+Zero records were created, edited, published, archived, or deleted during inspection.
+
+### A. Services (`Admin → Services & Add-ons`, `/admin/catalogue`) — **3 Active, 3 Published Versions**
+1. **Foam Wash (One Time)** — `car_wash` | `₹600.00 / 5+: ₹700.00` | `1 hr (60m)` | `active` (`v1 published`, All Cities, `01 Dec 2026 → Open`)
+2. **Only Daily Clean** — `dcc` | `₹1,200.00 / 5+: ₹1,200.00` | `10 min (10m)` | `active` (`v1 published`, All Cities, `01 Dec 2026 → Open`)
+3. **Solar Panel Cleaning** — `solar` | `Panel-Tier` | `45 min (45m)` | `active` (`v1 published`, All Cities, `01 Dec 2026 → Open`)
+
+### B. Add-ons (`/admin/catalogue`) — **1 Active, 1 Published Version**
+1. **Hand Waxing** — `₹600.00` | Default qty: `1` | Duration: `Not Configured` | `active` (`v1 published`, Qty 1–4, All Cities)
+
+### C. Packages (`Admin → Pricing & Packages`, `/admin/pricing`) — **7 Active, 18 Versions**
+1. **12-Month Solar AMC** — `Solar · AMC` | `365 days` | `Solar Panel Cleaning (Monthly × 12)` | `15%` AMC discount | `v3 published` (v1/v2 retired)
+2. **6-Month Solar AMC** — `Solar · AMC` | `180 days` | `Solar Panel Cleaning (Monthly × 6)` | `7.5%` AMC discount | `v3 published` (v1/v2 retired)
+3. **Solar AMC(4F12M)** — `Solar · AMC` | `365 days` | `Solar Panel Cleaning (Quarterly × 4)` | `15%` AMC discount | `v3 published` (v1/v2 retired)
+4. **Car Wash Subscription** — `Car Care` | **`30 days`** *(mismatch: description says `Package Validity: 6 Months from Purchase Date`, `Total Washes: 4`)* | `Foam Wash (One Time) × 4` | `₹1,800.00 / 5+: ₹2,100.00` | `v1 published`
+5. **DCC Gold** — `DCC` | `30 days` | `Foam Wash × 2, Only Daily Clean × 1` | `₹1,600.00 / 5+: ₹1,900.00` | `v4 published` (v1–v3 retired)
+6. **DCC Only** — `DCC` | `30 days` | `Only Daily Clean × 1` | `₹1,200.00 / 5+: ₹1,200.00` | `v2 published` (v1 retired)
+7. **DCC Silver** — `DCC` | `30 days` | `Foam Wash × 1, Only Daily Clean × 1` | `₹1,300.00 / 5+: ₹1,600.00` | `v2 published` (v1 retired)
+
+### D. Solar Rate Card (`/admin/solar`) — **4 Live Rows, 0 Pending Drafts**
+- `Solar Panel Cleaning` (`v1 Live`): `1–30: ₹60/p`, `31–100: ₹50/p`, `101+: Site Visit`, Min `₹800`
+- `12-Month Solar AMC` (`v3 Live`): `1–30: ₹45/p`, `31–100: ₹40/p`, `101+: Site Visit`, Min `₹800`
+- `6-Month Solar AMC` (`v3 Live`): `1–30: ₹50/p`, `31–100: ₹45/p`, `101+: Site Visit`, Min `₹800`
+- `Solar AMC(4F12M)` (`v3 Live`): `1–30: ₹45/p`, `31–100: ₹40/p`, `101+: Site Visit`, Min `₹800`
+- Quotations, Contracts & Visits: `0` records currently.
+
+### E. Live Production UI Crash Discovered (P0)
+- Clicking **"Add package"** or **"New booking"** in Customer 360, or loading `/admin/bookings`, immediately crashes in the live production bundle (`index-C38HVssC.js:25`) with:
+  `ReferenceError: Cannot access 'q' before initialization`
+- Local `NewBookingModal.jsx` also had a TDZ ordering bug (`customerCityId` declared after `useMemo` hooks referencing it); fixed locally and rebuilt (`npm run build:admin` passed).
+
+---
+
+## 5. Verification Results
 
 - **`npm run build:admin`:** Passed (`vite build` succeeded in 4.77s).
 - **`node --env-file=.env tests/test_customer_onboarding_catalogue.js`:** Passed (5/5 test groups).
