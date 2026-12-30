@@ -1,5 +1,6 @@
 import React, { useState, useSyncExternalStore } from 'react';
 import { resolveApiUrl } from './apiClient';
+import { isNativeContainer } from './platform';
 
 const CLOUDINARY_UPLOAD_RE = /^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\//;
 const SVG_RE = /\.svg(?:[?#]|$)/i;
@@ -22,7 +23,9 @@ function applyBrowserIcons(config) {
     link.rel = size === 180 ? 'apple-touch-icon' : 'icon';
     link.type = 'image/png';
     link.sizes = `${size}x${size}`;
-    const fallbackIcon = size === 180 ? '/icons/apple-touch-icon.png' : `/icons/favicon-${size}x${size}.png`;
+    const fallbackIcon = size === 180
+      ? (isNativeContainer() ? './icons/apple-touch-icon.png' : '/icons/apple-touch-icon.png')
+      : (isNativeContainer() ? `./icons/favicon-${size}x${size}.png` : `/icons/favicon-${size}x${size}.png`);
     link.href = custom
       ? `${config.appIcon.replace('/image/upload/', `/image/upload/c_pad,b_rgb:ffffff,w_${size},h_${size},f_png/`)}?branding=${encodeURIComponent(config.version)}`
       : fallbackIcon;
@@ -34,7 +37,7 @@ function applyBrowserIcons(config) {
   }
 }
 
-const fallback = '/cwp-logo.png';
+const fallback = isNativeContainer() ? './cwp-logo.png' : '/cwp-logo.png';
 let config = null;
 let inflight = null;
 let timer = null;

@@ -3,11 +3,13 @@ import {
   restStaffRequest,
   setStaffAuthRevokedHandler,
   setStaffCsrfToken,
+  setMemoryBearerToken,
   getOrCreateDeviceId,
   getTodayIst,
   isNetworkOfflineError,
   isTransientServerError,
 } from './apiClient';
+import { isNativeContainer } from './platform';
 import { clearRosterCacheOnLogout, loadAuthorizedRoster, saveAuthorizedRoster } from './offlineStore';
 
 const StaffAuthContext = createContext(null);
@@ -194,6 +196,7 @@ export function StaffAuthProvider({ children }) {
   useEffect(() => {
     setStaffAuthRevokedHandler(({ inactive, reason }) => {
       clearServerAuthTimestamp();
+      setMemoryBearerToken('');
       setStaff(null);
       setStaffCsrfToken('');
       if (inactive) {
@@ -248,6 +251,9 @@ export function StaffAuthProvider({ children }) {
       });
       if (res && res.success) {
         if (res.csrfToken) setStaffCsrfToken(res.csrfToken);
+        // Inside Capacitor cross-origin WebView, retain session Bearer token in memory
+        // so authenticated calls work cleanly even when third-party cookies are blocked.
+        if (isNativeContainer() && res.token) setMemoryBearerToken(res.token);
         recordServerAuthTimestamp();
         const sId = res.staffCode || res.staffId;
         // Store non-secret display identifier hint in localStorage for offline PWA relaunch continuity (never token, never PIN)
@@ -370,6 +376,7 @@ export function StaffAuthProvider({ children }) {
     }
     await clearRosterCacheOnLogout(currentId);
     setStaffCsrfToken('');
+    setMemoryBearerToken('');
     setStaff(null);
     setLockReason('');
     setInactiveNotice(false);

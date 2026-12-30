@@ -22,11 +22,16 @@ const STAFF_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days (matches STAFF_S
 // ---------------------------------------------------------------------------
 // 1. Fail-Closed Exact-Origin CORS Allowlist
 // ---------------------------------------------------------------------------
-function getAllowedOrigins() {
-  const raw = String(process.env.ALLOWED_ORIGINS || '').trim();
-  if (!raw) return new Set();
+const CAPACITOR_ALLOWED_ORIGINS = [
+  'https://staff.local.cwpdetailers.in',
+  'https://staff-dev.local.cwpdetailers.in',
+];
 
-  const allowed = new Set();
+function getAllowedOrigins() {
+  const allowed = new Set(CAPACITOR_ALLOWED_ORIGINS);
+  const raw = String(process.env.ALLOWED_ORIGINS || '').trim();
+  if (!raw) return allowed;
+
   for (const part of raw.split(',')) {
     const entry = part.trim().replace(/\/+$/, '');
     if (!entry || entry.includes('*')) continue;
@@ -60,8 +65,8 @@ function applyCorsHeaders(req, res) {
   if (isOriginAllowed(originHeader)) {
     res.setHeader('Access-Control-Allow-Origin', originHeader);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token, X-CWP-Portal');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token, X-CWP-Portal, X-CWP-Platform, Idempotency-Key');
     return { originPresent: true, allowed: true, origin: originHeader };
   }
 

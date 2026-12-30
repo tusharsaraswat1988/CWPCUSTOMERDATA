@@ -16,7 +16,7 @@
         "build:admin": "npx vite build --config vite.config.js",
         "dev:staff": "npx vite --config vite.staff.config.js",
         "build:staff": "node scripts/check-staff-i18n.cjs && npx vite build --config vite.staff.config.js",
-        "build:staff:android": "node scripts/check-staff-i18n.cjs && npx vite build --config vite.staff.android.config.js",
+        "build:staff:android": "node scripts/check-staff-i18n.cjs && npx vite build --config vite.staff.android.config.js && node scripts/copy-android-assets.cjs",
         "typecheck:staff": "npx -y typescript -p staff-react/jsconfig.json --noEmit",
         "clean-port": "node scripts/clean-port.js",
         "test:legal": "node tests/test_public_legal_pages.js",
