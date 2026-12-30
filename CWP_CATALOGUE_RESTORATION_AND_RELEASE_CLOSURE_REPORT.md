@@ -2,7 +2,7 @@
 
 **Date (`Asia/Kolkata`):** 2026-12-30  
 **Repository:** `E:\CWP DATA APP` (`main` at `aecef7f3f3884fef8a5816c828efda64cfe62b31`, aligned with `origin/main`)  
-**Status:** **Code Fixes Verified on DB-DEV; Production DB Access & Browser Auth Pending Owner Action**
+**Status:** **P0 Production Crash FIXED & Verified Live on `cwpdetailers.in` (`c627a78`); Catalogue Commercial Decisions Pending Owner Sign-off**
 
 ---
 
@@ -108,10 +108,15 @@ Zero records were created, edited, published, archived, or deleted during inspec
 - `Solar AMC(4F12M)` (`v3 Live`): `1–30: ₹45/p`, `31–100: ₹40/p`, `101+: Site Visit`, Min `₹800`
 - Quotations, Contracts & Visits: `0` records currently.
 
-### E. Live Production UI Crash Discovered (P0)
-- Clicking **"Add package"** or **"New booking"** in Customer 360, or loading `/admin/bookings`, immediately crashes in the live production bundle (`index-C38HVssC.js:25`) with:
-  `ReferenceError: Cannot access 'q' before initialization`
-- Local `NewBookingModal.jsx` also had a TDZ ordering bug (`customerCityId` declared after `useMemo` hooks referencing it); fixed locally and rebuilt (`npm run build:admin` passed).
+### E. Live Production UI Crash — **FIXED & VERIFIED LIVE (`c627a78`)**
+- Root cause: TDZ declaration-order error in `admin-react/src/components/NewBookingModal.jsx` (`customerBuId` / `customerCityId` declared after `useMemo` hooks referencing them), which broke `de301f2` (`index-C38HVssC.js:25`) with `ReferenceError: Cannot access 'q' before initialization`.
+- Fix pushed in commit **`c627a78363419ebabb39f9bb33a03c3b006e5958`**, deployed via Railway (`CWP DETAILERS PROD` / `Cwpdetailers`, deployment `a843ce8e-a259-4bfc-bb8a-d7266ea27cf2`, **`[SUCCESS]`**).
+- `/health` verified: `status: ok`, `databaseHealthy: true`, `schemaReady: true`, `82/82` migrations applied, `0` pending, `0` checksum errors.
+- Post-deploy live browser verification on `https://cwpdetailers.in` (read-only, zero DB writes):
+  - **`/admin/bookings` (`Bookings & Calendar`)**: Opens cleanly with **no crash or ErrorBoundary**.
+  - **Customer 360 → `Add package` (`New Package / Subscription`)**: Opens cleanly; displays all 4 eligible car-care packages with validity, 5-seater pricing, and categories (`Car Wash Subscription`, `DCC Gold`, `DCC Only`, `DCC Silver`). Solar AMC packages are correctly excluded for vehicle assets.
+  - **Customer 360 → `New booking` (`One-Time Service Booking`)**: Opens cleanly; displays `Foam Wash (One Time) (Car Wash · 60 min · ₹600 (5 Seater))`.
+- Static TDZ scan across `NewBookingModal.jsx`, `CustomerQuickModals.jsx`, `CataloguePage.jsx`, `CustomersPage.jsx`, `BookingsPage.jsx`, and `CustomerFormDialog.jsx`: **0** remaining dependency-array TDZ issues.
 
 ---
 
@@ -124,7 +129,20 @@ Zero records were created, edited, published, archived, or deleted during inspec
 
 ---
 
-## 5. Remaining Blockers & Owner Action Needed
+## 6. UI/UX Standardization Release (`f1cb1a6`, Zero DB Changes)
+
+- Standardized terminology across `CustomerDetailPanel.jsx`, `BookingsPage.jsx`, and `NewBookingModal.jsx`:
+  - `Book a Service` (Calendar Plus `calendar_add_on` icon, primary action)
+  - `Purchase a Package` (Package `inventory_2` icon, secondary action)
+  - `Purchase Package / Subscription` — *"Purchase a package with multiple services or recurring visits."*
+  - `Book an Individual Service` — *"Book an individual service without purchasing a package."*
+  - `Select Package / Subscription` placeholder with clean, uncluttered dropdown option labels and rich preview cards showing price, duration, category, validity, and included services.
+- Verified `npm run build:admin` (passed, 4.86s) and `tests/test_customer_onboarding_catalogue.js` (5/5 passed).
+- Pushed to `origin/main` as **`f1cb1a64241460e8a08d40ad1b67c1d3e5090993`**.
+
+---
+
+## 7. Remaining Blockers & Owner Action Needed
 
 1. **Production Browser Login:** Sign in to `https://cwpdetailers.in/admin/catalogue` in the open browser pane so the browser subagent can complete read-only inspection of `/admin/catalogue`, `/admin/pricing`, and `/admin/solar`.
 2. **Active Production DB Access (`ep-still-block-bifdmum1`):** No `.env.prod.env` URL or Railway CLI is available locally. Provide access if you want direct SQL reconciliation and idempotent restoration migration execution against active production.
