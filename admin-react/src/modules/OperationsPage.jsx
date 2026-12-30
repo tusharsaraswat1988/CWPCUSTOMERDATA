@@ -67,6 +67,19 @@ export function classifyDccStatus(record) {
   return { code, label: meta.label, tone: meta.tone };
 }
 
+export function getDccRegisteredAt(record) {
+  if (!record) return null;
+  const cls = classifyDccStatus(record);
+  if (cls.code === 'auto_generated') return null;
+  if (cls.code === 'completed') {
+    return record.completed_at || record.updated_at || record.created_at || null;
+  }
+  if (cls.code === 'cancelled') {
+    return record.cancelled_at || record.updated_at || record.created_at || null;
+  }
+  return record.updated_at || record.created_at || null;
+}
+
 export function classifyServiceJobStatus(job, todayIst = formatIstDate()) {
   const raw = String(job?.status || 'scheduled').toLowerCase().trim();
   const schedDate = extractIstDate(job?.scheduled_date);
@@ -1050,13 +1063,16 @@ export default function OperationsPage() {
                   ),
                 },
                 {
-                  key: 'completed',
-                  label: 'Completed At',
-                  render: (r) => (
-                    <span className="text-[11px] text-slate-600 tabular-nums whitespace-nowrap">
-                      {r.completed_at ? formatIstDateTime(r.completed_at, { includeSeconds: false }) : '—'}
-                    </span>
-                  ),
+                  key: 'registered',
+                  label: 'Registered At',
+                  render: (r) => {
+                    const registeredAt = getDccRegisteredAt(r);
+                    return (
+                      <span className="text-[11px] text-slate-600 tabular-nums whitespace-nowrap">
+                        {registeredAt ? formatIstDateTime(registeredAt, { includeSeconds: false }) : '—'}
+                      </span>
+                    );
+                  },
                 },
                 {
                   key: 'action',

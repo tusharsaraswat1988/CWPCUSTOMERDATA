@@ -536,9 +536,19 @@ export function DCCJobDetailDrawer({
               <span className="font-medium text-slate-900 tabular-nums">{formatIstDateDisplay(job.job_date, { compact: true })}</span>
             </div>
             <div className="flex justify-between gap-2 border-b border-slate-100 pb-1.5">
-              <span className="text-slate-500">Completed At</span>
+              <span className="text-slate-500">Registered At</span>
               <span className="font-medium text-slate-900 tabular-nums">
-                {job.completed_at ? formatIstDateTime(job.completed_at, { includeSeconds: false }) : '—'}
+                {(() => {
+                  const ts =
+                    jobCls.code === 'auto_generated'
+                      ? null
+                      : jobCls.code === 'completed'
+                        ? (job.completed_at || job.updated_at || job.created_at)
+                        : jobCls.code === 'cancelled'
+                          ? (job.cancelled_at || job.updated_at || job.created_at)
+                          : (job.updated_at || job.created_at);
+                  return ts ? formatIstDateTime(ts, { includeSeconds: false }) : '—';
+                })()}
               </span>
             </div>
             <div className="flex justify-between gap-2 border-b border-slate-100 pb-1.5 sm:col-span-2">
