@@ -1,0 +1,16 @@
+# CWP Phase 4 — Infrastructure, Security & Release Hardening Handover Register
+
+**Date (`Asia/Kolkata`):** 30 December 2026 | **Prepared From:** Phase 3 Comprehensive Regression & Acceptance (`2f690c0`).
+
+| Priority | ID | Item | Evidence / Finding | Required Phase 4 Action |
+|---|---|---|---|---|
+| **Critical** | **ENG-02** | Tracked historical DB exports in Git | `git ls-files "data/"` confirmed 4 tracked export JSON files: `data/brd_export_20261128T134519Z.json`, `data/brd_export_20261128T140701Z.json`, `data/brd_export_latest.json`, `data/legacy_raw_backup_20261128T134519Z.json`. | Owner-authorized archival, remove from Git tracking, evaluate repository history purge & credential rotation. Do **not** rewrite history without explicit authorization. |
+| **High** | **DOCKER-01** | `Dockerfile` omits `npm run build:staff` | `Dockerfile` line 15 builds `build:admin` only and relies on checked-in `public/staff-react/`. | Add `npm run build:staff` alongside `npm run build:admin` in clean Linux Docker build & verify `docker build` end-to-end. |
+| **High** | **PROD-SMOKE** | Production verification & Railway inspection | Active Production (`ep-still-block`) is strictly offline/no-touch per `AGENTS.md`. | Owner-authorized Railway deployment review, pre-deploy migration check (`000`–`113`), and read-only production smoke tests (incl. `FIN-DEV-01` read-only allocation parity query). |
+| **Medium** | **PG-SSL-01** | `pg` SSL mode deprecation warning | `pg` warns `sslmode=require` changes semantics in `pg@9` / `pg-connection-string@3`. | Standardize all connection strings & `connectionResolver.js` on explicit `sslmode=verify-full`. |
+| **Medium** | **NEON-RETRY** | Transient local DNS / `ENOTFOUND` worker logging | Prior local dev logs showed repeated `comm_worker_cycle_error` during transient DNS failure. | Add exponential backoff / circuit breaker on `communicationWorkerService` loop so transient DB outages do not flood logs. |
+| **Medium** | **TEST-E2E-SYNC** | Post-`0c9afbe` E2E fixtures & stale browser suites | `test_phase1_e2e_scenarios_ah.js` (line 224) & `test_phase1_addon_and_reservation_lifecycle.js` (line 197) use external photo URLs blocked by `0c9afbe`; `test_communication_center_e2e.js` & `test_b6_browser_e2e.js` need selector/login updates. | Update fixtures to use live-capture session/upload mocks and wire into CI acceptance pipeline. |
+| **Medium** | **REPO-HYGIENE** | Untracked nested repo clone `cwp customer data app/` | Old untracked directory dated `16 Dec 2026` contains nested `.git` & `.env`. | Keep excluded from commits; owner may archive/delete outside Git. |
+| **Low** | **OPS-P1C-PIN** | Retire `staff_auth.display_pin` column | Tracked in `CWP_B9_1_MASTER_OWNER_DECISION_REGISTER.md`. | After verifying `scrypt:` parity, run owner-approved DDL drop. |
+| **Low** | **A11Y-MANUAL** | Formal WCAG 2.2 AA certification | Automated axe-core passed 22/22 scans (`0` critical/`0` serious). | Perform manual NVDA/VoiceOver screen-reader walkthrough before claiming formal certification. |
+| **Low** | **BACKUP-DR** | Backup, restore & observability drills | Not executed in Phase 3. | Document & rehearse Neon branch restore, RTO/RPO, structured alerting, and dead-letter monitoring. |

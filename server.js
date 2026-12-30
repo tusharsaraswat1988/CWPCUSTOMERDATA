@@ -2101,85 +2101,16 @@ async function handleHttpRequest(req, res) {
     return;
   }
 
-  // POST /api/leads - Public customer lead booking capture from homepage
+  // POST /api/leads & /api/public/book - Hardened public service enquiry capture
+  // Delegates to the canonical publicEnquiryRouter handler (rate limit, Turnstile,
+  // honeypot, strict schema validation, idempotency, non-leaking response).
   if (req.method === 'POST' && (pathname === '/api/leads' || pathname === '/api/public/book')) {
-    let body = '';
-    let received = 0;
-    let aborted = false;
-    req.on('data', chunk => {
-      if (aborted) return;
-      received += chunk.length;
-      if (received > 1024 * 1024) {
-        aborted = true;
-        req.resume();
-        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-          res.writeHead(413, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, error: 'Payload too large' }));
-        }
-        return;
-      }
-      body += chunk;
-    });
-    req.on('end', async () => {
-      if (aborted) return;
-      try {
-        const payload = JSON.parse(body || '{}');
-        const { validatePublicLeadPayload } = require('./utils/leadValidation');
-        const validated = validatePublicLeadPayload(payload);
-        if (!validated.valid) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify({ success: false, error: validated.error, errors: validated.errors }));
-        }
-        const v = validated.data;
-        const vehicleSummary = v.registrationNo || v.vehicleModel || '';
-        const leadData = {
-          customerName: v.name,
-          name: v.name,
-          customerNumber: v.phone,
-          phone: v.phone,
-          email: v.email,
-          address: v.address,
-          latitude: v.latitude,
-          longitude: v.longitude,
-          googleMapsUrl: v.googleMapsUrl,
-          serviceChoice: v.serviceChoice,
-          serviceCategory: v.interestedService,
-          interestedService: v.interestedService,
-          seaterType: v.seaterType,
-          registrationNo: v.registrationNo,
-          vehicle: vehicleSummary,
-          panelCount: v.panelCount,
-          kwLoad: v.kwLoad,
-          notes: v.notes,
-          isLead: true,
-          leadStatus: 'open'
-        };
-
-        if (!isNeonConfigured()) {
-          res.writeHead(503, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify({ success: false, error: 'Lead storage unavailable' }));
-        }
-
-        const saved = await adminService.createCustomer(leadData);
-        if (!saved || saved.success === false) {
-          const status = Number(saved?.statusCode) || 400;
-          res.writeHead(status, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify({
-            success: false,
-            error: saved?.error || 'Failed to save lead.',
-            ...(saved?.duplicateType ? { duplicateType: saved.duplicateType } : {}),
-            ...(saved?.match ? { match: saved.match } : {})
-          }));
-        }
-
-        res.writeHead(201, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: true, lead: saved.customer || saved.lead || saved }));
-      } catch (err) {
-        const status = err instanceof SyntaxError ? 400 : (Number(err?.statusCode) || 500);
-        res.writeHead(status, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: false, error: err instanceof SyntaxError ? 'Invalid JSON payload' : 'Internal server error' }));
-      }
-    });
+    if (!isNeonConfigured()) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Enquiry storage unavailable' }));
+    }
+    const { handlePublicSubmit } = require('./routes/v1/publicEnquiryRouter');
+    await handlePublicSubmit({ req, res, deps: { db } });
     return;
   }
 
@@ -2584,6 +2515,13 @@ async function handleHttpRequest(req, res) {
       pathname === '/api/v1/auth/admin/login' ||
       pathname === '/api/v1/auth/staff/login' ||
       pathname === '/api/v1/branding/public' ||
+      pathname === '/api/v1/public-enquiry/config' ||
+      pathname === '/api/v1/public-enquiry/cities' ||
+      pathname === '/api/v1/public-enquiry/localities' ||
+      pathname === '/api/v1/public-enquiry/geocode' ||
+      pathname === '/api/v1/public-enquiry/reverse-geocode' ||
+      pathname === '/api/v1/public-enquiry/submit' ||
+      pathname === '/api/v1/public-enquiry/whatsapp-click' ||
       pathname.startsWith('/api/v1/communications/webhooks/') ||
       pathname === '/api/v1/communications/otp/request' ||
       pathname === '/api/v1/communications/otp/verify' ||
@@ -2754,11 +2692,30 @@ async function handleHttpRequest(req, res) {
     }
   }
 
-  // 2. Customer Homepage & Direct Lead Route (/, /home, /book, /lead)
-  // Non-portal visitors at root receive the modern M3 Customer Homepage
+  // 2a. Standalone Public Service Enquiry Page (/book, /lead)
   const isInternalPortal = isStaffRoute || isReactStaffRoute || staffParam || isAdminRoute || isReactAdminRoute;
   const isDirectLeadRoute = normPath === '/book' || normPath === '/lead';
-  if (!isInternalPortal && (normPath === '' || normPath === '/home' || isDirectLeadRoute)) {
+  if (!isInternalPortal && isDirectLeadRoute) {
+    const bookPath = path.join(__dirname, 'public', 'book.html');
+    if (fs.existsSync(bookPath)) {
+      let content = fs.readFileSync(bookPath, 'utf8');
+      const config = await homepageConfigService.getHomepageConfig();
+      const seoHead = typeof seoConfig.getBookSeoHead === 'function'
+        ? seoConfig.getBookSeoHead(config)
+        : seoConfig.getHomepageSeoHead(config);
+      content = content.replace('<!-- SEO_HEAD_PLACEHOLDER -->', seoHead);
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-cache, must-revalidate',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'strict-origin-when-cross-origin'
+      });
+      return res.end(content);
+    }
+  }
+
+  // 2b. Customer Homepage (/, /home)
+  if (!isInternalPortal && (normPath === '' || normPath === '/home')) {
     const homePath = path.join(__dirname, 'public', 'home.html');
     if (fs.existsSync(homePath)) {
       let content = fs.readFileSync(homePath, 'utf8');

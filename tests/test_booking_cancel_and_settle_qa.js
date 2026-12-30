@@ -45,11 +45,12 @@ console.log('Running Booking Cancel & Settle QA Suite...');
 assert.strictEqual(typeof bookingService.getBookingCancellationPreview, 'function');
 assert.strictEqual(typeof bookingService.cancelAndSettleCentralBooking, 'function');
 
-// 3. Server wiring check
-const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-assert(serverSrc.includes("'getBookingCancellationPreview'"), 'server.js must allowlist getBookingCancellationPreview');
-assert(serverSrc.includes("'cancelAndSettleBooking'"), 'server.js must allowlist cancelAndSettleBooking');
-assert(serverSrc.includes('bookingService.cancelAndSettleCentralBooking('), 'server.js must invoke cancelAndSettleCentralBooking');
+// 3. Canonical /api/v1/bookings wiring check (legacy server.js POST /api action switches are retired)
+const bookingsRouterSrc = fs.readFileSync(path.join(__dirname, '..', 'routes', 'v1', 'bookingsRouter.js'), 'utf8');
+assert(bookingsRouterSrc.includes('cancellation-preview'), 'bookingsRouter.js must expose GET /:id/cancellation-preview');
+assert(bookingsRouterSrc.includes('cancel-and-settle'), 'bookingsRouter.js must expose POST /:id/cancel-and-settle');
+assert(bookingsRouterSrc.includes('bookingService.getBookingCancellationPreview('), 'bookingsRouter.js must invoke getBookingCancellationPreview');
+assert(bookingsRouterSrc.includes('bookingService.cancelAndSettleCentralBooking('), 'bookingsRouter.js must invoke cancelAndSettleCentralBooking');
 
 // 4. Date normalization & pg Date object regression tests (prevents "Mon Nov 30" Postgres date errors)
 assert.strictEqual(typeof bookingService.toYmdDate, 'function');
@@ -71,15 +72,10 @@ assert.strictEqual(bookingService.toYmdDate(null), null);
   assert.strictEqual(res.totalDays, 30, 'Expected 30 inclusive days when startDate/endDate are Date objects');
 }
 
-// 5. Admin V2 UI & cache-busting contract check
-const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'admin-v2', 'index.html'), 'utf8');
-assert(indexHtml.includes('id="v2ModalCancelBooking"'), 'v2ModalCancelBooking must exist in admin-v2/index.html');
-assert(indexHtml.includes('id="v2BkCancelReasonChips"'), 'v2BkCancelReasonChips must exist');
-assert(indexHtml.includes('id="v2BkCancelSettleOptions"'), 'v2BkCancelSettleOptions must exist');
-assert(indexHtml.includes('id="v2BkCancelSettledAmount"'), 'v2BkCancelSettledAmount must exist');
-assert(/v2-bookings\.css\?v=\d+\.\d+\.\d+/.test(indexHtml), 'v2-bookings.css cache-buster must be present');
-assert(/v2-bookings\.js\?v=\d+\.\d+\.\d+/.test(indexHtml), 'v2-bookings.js cache-buster must be present');
-assert(/v2-customers\.js\?v=\d+\.\d+\.\d+/.test(indexHtml), 'v2-customers.js cache-buster must be present');
+// 5. React Admin cancellation UI contract check (legacy public/admin-v2 is retired)
+const bookingsPageSrc = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'modules', 'BookingsPage.jsx'), 'utf8');
+assert(/cancellation-preview|cancel-and-settle/i.test(bookingsPageSrc), 'BookingsPage.jsx must wire canonical cancel/settlement endpoints');
+assert(/Cancel.*Booking|Cancel & Settle/i.test(bookingsPageSrc), 'BookingsPage.jsx must provide Cancel Booking UI');
 
 // 6. cancelAndSettleCentralBooking must pass valid YYYY-MM-DD endDate when existing.start_date is a pg Date
 (async () => {
@@ -96,7 +92,11 @@ assert(/v2-customers\.js\?v=\d+\.\d+\.\d+/.test(indexHtml), 'v2-customers.js cac
     const capturedQueries = [];
     db.withTransaction = async (fn) => fn({
       query: async (sql, params) => {
-        capturedQueries.push({ sql: String(sql || ''), params });
+        const s = String(sql || '');
+        capturedQueries.push({ sql: s, params });
+        if (/to_regclass/i.test(s)) {
+          return { rows: [{ ready: true }], rowCount: 1 };
+        }
         return { rows: [], rowCount: 0 };
       }
     });
@@ -139,19 +139,14 @@ assert(/v2-customers\.js\?v=\d+\.\d+\.\d+/.test(indexHtml), 'v2-customers.js cac
     }, 'admin');
     assert.strictEqual(capturedUpdate.endDate, '2026-11-30', 'endDate must clamp to YYYY-MM-DD start_date');
 
-    // 7. Regression check: stopping subscriptions must join public.subscription_vehicles (subscriptions table has no vehicle_id column)
-    const subUpdateQueries = capturedQueries.filter(q => /UPDATE\s+public\.subscriptions/i.test(q.sql));
-    assert(subUpdateQueries.length >= 1, 'Expected at least one UPDATE public.subscriptions query');
-    for (const q of subUpdateQueries) {
-      assert(
-        /FROM\s+public\.subscription_vehicles\s+sv/i.test(q.sql) && /sv\.vehicle_id\s*=\s*\$4/i.test(q.sql),
-        `UPDATE public.subscriptions must join public.subscription_vehicles on sv.vehicle_id = $4, got: ${q.sql}`
-      );
-      assert(
-        !/WHERE[\s\S]*\bAND\s+vehicle_id\s*=/i.test(q.sql),
-        `UPDATE public.subscriptions must not reference non-existent subscriptions.vehicle_id column: ${q.sql}`
-      );
-    }
+    // 7. Regression check: cancellation voids open draft billing_documents, cancels booking_consumables,
+    //    and never references non-existent subscriptions.vehicle_id column
+    const voidDraftQueries = capturedQueries.filter((q) => /UPDATE\s+public\.billing_documents/i.test(q.sql) && /void_draft/i.test(q.sql));
+    assert(voidDraftQueries.length >= 1, 'Expected UPDATE public.billing_documents setting void_draft on cancellation');
+    const consumableQueries = capturedQueries.filter((q) => /UPDATE\s+public\.booking_consumables/i.test(q.sql));
+    assert(consumableQueries.length >= 1, 'Expected UPDATE public.booking_consumables on cancellation');
+    const badSubQueries = capturedQueries.filter((q) => /UPDATE\s+public\.subscriptions/i.test(q.sql) && /WHERE[\s\S]*\bAND\s+vehicle_id\s*=/i.test(q.sql));
+    assert.strictEqual(badSubQueries.length, 0, 'Must never reference non-existent subscriptions.vehicle_id column');
 
     console.log('All Booking Cancel & Settle QA checks passed!');
   } finally {

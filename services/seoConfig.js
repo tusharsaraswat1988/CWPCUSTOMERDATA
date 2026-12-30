@@ -377,8 +377,39 @@ Sitemap: ${baseUrl}/sitemap.xml
 `;
 }
 
+function getBookSeoHead(config) {
+  const BASE_URL = getBaseUrl();
+  const title = "Service Enquiry — CWP Detailers & Motors | Car & Solar Care";
+  const description = "Submit a quick doorstep Car Care or Rooftop Solar Panel Cleaning enquiry with CWP Detailers & Motors. Currently serving Varanasi — register your interest from any Indian city.";
+
+  return `
+    <title>${title}</title>
+    <meta name="description" content="${description}">
+    <meta name="author" content="CWP Detailers & Motors">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="${BASE_URL}/book">
+
+    <!-- OpenGraph / WhatsApp / Social Preview -->
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="CWP Detailers & Motors">
+    <meta property="og:url" content="${BASE_URL}/book">
+    <meta property="og:title" content="${title}">
+    <meta property="og:description" content="${description}">
+    <meta property="og:image" content="${BASE_URL}/cwp-logo.png">
+    <meta property="og:locale" content="en_IN">
+
+    <!-- Twitter -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:url" content="${BASE_URL}/book">
+    <meta name="twitter:title" content="${title}">
+    <meta name="twitter:description" content="${description}">
+    <meta name="twitter:image" content="${BASE_URL}/cwp-logo.png">
+  `;
+}
+
 module.exports = {
   getHomepageSeoHead,
+  getBookSeoHead,
   getCareersSeoHead,
   generateSitemapXml,
   generateRobotsTxt,

@@ -71,13 +71,43 @@ async function run() {
 
   const svc = createSolarContractLifecycleService({ db });
 
-  // Load 1 customer & 2 staff members from DB-DEV
-  const cust = (await db.query(`SELECT id, business_unit_id, city_id, zone_id FROM public.customers WHERE deleted_at IS NULL LIMIT 1`)).rows[0];
-  assert(cust, 'Expected customer in DB-DEV');
-  const staffRows = (await db.query(`SELECT id, name FROM public.staff WHERE is_active = TRUE LIMIT 2`)).rows;
-  assert(staffRows.length >= 2, 'Expected at least 2 active staff in DB-DEV');
+  // Load 1 customer & 2 active staff members from the SAME Business Unit in DB-DEV (respecting D-17 cross-BU strictness)
+  const cust = (await db.query(
+    `SELECT c.id, c.business_unit_id, c.city_id, c.zone_id
+     FROM public.customers c
+     WHERE c.deleted_at IS NULL
+       AND c.business_unit_id IS NOT NULL
+       AND (
+         SELECT count(*) FROM public.staff s
+         WHERE s.is_active = TRUE
+           AND s.deleted_at IS NULL
+           AND s.business_unit_id = c.business_unit_id
+           AND (c.city_id IS NULL OR s.city_id IS NULL OR s.city_id = c.city_id)
+       ) >= 2
+     LIMIT 1`
+  )).rows[0];
+  assert(cust, 'Expected customer in DB-DEV with at least 2 same-BU active staff');
+  const staffRows = (await db.query(
+    `SELECT id, name, business_unit_id FROM public.staff
+     WHERE is_active = TRUE
+       AND deleted_at IS NULL
+       AND business_unit_id = $1
+       AND ($2::uuid IS NULL OR city_id IS NULL OR city_id = $2::uuid)
+     LIMIT 2`,
+    [cust.business_unit_id, cust.city_id]
+  )).rows;
+  assert(staffRows.length >= 2, 'Expected at least 2 active same-BU staff in DB-DEV');
   const staffA = staffRows[0];
   const staffB = staffRows[1];
+  const crossBuStaff = (await db.query(
+    `SELECT id, name, business_unit_id FROM public.staff
+     WHERE is_active = TRUE
+       AND deleted_at IS NULL
+       AND business_unit_id IS NOT NULL
+       AND business_unit_id <> $1
+     LIMIT 1`,
+    [cust.business_unit_id]
+  )).rows[0] || null;
 
   // Create 2 temporary service_locations + 2 solar_installations for multi-site testing
   const loc1 = (await db.query(`INSERT INTO public.service_locations (customer_id, label, address_text, is_primary) VALUES ($1, 'Site A', 'Roof A', FALSE) RETURNING id`, [cust.id])).rows[0];
@@ -154,8 +184,14 @@ async function run() {
       assert.strictEqual(replay.visits.length, 4);
     });
 
-    await test('15. Staff assignment & reassignment records substitution history', async () => {
+    await test('15. Staff assignment & reassignment records substitution history (and blocks cross-BU)', async () => {
       const v1 = visits1[0];
+      if (crossBuStaff) {
+        await assert.rejects(
+          () => svc.assignVisitStaff({ workOccurrenceId: v1.id, staffId: crossBuStaff.id, reason: 'Cross-BU attempt', actor: 'test_admin' }),
+          (err) => err.code === 'STAFF_OUTSIDE_BU' || /different business unit/i.test(err.message)
+        );
+      }
       await svc.assignVisitStaff({ workOccurrenceId: v1.id, staffId: staffA.id, reason: 'Initial assign', actor: 'test_admin' });
       const reass = await svc.assignVisitStaff({ workOccurrenceId: v1.id, staffId: staffB.id, reason: 'Reassigned to B', actor: 'test_admin' });
       assert.strictEqual(reass.visit.assigned_staff_id, staffB.id);

@@ -150,6 +150,16 @@ async function handleApiV1Request(req, res, parsedUrl, { resolveAuthContext, ver
           authContext,
           deps
         });
+      } else if (relPath === '/public-enquiry' || relPath.startsWith('/public-enquiry/')) {
+        handled = await require('./publicEnquiryRouter').handlePublicEnquiryRoute({
+          method,
+          subPath: relPath.slice('/public-enquiry'.length) || '/',
+          query: parsedUrl.searchParams,
+          req,
+          res,
+          authContext,
+          deps
+        });
       } else if (relPath === '/org' || relPath.startsWith('/org/')) {
         handled = await handleOrgRoute({
           method,

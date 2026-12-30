@@ -1,5 +1,20 @@
 # CWP Implementation Changelog — Product Architecture V2 & Engineering Audit
 
+## 0D. Phase 3 Comprehensive System Regression, Data Integrity & Operational Acceptance (30 December 2026)
+
+**Scope:** Complete CWP Admin Portal, Staff PWA, Public Lead Capture, Node.js backend, Neon PostgreSQL (`DB-DEV`, 83 migrations `000`–`113`). Baseline: `HEAD` = `origin/main` = `2f690c013c0ee7fbf06f63ecb3c053134ea28aae`.
+
+- **Neon Connectivity & Comm Isolation (Batch 1):** Verified all 6 DB-DEV env URLs resolve exclusively to `ep-weathered-frost-bi6gwflo` (`neondb`); DNS, TCP `5432`, and PG `SELECT 1` succeeded on both pooled (`676ms`) and unpooled (`708ms`) hosts. Verified `npm run test:comm` **30/30 PASS (`1m18s`)**.
+- **Regression Reconciliation & Fixes (Batch 2):**
+  - Updated `tests/test_b6_b_solar_contracts_visits.js` to select same-BU active staff (respecting D-17) and added an explicit negative cross-BU `STAFF_OUTSIDE_BU` rejection check (**6/6 PASS**).
+  - Updated `tests/test_booking_cancel_and_settle_qa.js` from retired `POST /api` / `admin-v2` / `subscriptions` assertions to canonical `routes/v1/bookingsRouter.js`, `admin-react/src/modules/BookingsPage.jsx`, `void_draft`, and `booking_consumables` (**PASS**).
+  - Updated `tests/test_phase1b_financial_integrity.js` (#11) to pass a real `sharp`-generated JPEG buffer + mocked upload into `offlineSyncService.processCompletionBatch` so rollback & idempotency retry actually execute past the `0c9afbe` external-URL block (**13/13 PASS**).
+- **DB-DEV Integrity & Financial Reconciliation (Batches 3–6):** Verified `83` applied migrations (`0` drift), `168` tables (`429` FKs, `89` uniques, `1,990` CHECKs, `537` indexes, `38` triggers), `0` referential orphans, `0` negative entitlement/invoice balances, `0` over-allocated payments, `0` duplicate attendance/payroll, and `0` overlapping leaves. Flagged historical DB-DEV anomaly `FIN-DEV-01` (`13` issued docs with `allocated_amount = ₹9,087.00` vs `pa_active_sum = ₹0.00`).
+- **Critical Finding Confirmed (`ENG-02`):** 4 historical DB export JSON files under `data/` remain tracked in Git — escalated for owner-authorized Phase 4 containment (not opened or rewritten).
+- **Deliverables Added:** `CWP_PHASE3_COMPREHENSIVE_REGRESSION_AND_ACCEPTANCE_REPORT.md`, `CWP_PHASE3_FULL_SYSTEM_ACCEPTANCE_MATRIX.md`, `CWP_PHASE3_REGRESSION_TEST_REGISTER.md`, `CWP_PHASE3_OWNER_DECISION_REGISTER.md`, `CWP_PHASE3_DATA_INTEGRITY_AND_FINANCIAL_RECONCILIATION_REPORT.md`, `CWP_PHASE4_INFRASTRUCTURE_SECURITY_HANDOVER_REGISTER.md`.
+
+---
+
 ## 0C. Phase 3 & 3.1 Regression Closure, WCAG 2.2 AA Gate, 21×10 Responsive Matrix & Performance (30 December 2026)
 
 **Scope:** Admin Portal (`admin-react/`), Staff PWA verification (`staff-react/`), accessibility gate (`tests/test_admin_phase3_a11y_and_responsive.cjs`), and final documentation reconciliation. Baseline: `53551c4` → `58322d7` → `aecef7f`.

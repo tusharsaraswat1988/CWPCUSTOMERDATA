@@ -1,0 +1,370 @@
+'use strict';
+
+/**
+ * Curated Indian City Directory for Public Service Enquiry Autocomplete.
+ *
+ * Scope: Comprehensive coverage across all 28 Indian States and 8 Union Territories
+ * (230+ Tier-1, Tier-2, Tier-3, and district headquarters cities) with canonical IDs,
+ * state names, common aliases, approximate city-center coordinates, and ranking tiers.
+ *
+ * Provenance & License: Original reference compilation of public Indian administrative
+ * geography (no third-party proprietary dataset dependency).
+ *
+ * Format per tuple: [cityId, name, state, stateCode, lat, lng, tier, aliases]
+ */
+const RAW_INDIAN_CITIES = [
+  // Uttar Pradesh (comprehensive — primary market & neighbors)
+  ['in-up-varanasi', 'Varanasi', 'Uttar Pradesh', 'UP', 25.3176, 82.9739, 1, ['banaras', 'benaras', 'benares', 'kashi', 'vns', 'varnasi']],
+  ['in-up-lucknow', 'Lucknow', 'Uttar Pradesh', 'UP', 26.8467, 80.9462, 1, ['lko', 'lakhnau', 'awadh']],
+  ['in-up-kanpur', 'Kanpur', 'Uttar Pradesh', 'UP', 26.4499, 80.3319, 1, ['cawnpore', 'knp']],
+  ['in-up-prayagraj', 'Prayagraj', 'Uttar Pradesh', 'UP', 25.4358, 81.8463, 1, ['allahabad', 'prayag', 'alld']],
+  ['in-up-agra', 'Agra', 'Uttar Pradesh', 'UP', 27.1767, 78.0081, 1, ['agr']],
+  ['in-up-noida', 'Noida', 'Uttar Pradesh', 'UP', 28.5355, 77.3910, 1, ['gautam buddha nagar', 'gbn']],
+  ['in-up-greater-noida', 'Greater Noida', 'Uttar Pradesh', 'UP', 28.4744, 77.5040, 2, ['gr noida', 'greaternoida']],
+  ['in-up-ghaziabad', 'Ghaziabad', 'Uttar Pradesh', 'UP', 28.6692, 77.4538, 1, ['gzb']],
+  ['in-up-meerut', 'Meerut', 'Uttar Pradesh', 'UP', 28.9845, 77.7064, 2, []],
+  ['in-up-gorakhpur', 'Gorakhpur', 'Uttar Pradesh', 'UP', 26.7606, 83.3732, 2, ['gkp']],
+  ['in-up-ayodhya', 'Ayodhya', 'Uttar Pradesh', 'UP', 26.7922, 82.1998, 2, ['faizabad']],
+  ['in-up-bareilly', 'Bareilly', 'Uttar Pradesh', 'UP', 28.3670, 79.4304, 2, []],
+  ['in-up-aligarh', 'Aligarh', 'Uttar Pradesh', 'UP', 27.8974, 78.0880, 2, []],
+  ['in-up-moradabad', 'Moradabad', 'Uttar Pradesh', 'UP', 28.8386, 78.7733, 2, []],
+  ['in-up-saharanpur', 'Saharanpur', 'Uttar Pradesh', 'UP', 29.9680, 77.5552, 2, []],
+  ['in-up-jhansi', 'Jhansi', 'Uttar Pradesh', 'UP', 25.4484, 78.5685, 2, []],
+  ['in-up-mathura', 'Mathura', 'Uttar Pradesh', 'UP', 27.4924, 77.6737, 2, ['vrindavan']],
+  ['in-up-vrindavan', 'Vrindavan', 'Uttar Pradesh', 'UP', 27.5806, 77.7006, 3, ['brindavan']],
+  ['in-up-firozabad', 'Firozabad', 'Uttar Pradesh', 'UP', 27.1592, 78.3957, 3, []],
+  ['in-up-muzaffarnagar', 'Muzaffarnagar', 'Uttar Pradesh', 'UP', 29.4727, 77.7085, 3, []],
+  ['in-up-mirzapur', 'Mirzapur', 'Uttar Pradesh', 'UP', 25.1337, 82.5644, 2, ['vindhyachal']],
+  ['in-up-chandauli', 'Chandauli', 'Uttar Pradesh', 'UP', 25.2584, 83.2683, 3, ['mughalsarai']],
+  ['in-up-mughalsarai', 'Pt. Deen Dayal Upadhyaya Nagar', 'Uttar Pradesh', 'UP', 25.2800, 83.1200, 2, ['mughalsarai', 'mugal sarai', 'ddu nagar', 'pddu']],
+  ['in-up-jaunpur', 'Jaunpur', 'Uttar Pradesh', 'UP', 25.7464, 82.6837, 2, []],
+  ['in-up-ghazipur', 'Ghazipur', 'Uttar Pradesh', 'UP', 25.5878, 83.5783, 3, []],
+  ['in-up-azamgarh', 'Azamgarh', 'Uttar Pradesh', 'UP', 26.0739, 83.1859, 2, []],
+  ['in-up-bhadohi', 'Bhadohi', 'Uttar Pradesh', 'UP', 25.3941, 82.5699, 3, ['sant ravidas nagar']],
+  ['in-up-sonbhadra', 'Robertsganj', 'Uttar Pradesh', 'UP', 24.6889, 83.0684, 3, ['sonbhadra']],
+  ['in-up-ballia', 'Ballia', 'Uttar Pradesh', 'UP', 25.7580, 84.1489, 3, []],
+  ['in-up-mau', 'Mau', 'Uttar Pradesh', 'UP', 25.9417, 83.5611, 3, []],
+  ['in-up-deoria', 'Deoria', 'Uttar Pradesh', 'UP', 26.5024, 83.7791, 3, []],
+  ['in-up-basti', 'Basti', 'Uttar Pradesh', 'UP', 26.8140, 82.7630, 3, []],
+  ['in-up-sultanpur', 'Sultanpur', 'Uttar Pradesh', 'UP', 26.2648, 82.0727, 3, []],
+  ['in-up-pratapgarh', 'Pratapgarh', 'Uttar Pradesh', 'UP', 25.8965, 81.9436, 3, ['bela pratapgarh']],
+  ['in-up-raebareli', 'Raebareli', 'Uttar Pradesh', 'UP', 26.2345, 81.2409, 3, ['rae bareli']],
+  ['in-up-unnao', 'Unnao', 'Uttar Pradesh', 'UP', 26.5393, 80.4878, 3, []],
+  ['in-up-barabanki', 'Barabanki', 'Uttar Pradesh', 'UP', 26.9268, 81.1834, 3, []],
+  ['in-up-sitapur', 'Sitapur', 'Uttar Pradesh', 'UP', 27.5619, 80.6827, 3, []],
+  ['in-up-hardoi', 'Hardoi', 'Uttar Pradesh', 'UP', 27.3947, 80.1311, 3, []],
+  ['in-up-shahjahanpur', 'Shahjahanpur', 'Uttar Pradesh', 'UP', 27.8794, 79.9120, 3, []],
+  ['in-up-rampur', 'Rampur', 'Uttar Pradesh', 'UP', 28.7983, 79.0220, 3, []],
+  ['in-up-bijnor', 'Bijnor', 'Uttar Pradesh', 'UP', 29.3724, 78.1358, 3, []],
+  ['in-up-bulandshahr', 'Bulandshahr', 'Uttar Pradesh', 'UP', 28.4070, 77.8498, 3, []],
+  ['in-up-hapur', 'Hapur', 'Uttar Pradesh', 'UP', 28.7306, 77.7759, 3, []],
+  ['in-up-etawah', 'Etawah', 'Uttar Pradesh', 'UP', 26.7855, 79.0158, 3, []],
+  ['in-up-mainpuri', 'Mainpuri', 'Uttar Pradesh', 'UP', 27.2286, 79.0258, 3, []],
+  ['in-up-fatehpur', 'Fatehpur', 'Uttar Pradesh', 'UP', 25.9284, 80.8139, 3, []],
+  ['in-up-banda', 'Banda', 'Uttar Pradesh', 'UP', 25.4770, 80.3340, 3, []],
+  ['in-up-gonda', 'Gonda', 'Uttar Pradesh', 'UP', 27.1339, 81.9619, 3, []],
+  ['in-up-bahraich', 'Bahraich', 'Uttar Pradesh', 'UP', 27.5706, 81.5977, 3, []],
+  ['in-up-lakhimpur', 'Lakhimpur Kheri', 'Uttar Pradesh', 'UP', 27.9462, 80.7787, 3, ['lakhimpur', 'kheri']],
+
+  // Delhi NCR
+  ['in-dl-delhi', 'New Delhi', 'Delhi', 'DL', 28.6139, 77.2090, 1, ['delhi', 'dilli', 'ncr', 'del']],
+  ['in-dl-dwarka', 'Dwarka', 'Delhi', 'DL', 28.5921, 77.0460, 3, []],
+  ['in-dl-rohini', 'Rohini', 'Delhi', 'DL', 28.7495, 77.0565, 3, []],
+
+  // Maharashtra
+  ['in-mh-mumbai', 'Mumbai', 'Maharashtra', 'MH', 19.0760, 72.8777, 1, ['bombay', 'bom', 'bambai']],
+  ['in-mh-pune', 'Pune', 'Maharashtra', 'MH', 18.5204, 73.8567, 1, ['poona', 'pnq']],
+  ['in-mh-nagpur', 'Nagpur', 'Maharashtra', 'MH', 21.1458, 79.0882, 1, ['nag']],
+  ['in-mh-thane', 'Thane', 'Maharashtra', 'MH', 19.2183, 72.9781, 1, []],
+  ['in-mh-navi-mumbai', 'Navi Mumbai', 'Maharashtra', 'MH', 19.0330, 73.0297, 1, ['vashi', 'new bombay']],
+  ['in-mh-nashik', 'Nashik', 'Maharashtra', 'MH', 19.9975, 73.7898, 2, ['nasik']],
+  ['in-mh-aurangabad', 'Chhatrapati Sambhajinagar', 'Maharashtra', 'MH', 19.8762, 75.3433, 2, ['aurangabad', 'sambhajinagar']],
+  ['in-mh-solapur', 'Solapur', 'Maharashtra', 'MH', 17.6599, 75.9064, 2, ['sholapur']],
+  ['in-mh-kolhapur', 'Kolhapur', 'Maharashtra', 'MH', 16.7050, 74.2433, 2, []],
+  ['in-mh-amravati', 'Amravati', 'Maharashtra', 'MH', 20.9320, 77.7523, 2, []],
+  ['in-mh-nanded', 'Nanded', 'Maharashtra', 'MH', 19.1383, 77.3210, 3, []],
+  ['in-mh-sangli', 'Sangli', 'Maharashtra', 'MH', 16.8524, 74.5815, 3, []],
+  ['in-mh-jalgaon', 'Jalgaon', 'Maharashtra', 'MH', 21.0077, 75.5626, 3, []],
+  ['in-mh-akola', 'Akola', 'Maharashtra', 'MH', 20.7002, 77.0082, 3, []],
+  ['in-mh-latur', 'Latur', 'Maharashtra', 'MH', 18.4088, 76.5604, 3, []],
+  ['in-mh-ahmednagar', 'Ahilyanagar', 'Maharashtra', 'MH', 19.0948, 74.7480, 3, ['ahmednagar']],
+  ['in-mh-satara', 'Satara', 'Maharashtra', 'MH', 17.6805, 74.0183, 3, []],
+  ['in-mh-kalyan-dombivli', 'Kalyan-Dombivli', 'Maharashtra', 'MH', 19.2403, 73.1305, 2, ['kalyan', 'dombivli']],
+  ['in-mh-vasai-virar', 'Vasai-Virar', 'Maharashtra', 'MH', 19.3919, 72.8397, 2, ['vasai', 'virar']],
+  ['in-mh-pimpri-chinchwad', 'Pimpri-Chinchwad', 'Maharashtra', 'MH', 18.6298, 73.7997, 2, ['pcmc', 'pimpri']],
+  ['in-mh-panvel', 'Panvel', 'Maharashtra', 'MH', 18.9894, 73.1175, 3, []],
+
+  // Karnataka
+  ['in-ka-bengaluru', 'Bengaluru', 'Karnataka', 'KA', 12.9716, 77.5946, 1, ['bangalore', 'blr', 'bengalore']],
+  ['in-ka-mysuru', 'Mysuru', 'Karnataka', 'KA', 12.2958, 76.6394, 2, ['mysore']],
+  ['in-ka-hubballi', 'Hubballi-Dharwad', 'Karnataka', 'KA', 15.3647, 75.1240, 2, ['hubli', 'dharwad', 'hubballi']],
+  ['in-ka-mangaluru', 'Mangaluru', 'Karnataka', 'KA', 12.9141, 74.8560, 2, ['mangalore']],
+  ['in-ka-belagavi', 'Belagavi', 'Karnataka', 'KA', 15.8497, 74.4977, 2, ['belgaum']],
+  ['in-ka-kalaburagi', 'Kalaburagi', 'Karnataka', 'KA', 17.3297, 76.8343, 3, ['gulbarga']],
+  ['in-ka-davanagere', 'Davanagere', 'Karnataka', 'KA', 14.4644, 75.9218, 3, ['davangere']],
+  ['in-ka-ballari', 'Ballari', 'Karnataka', 'KA', 15.1394, 76.9214, 3, ['bellary']],
+  ['in-ka-shivamogga', 'Shivamogga', 'Karnataka', 'KA', 13.9299, 75.5681, 3, ['shimoga']],
+  ['in-ka-tumakuru', 'Tumakuru', 'Karnataka', 'KA', 13.3392, 77.1140, 3, ['tumkur']],
+  ['in-ka-udupi', 'Udupi', 'Karnataka', 'KA', 13.3409, 74.7421, 3, []],
+  ['in-ka-manipal', 'Manipal', 'Karnataka', 'KA', 13.3525, 74.7928, 3, []],
+
+  // Telangana
+  ['in-ts-hyderabad', 'Hyderabad', 'Telangana', 'TS', 17.3850, 78.4867, 1, ['hyd', 'secunderabad']],
+  ['in-ts-warangal', 'Warangal', 'Telangana', 'TS', 17.9689, 79.5941, 2, []],
+  ['in-ts-nizamabad', 'Nizamabad', 'Telangana', 'TS', 18.6725, 78.0941, 3, []],
+  ['in-ts-karimnagar', 'Karimnagar', 'Telangana', 'TS', 18.4386, 79.1288, 3, []],
+  ['in-ts-khammam', 'Khammam', 'Telangana', 'TS', 17.2473, 80.1514, 3, []],
+
+  // Andhra Pradesh
+  ['in-ap-visakhapatnam', 'Visakhapatnam', 'Andhra Pradesh', 'AP', 17.6868, 83.2185, 1, ['vizag', 'waltair', 'vskp']],
+  ['in-ap-vijayawada', 'Vijayawada', 'Andhra Pradesh', 'AP', 16.5062, 80.6480, 1, ['bezawada']],
+  ['in-ap-guntur', 'Guntur', 'Andhra Pradesh', 'AP', 16.3067, 80.4365, 2, []],
+  ['in-ap-tirupati', 'Tirupati', 'Andhra Pradesh', 'AP', 13.6288, 79.4192, 2, []],
+  ['in-ap-nellore', 'Nellore', 'Andhra Pradesh', 'AP', 14.4426, 79.9865, 2, []],
+  ['in-ap-kurnool', 'Kurnool', 'Andhra Pradesh', 'AP', 15.8281, 78.0373, 2, []],
+  ['in-ap-rajahmundry', 'Rajamahendravaram', 'Andhra Pradesh', 'AP', 17.0005, 81.8040, 2, ['rajahmundry']],
+  ['in-ap-kakinada', 'Kakinada', 'Andhra Pradesh', 'AP', 16.9891, 82.2475, 2, []],
+  ['in-ap-anantapur', 'Anantapur', 'Andhra Pradesh', 'AP', 14.6819, 77.6006, 3, []],
+  ['in-ap-amaravati', 'Amaravati', 'Andhra Pradesh', 'AP', 16.5417, 80.5150, 2, []],
+
+  // Tamil Nadu
+  ['in-tn-chennai', 'Chennai', 'Tamil Nadu', 'TN', 13.0827, 80.2707, 1, ['madras', 'maa']],
+  ['in-tn-coimbatore', 'Coimbatore', 'Tamil Nadu', 'TN', 11.0168, 76.9558, 1, ['kovai', 'cbe']],
+  ['in-tn-madurai', 'Madurai', 'Tamil Nadu', 'TN', 9.9252, 78.1198, 2, []],
+  ['in-tn-trichy', 'Tiruchirappalli', 'Tamil Nadu', 'TN', 10.7905, 78.7047, 2, ['trichy', 'tiruchi']],
+  ['in-tn-salem', 'Salem', 'Tamil Nadu', 'TN', 11.6643, 78.1460, 2, []],
+  ['in-tn-tiruppur', 'Tiruppur', 'Tamil Nadu', 'TN', 11.1085, 77.3411, 2, []],
+  ['in-tn-erode', 'Erode', 'Tamil Nadu', 'TN', 11.3410, 77.7172, 2, []],
+  ['in-tn-vellore', 'Vellore', 'Tamil Nadu', 'TN', 12.9165, 79.1325, 2, []],
+  ['in-tn-tirunelveli', 'Tirunelveli', 'Tamil Nadu', 'TN', 8.7139, 77.7567, 2, ['nellai']],
+  ['in-tn-thoothukudi', 'Thoothukudi', 'Tamil Nadu', 'TN', 8.7642, 78.1348, 3, ['tuticorin']],
+  ['in-tn-thanjavur', 'Thanjavur', 'Tamil Nadu', 'TN', 10.7870, 79.1378, 3, ['tanjore']],
+  ['in-tn-hosur', 'Hosur', 'Tamil Nadu', 'TN', 12.7409, 77.8253, 3, []],
+  ['in-tn-kanchipuram', 'Kanchipuram', 'Tamil Nadu', 'TN', 12.8342, 79.7036, 3, []],
+
+  // West Bengal
+  ['in-wb-kolkata', 'Kolkata', 'West Bengal', 'WB', 22.5726, 88.3639, 1, ['calcutta', 'ccu', 'kol']],
+  ['in-wb-howrah', 'Howrah', 'West Bengal', 'WB', 22.5958, 88.2636, 1, []],
+  ['in-wb-siliguri', 'Siliguri', 'West Bengal', 'WB', 26.7271, 88.3953, 2, []],
+  ['in-wb-asansol', 'Asansol', 'West Bengal', 'WB', 23.6739, 86.9524, 2, []],
+  ['in-wb-durgapur', 'Durgapur', 'West Bengal', 'WB', 23.5204, 87.3119, 2, []],
+  ['in-wb-kharagpur', 'Kharagpur', 'West Bengal', 'WB', 22.3460, 87.2320, 3, []],
+  ['in-wb-darjeeling', 'Darjeeling', 'West Bengal', 'WB', 27.0410, 88.2663, 3, []],
+  ['in-wb-haldia', 'Haldia', 'West Bengal', 'WB', 22.0667, 88.0698, 3, []],
+  ['in-wb-bardhaman', 'Bardhaman', 'West Bengal', 'WB', 23.2324, 87.8615, 3, ['burdwan']],
+
+  // Gujarat
+  ['in-gj-ahmedabad', 'Ahmedabad', 'Gujarat', 'GJ', 23.0225, 72.5714, 1, ['amdavad', 'amd']],
+  ['in-gj-surat', 'Surat', 'Gujarat', 'GJ', 21.1702, 72.8311, 1, []],
+  ['in-gj-vadodara', 'Vadodara', 'Gujarat', 'GJ', 22.3072, 73.1812, 1, ['baroda']],
+  ['in-gj-rajkot', 'Rajkot', 'Gujarat', 'GJ', 22.3039, 70.8022, 2, []],
+  ['in-gj-gandhinagar', 'Gandhinagar', 'Gujarat', 'GJ', 23.2156, 72.6369, 2, []],
+  ['in-gj-bhavnagar', 'Bhavnagar', 'Gujarat', 'GJ', 21.7645, 72.1519, 2, []],
+  ['in-gj-jamnagar', 'Jamnagar', 'Gujarat', 'GJ', 22.4707, 70.0577, 2, []],
+  ['in-gj-junagadh', 'Junagadh', 'Gujarat', 'GJ', 21.5222, 70.4579, 3, []],
+  ['in-gj-anand', 'Anand', 'Gujarat', 'GJ', 22.5645, 72.9289, 3, []],
+  ['in-gj-vapi', 'Vapi', 'Gujarat', 'GJ', 20.3714, 72.9049, 3, []],
+  ['in-gj-gandhidham', 'Gandhidham', 'Gujarat', 'GJ', 23.0753, 70.1337, 3, []],
+  ['in-gj-mehsana', 'Mehsana', 'Gujarat', 'GJ', 23.5880, 72.3693, 3, []],
+  ['in-gj-bhuj', 'Bhuj', 'Gujarat', 'GJ', 23.2420, 69.6669, 3, ['kutch']],
+
+  // Rajasthan
+  ['in-rj-jaipur', 'Jaipur', 'Rajasthan', 'RJ', 26.9124, 75.7873, 1, ['pink city', 'jai']],
+  ['in-rj-jodhpur', 'Jodhpur', 'Rajasthan', 'RJ', 26.2389, 73.0243, 2, []],
+  ['in-rj-udaipur', 'Udaipur', 'Rajasthan', 'RJ', 24.5854, 73.7125, 2, []],
+  ['in-rj-kota', 'Kota', 'Rajasthan', 'RJ', 25.2138, 75.8648, 2, []],
+  ['in-rj-ajmer', 'Ajmer', 'Rajasthan', 'RJ', 26.4499, 74.6399, 2, []],
+  ['in-rj-bikaner', 'Bikaner', 'Rajasthan', 'RJ', 28.0229, 73.3119, 2, []],
+  ['in-rj-alwar', 'Alwar', 'Rajasthan', 'RJ', 27.5530, 76.6346, 2, []],
+  ['in-rj-bhilwara', 'Bhilwara', 'Rajasthan', 'RJ', 25.3407, 74.6313, 3, []],
+  ['in-rj-sikar', 'Sikar', 'Rajasthan', 'RJ', 27.6094, 75.1399, 3, []],
+  ['in-rj-bharatpur', 'Bharatpur', 'Rajasthan', 'RJ', 27.2152, 77.5030, 3, []],
+  ['in-rj-jaisalmer', 'Jaisalmer', 'Rajasthan', 'RJ', 26.9157, 70.9083, 3, []],
+  ['in-rj-bhiwadi', 'Bhiwadi', 'Rajasthan', 'RJ', 28.2090, 76.8606, 3, []],
+
+  // Madhya Pradesh
+  ['in-mp-indore', 'Indore', 'Madhya Pradesh', 'MP', 22.7196, 75.8577, 1, ['idr']],
+  ['in-mp-bhopal', 'Bhopal', 'Madhya Pradesh', 'MP', 23.2599, 77.4126, 1, ['bpl']],
+  ['in-mp-jabalpur', 'Jabalpur', 'Madhya Pradesh', 'MP', 23.1815, 79.9864, 2, ['jubbulpore']],
+  ['in-mp-gwalior', 'Gwalior', 'Madhya Pradesh', 'MP', 26.2183, 78.1828, 2, []],
+  ['in-mp-ujjain', 'Ujjain', 'Madhya Pradesh', 'MP', 23.1765, 75.7885, 2, []],
+  ['in-mp-rewa', 'Rewa', 'Madhya Pradesh', 'MP', 24.5362, 81.3037, 2, []],
+  ['in-mp-satna', 'Satna', 'Madhya Pradesh', 'MP', 24.6005, 80.8322, 2, []],
+  ['in-mp-sagar', 'Sagar', 'Madhya Pradesh', 'MP', 23.8388, 78.7378, 3, []],
+  ['in-mp-dewas', 'Dewas', 'Madhya Pradesh', 'MP', 22.9676, 76.0534, 3, []],
+  ['in-mp-ratlam', 'Ratlam', 'Madhya Pradesh', 'MP', 23.3315, 75.0367, 3, []],
+  ['in-mp-katni', 'Katni', 'Madhya Pradesh', 'MP', 23.8343, 80.3894, 3, []],
+  ['in-mp-singrauli', 'Singrauli', 'Madhya Pradesh', 'MP', 24.1997, 82.6754, 3, []],
+
+  // Bihar
+  ['in-br-patna', 'Patna', 'Bihar', 'BR', 25.5941, 85.1376, 1, ['patliputra', 'pat']],
+  ['in-br-gaya', 'Gaya', 'Bihar', 'BR', 24.7914, 85.0002, 2, ['bodh gaya']],
+  ['in-br-bhagalpur', 'Bhagalpur', 'Bihar', 'BR', 25.2425, 86.9842, 2, []],
+  ['in-br-muzaffarpur', 'Muzaffarpur', 'Bihar', 'BR', 26.1197, 85.3910, 2, []],
+  ['in-br-darbhanga', 'Darbhanga', 'Bihar', 'BR', 26.1542, 85.8918, 2, []],
+  ['in-br-purnia', 'Purnia', 'Bihar', 'BR', 25.7771, 87.4753, 3, ['purnea']],
+  ['in-br-arrah', 'Arrah', 'Bihar', 'BR', 25.5560, 84.6603, 3, ['ara', 'bhojpur']],
+  ['in-br-buxar', 'Buxar', 'Bihar', 'BR', 25.5647, 83.9777, 3, []],
+  ['in-br-sasaram', 'Sasaram', 'Bihar', 'BR', 24.9482, 84.0310, 3, ['rohtas']],
+  ['in-br-begusarai', 'Begusarai', 'Bihar', 'BR', 25.4182, 86.1272, 3, []],
+  ['in-br-katihar', 'Katihar', 'Bihar', 'BR', 25.5541, 87.5594, 3, []],
+  ['in-br-munger', 'Munger', 'Bihar', 'BR', 25.3708, 86.4734, 3, ['monghyr']],
+  ['in-br-chapra', 'Chapra', 'Bihar', 'BR', 25.7811, 84.7495, 3, ['chhapra', 'saran']],
+
+  // Jharkhand
+  ['in-jh-ranchi', 'Ranchi', 'Jharkhand', 'JH', 23.3441, 85.3096, 1, []],
+  ['in-jh-jamshedpur', 'Jamshedpur', 'Jharkhand', 'JH', 22.8046, 86.2029, 2, ['tatanagar', 'tata']],
+  ['in-jh-dhanbad', 'Dhanbad', 'Jharkhand', 'JH', 23.7957, 86.4304, 2, []],
+  ['in-jh-bokaro', 'Bokaro Steel City', 'Jharkhand', 'JH', 23.6693, 86.1511, 2, ['bokaro']],
+  ['in-jh-deoghar', 'Deoghar', 'Jharkhand', 'JH', 24.4852, 86.6948, 3, []],
+  ['in-jh-hazaribagh', 'Hazaribagh', 'Jharkhand', 'JH', 23.9925, 85.3637, 3, []],
+
+  // Haryana
+  ['in-hr-gurugram', 'Gurugram', 'Haryana', 'HR', 28.4595, 77.0266, 1, ['gurgaon', 'ggn', 'gurgoan']],
+  ['in-hr-faridabad', 'Faridabad', 'Haryana', 'HR', 28.4089, 77.3178, 1, ['fbd']],
+  ['in-hr-panipat', 'Panipat', 'Haryana', 'HR', 29.3909, 76.9635, 2, []],
+  ['in-hr-ambala', 'Ambala', 'Haryana', 'HR', 30.3782, 76.7767, 2, []],
+  ['in-hr-hisar', 'Hisar', 'Haryana', 'HR', 29.1492, 75.7217, 2, ['hissar']],
+  ['in-hr-karnal', 'Karnal', 'Haryana', 'HR', 29.6857, 76.9905, 2, []],
+  ['in-hr-rohtak', 'Rohtak', 'Haryana', 'HR', 28.8955, 76.6066, 2, []],
+  ['in-hr-sonipat', 'Sonipat', 'Haryana', 'HR', 28.9931, 77.0151, 2, ['sonepat']],
+  ['in-hr-panchkula', 'Panchkula', 'Haryana', 'HR', 30.6942, 76.8606, 2, []],
+  ['in-hr-yamunanagar', 'Yamunanagar', 'Haryana', 'HR', 30.1290, 77.2674, 3, []],
+  ['in-hr-kurukshetra', 'Kurukshetra', 'Haryana', 'HR', 29.9695, 76.8783, 3, []],
+
+  // Punjab & Chandigarh
+  ['in-ch-chandigarh', 'Chandigarh', 'Chandigarh', 'CH', 30.7333, 76.7794, 1, ['ixc', 'chd']],
+  ['in-pb-ludhiana', 'Ludhiana', 'Punjab', 'PB', 30.9010, 75.8573, 1, []],
+  ['in-pb-amritsar', 'Amritsar', 'Punjab', 'PB', 31.6340, 74.8723, 1, []],
+  ['in-pb-jalandhar', 'Jalandhar', 'Punjab', 'PB', 31.3260, 75.5762, 2, ['jullundur']],
+  ['in-pb-patiala', 'Patiala', 'Punjab', 'PB', 30.3398, 76.3869, 2, []],
+  ['in-pb-mohali', 'Mohali', 'Punjab', 'PB', 30.7046, 76.7179, 2, ['sas nagar']],
+  ['in-pb-bathinda', 'Bathinda', 'Punjab', 'PB', 30.2110, 74.9455, 2, ['bhatinda']],
+  ['in-pb-pathankot', 'Pathankot', 'Punjab', 'PB', 32.2643, 75.6421, 3, []],
+  ['in-pb-hoshiarpur', 'Hoshiarpur', 'Punjab', 'PB', 31.5143, 75.9115, 3, []],
+
+  // Kerala
+  ['in-kl-kochi', 'Kochi', 'Kerala', 'KL', 9.9312, 76.2673, 1, ['cochin', 'ernakulam', 'cok']],
+  ['in-kl-thiruvananthapuram', 'Thiruvananthapuram', 'Kerala', 'KL', 8.5241, 76.9366, 1, ['trivandrum', 'tvm']],
+  ['in-kl-kozhikode', 'Kozhikode', 'Kerala', 'KL', 11.2588, 75.7804, 2, ['calicut']],
+  ['in-kl-thrissur', 'Thrissur', 'Kerala', 'KL', 10.5276, 76.2144, 2, ['trichur']],
+  ['in-kl-kollam', 'Kollam', 'Kerala', 'KL', 8.8932, 76.6141, 2, ['quilon']],
+  ['in-kl-kannur', 'Kannur', 'Kerala', 'KL', 11.8745, 75.3704, 3, ['cannanore']],
+  ['in-kl-kottayam', 'Kottayam', 'Kerala', 'KL', 9.5916, 76.5222, 3, []],
+  ['in-kl-palakkad', 'Palakkad', 'Kerala', 'KL', 10.7867, 76.6548, 3, ['palghat']],
+  ['in-kl-alappuzha', 'Alappuzha', 'Kerala', 'KL', 9.4981, 76.3388, 3, ['alleppey']],
+
+  // Odisha
+  ['in-od-bhubaneswar', 'Bhubaneswar', 'Odisha', 'OD', 20.2961, 85.8245, 1, ['bbsr', 'bhubaneshwar']],
+  ['in-od-cuttack', 'Cuttack', 'Odisha', 'OD', 20.4625, 85.8830, 2, []],
+  ['in-od-rourkela', 'Rourkela', 'Odisha', 'OD', 22.2604, 84.8536, 2, []],
+  ['in-od-puri', 'Puri', 'Odisha', 'OD', 19.8135, 85.8312, 2, []],
+  ['in-od-berhampur', 'Berhampur', 'Odisha', 'OD', 19.3150, 84.7941, 3, ['brahmapur']],
+  ['in-od-sambalpur', 'Sambalpur', 'Odisha', 'OD', 21.4669, 83.9812, 3, []],
+
+  // Chhattisgarh
+  ['in-cg-raipur', 'Raipur', 'Chhattisgarh', 'CG', 21.2514, 81.6296, 1, []],
+  ['in-cg-bhilai', 'Bhilai', 'Chhattisgarh', 'CG', 21.1938, 81.3509, 2, ['durg']],
+  ['in-cg-bilaspur', 'Bilaspur', 'Chhattisgarh', 'CG', 22.0797, 82.1409, 2, []],
+  ['in-cg-korba', 'Korba', 'Chhattisgarh', 'CG', 22.3595, 82.7501, 3, []],
+  ['in-cg-jagdalpur', 'Jagdalpur', 'Chhattisgarh', 'CG', 19.0785, 82.0216, 3, ['bastar']],
+
+  // Uttarakhand
+  ['in-uk-dehradun', 'Dehradun', 'Uttarakhand', 'UK', 30.3165, 78.0322, 1, ['ddn']],
+  ['in-uk-haridwar', 'Haridwar', 'Uttarakhand', 'UK', 29.9457, 78.1642, 2, ['hardwar']],
+  ['in-uk-rishikesh', 'Rishikesh', 'Uttarakhand', 'UK', 30.0869, 78.2676, 2, []],
+  ['in-uk-haldwani', 'Haldwani', 'Uttarakhand', 'UK', 29.2183, 79.5130, 2, []],
+  ['in-uk-roorkee', 'Roorkee', 'Uttarakhand', 'UK', 29.8543, 77.8880, 3, []],
+  ['in-uk-rudrapur', 'Rudrapur', 'Uttarakhand', 'UK', 28.9875, 79.4141, 3, []],
+  ['in-uk-nainital', 'Nainital', 'Uttarakhand', 'UK', 29.3919, 79.4542, 3, []],
+
+  // Himachal Pradesh
+  ['in-hp-shimla', 'Shimla', 'Himachal Pradesh', 'HP', 31.1048, 77.1734, 2, ['simla']],
+  ['in-hp-dharamshala', 'Dharamshala', 'Himachal Pradesh', 'HP', 32.2190, 76.3234, 3, []],
+  ['in-hp-manali', 'Manali', 'Himachal Pradesh', 'HP', 32.2396, 77.1887, 3, []],
+  ['in-hp-solan', 'Solan', 'Himachal Pradesh', 'HP', 30.9045, 77.0967, 3, []],
+  ['in-hp-baddi', 'Baddi', 'Himachal Pradesh', 'HP', 30.9578, 76.7914, 3, []],
+
+  // Assam & North-East States
+  ['in-as-guwahati', 'Guwahati', 'Assam', 'AS', 26.1445, 91.7362, 1, ['gauhati', 'gau']],
+  ['in-as-silchar', 'Silchar', 'Assam', 'AS', 24.8333, 92.7789, 3, []],
+  ['in-as-dibrugarh', 'Dibrugarh', 'Assam', 'AS', 27.4728, 94.9120, 3, []],
+  ['in-as-jorhat', 'Jorhat', 'Assam', 'AS', 26.7509, 94.2037, 3, []],
+  ['in-tr-agartala', 'Agartala', 'Tripura', 'TR', 23.8315, 91.2868, 2, []],
+  ['in-ml-shillong', 'Shillong', 'Meghalaya', 'ML', 25.5788, 91.8933, 2, []],
+  ['in-mn-imphal', 'Imphal', 'Manipur', 'MN', 24.8170, 93.9368, 2, []],
+  ['in-nl-kohima', 'Kohima', 'Nagaland', 'NL', 25.6751, 94.1086, 3, []],
+  ['in-nl-dimapur', 'Dimapur', 'Nagaland', 'NL', 25.9091, 93.7266, 3, []],
+  ['in-mz-aizawl', 'Aizawl', 'Mizoram', 'MZ', 23.7271, 92.7176, 3, []],
+  ['in-ar-itanagar', 'Itanagar', 'Arunachal Pradesh', 'AR', 27.0844, 93.6053, 3, []],
+  ['in-sk-gangtok', 'Gangtok', 'Sikkim', 'SK', 27.3389, 88.6065, 3, []],
+
+  // Goa
+  ['in-ga-panaji', 'Panaji', 'Goa', 'GA', 15.4909, 73.8278, 2, ['panjim']],
+  ['in-ga-margao', 'Margao', 'Goa', 'GA', 15.2832, 73.9862, 2, ['madgaon']],
+  ['in-ga-vasco', 'Vasco da Gama', 'Goa', 'GA', 15.3982, 73.8113, 3, ['vasco']],
+
+  // Jammu & Kashmir & Ladakh
+  ['in-jk-srinagar', 'Srinagar', 'Jammu and Kashmir', 'JK', 34.0837, 74.7973, 2, []],
+  ['in-jk-jammu', 'Jammu', 'Jammu and Kashmir', 'JK', 32.7266, 74.8570, 2, []],
+  ['in-la-leh', 'Leh', 'Ladakh', 'LA', 34.1526, 77.5771, 3, []],
+
+  // Other Union Territories
+  ['in-py-puducherry', 'Puducherry', 'Puducherry', 'PY', 11.9416, 79.8083, 2, ['pondicherry', 'pondy']],
+  ['in-an-port-blair', 'Sri Vijaya Puram', 'Andaman and Nicobar Islands', 'AN', 11.6234, 92.7265, 3, ['port blair']],
+  ['in-dn-silvassa', 'Silvassa', 'Dadra and Nagar Haveli and Daman and Diu', 'DN', 20.2766, 73.0166, 3, ['daman', 'diu']],
+  ['in-dn-daman', 'Daman', 'Dadra and Nagar Haveli and Daman and Diu', 'DN', 20.3974, 72.8328, 3, []],
+  ['in-ld-kavaratti', 'Kavaratti', 'Lakshadweep', 'LD', 10.5593, 72.6358, 3, []],
+
+  // Disambiguation pairs (same/similar names in different states)
+  ['in-wb-rampurhat', 'Rampurhat', 'West Bengal', 'WB', 24.1667, 87.7833, 3, []],
+  ['in-hp-bilaspur', 'Bilaspur', 'Himachal Pradesh', 'HP', 31.3340, 76.7623, 3, []],
+  ['in-up-bilaspur', 'Bilaspur', 'Uttar Pradesh', 'UP', 28.8878, 79.2666, 3, []],
+  ['in-mp-pratapgarh', 'Pratapgarh', 'Rajasthan', 'RJ', 24.0322, 74.7810, 3, []],
+  ['in-gj-patan', 'Patan', 'Gujarat', 'GJ', 23.8493, 72.1266, 3, []],
+  ['in-mh-aurangabad-alt', 'Aurangabad', 'Bihar', 'BR', 24.7520, 84.3742, 3, []],
+  ['in-up-auriya', 'Auraiya', 'Uttar Pradesh', 'UP', 26.4652, 79.5060, 3, []],
+  ['in-up-hamirpur', 'Hamirpur', 'Uttar Pradesh', 'UP', 25.9558, 80.1516, 3, []],
+  ['in-hp-hamirpur', 'Hamirpur', 'Himachal Pradesh', 'HP', 31.6862, 76.5213, 3, []],
+  ['in-up-kushinagar', 'Kushinagar', 'Uttar Pradesh', 'UP', 26.7405, 83.8886, 3, ['padrauna']],
+  ['in-up-maharajganj', 'Maharajganj', 'Uttar Pradesh', 'UP', 27.1436, 83.5620, 3, []],
+  ['in-up-amethi', 'Amethi', 'Uttar Pradesh', 'UP', 26.1541, 81.8142, 3, []],
+  ['in-up-ambedkarnagar', 'Akbarpur', 'Uttar Pradesh', 'UP', 26.4307, 82.5364, 3, ['ambedkar nagar']],
+  ['in-up-kannauj', 'Kannauj', 'Uttar Pradesh', 'UP', 27.0514, 79.9137, 3, []],
+  ['in-up-farrukhabad', 'Farrukhabad', 'Uttar Pradesh', 'UP', 27.3906, 79.5800, 3, []],
+  ['in-up-etah', 'Etah', 'Uttar Pradesh', 'UP', 27.5588, 78.6625, 3, []],
+  ['in-up-kasganj', 'Kasganj', 'Uttar Pradesh', 'UP', 27.8075, 78.6458, 3, []],
+  ['in-up-hathras', 'Hathras', 'Uttar Pradesh', 'UP', 27.5960, 78.0518, 3, []],
+  ['in-up-sambhal', 'Sambhal', 'Uttar Pradesh', 'UP', 28.5904, 78.5718, 3, []],
+  ['in-up-amroha', 'Amroha', 'Uttar Pradesh', 'UP', 28.9044, 78.4673, 3, []],
+  ['in-up-pilibhit', 'Pilibhit', 'Uttar Pradesh', 'UP', 28.6312, 79.8044, 3, []],
+  ['in-up-budaun', 'Budaun', 'Uttar Pradesh', 'UP', 28.0362, 79.1266, 3, ['badaun']],
+  ['in-up-lakhimpur-shukla', 'Shravasti', 'Uttar Pradesh', 'UP', 27.5162, 82.0493, 3, []],
+  ['in-up-balrampur', 'Balrampur', 'Uttar Pradesh', 'UP', 27.4287, 82.1816, 3, []],
+  ['in-up-siddharthnagar', 'Siddharthnagar', 'Uttar Pradesh', 'UP', 27.2747, 83.0914, 3, ['naugarh']],
+  ['in-up-santkabirnagar', 'Khalilabad', 'Uttar Pradesh', 'UP', 26.7746, 83.0768, 3, ['sant kabir nagar']],
+  ['in-up-lalitpur', 'Lalitpur', 'Uttar Pradesh', 'UP', 24.6913, 78.4139, 3, []],
+  ['in-up-mahoba', 'Mahoba', 'Uttar Pradesh', 'UP', 25.2913, 79.8724, 3, []],
+  ['in-up-chitrakoot', 'Chitrakoot', 'Uttar Pradesh', 'UP', 25.2022, 80.9163, 3, ['karwi']],
+  ['in-up-kaushambi', 'Kaushambi', 'Uttar Pradesh', 'UP', 25.5349, 81.3770, 3, ['manjhanpur']],
+  ['in-up-shamli', 'Shamli', 'Uttar Pradesh', 'UP', 29.4494, 77.3125, 3, []],
+  ['in-up-baghpat', 'Baghpat', 'Uttar Pradesh', 'UP', 28.9428, 77.2189, 3, []],
+];
+
+const INDIAN_CITIES = Object.freeze(
+  RAW_INDIAN_CITIES.map(([cityId, name, state, stateCode, lat, lng, tier, aliases]) =>
+    Object.freeze({
+      cityId,
+      name,
+      state,
+      stateCode,
+      displayLabel: `${name}, ${state}`,
+      lat,
+      lng,
+      tier,
+      aliases: Object.freeze(Array.isArray(aliases) ? aliases : []),
+    })
+  )
+);
+
+module.exports = { INDIAN_CITIES };

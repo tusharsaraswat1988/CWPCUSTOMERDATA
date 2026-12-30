@@ -741,32 +741,50 @@ async function run() {
       repos.serviceJobs.completeJob = async () => { jobStatus = 'completed'; return { id: jobId, status: 'completed' }; };
       repos.auditLogs.logChange = async () => ({});
 
-      // 11A: Fail on first attempt -> rollback
-      repos.bookingConsumables.consumeReservedCredit = async () => { throw new Error('OFFLINE_CREDIT_FAIL'); };
-      const rFail = await offlineSyncService.processCompletionBatch({
-        staffCodeOrId: 'STF01',
-        completions: [{ jobId, clientMutationId: 'mut-fail-1', afterPhotoUrls: ['https://cdn.example/after.jpg'] }]
-      });
-      assert.strictEqual(rFail.results[0].status, 'error');
-      assert.strictEqual(jobStatus, 'in_progress', 'Must roll back to in_progress');
+      const evidenceSecurityService = require('../services/evidenceSecurityService');
+      const origDetectDuplicates = evidenceSecurityService.detectDuplicates;
+      const sharp = require('sharp');
+      const jpegBuf = await sharp({
+        create: { width: 400, height: 300, channels: 3, background: { r: 42, g: 120, b: 180 } }
+      }).jpeg({ quality: 80 }).toBuffer();
+      const validPhotoPayload = { base64: `data:image/jpeg;base64,${jpegBuf.toString('base64')}`, mimeType: 'image/jpeg' };
+      const mockUploadPhotoFn = async () => 'https://res.cloudinary.com/cwp-test/image/upload/v1/after.jpg';
+      evidenceSecurityService.detectDuplicates = async () => ({ isDuplicate: false, exactMatch: null, perceptualMatch: null, flags: [] });
 
-      // 11B: Succeed on attempt 1, then retry -> consumeReservedCredit called exactly ONCE
-      repos.bookingConsumables.consumeReservedCredit = async () => { consumeCalls++; return { id: makeUuid(999) }; };
-      const rOk1 = await offlineSyncService.processCompletionBatch({
-        staffCodeOrId: 'STF01',
-        completions: [{ jobId, clientMutationId: 'mut-ok-1', afterPhotoUrls: ['https://cdn.example/after.jpg'] }]
-      });
-      assert.strictEqual(rOk1.results[0].status, 'synced');
-      assert.strictEqual(rOk1.results[0].idempotent, false);
-      assert.strictEqual(consumeCalls, 1);
+      try {
+        // 11A: Fail on first attempt -> rollback
+        repos.bookingConsumables.consumeReservedCredit = async () => { throw new Error('OFFLINE_CREDIT_FAIL'); };
+        const rFail = await offlineSyncService.processCompletionBatch({
+          staffCodeOrId: 'STF01',
+          uploadPhotoFn: mockUploadPhotoFn,
+          completions: [{ jobId, clientMutationId: 'mut-fail-1', photos: [validPhotoPayload] }]
+        });
+        assert.strictEqual(rFail.results[0].status, 'error');
+        assert(/OFFLINE_CREDIT_FAIL/.test(rFail.results[0].error || ''), `Expected OFFLINE_CREDIT_FAIL, got: ${rFail.results[0].error}`);
+        assert.strictEqual(jobStatus, 'in_progress', 'Must roll back to in_progress');
 
-      const rOk2 = await offlineSyncService.processCompletionBatch({
-        staffCodeOrId: 'STF01',
-        completions: [{ jobId, clientMutationId: 'mut-ok-1', afterPhotoUrls: ['https://cdn.example/after.jpg'] }]
-      });
-      assert.strictEqual(rOk2.results[0].status, 'synced');
-      assert.strictEqual(rOk2.results[0].idempotent, true);
-      assert.strictEqual(consumeCalls, 1, 'Retry must NOT double-consume entitlement');
+        // 11B: Succeed on attempt 1, then retry -> consumeReservedCredit called exactly ONCE
+        repos.bookingConsumables.consumeReservedCredit = async () => { consumeCalls++; return { id: makeUuid(999) }; };
+        const rOk1 = await offlineSyncService.processCompletionBatch({
+          staffCodeOrId: 'STF01',
+          uploadPhotoFn: mockUploadPhotoFn,
+          completions: [{ jobId, clientMutationId: 'mut-ok-1', photos: [validPhotoPayload] }]
+        });
+        assert.strictEqual(rOk1.results[0].status, 'synced');
+        assert.strictEqual(rOk1.results[0].idempotent, false);
+        assert.strictEqual(consumeCalls, 1);
+
+        const rOk2 = await offlineSyncService.processCompletionBatch({
+          staffCodeOrId: 'STF01',
+          uploadPhotoFn: mockUploadPhotoFn,
+          completions: [{ jobId, clientMutationId: 'mut-ok-1', photos: [validPhotoPayload] }]
+        });
+        assert.strictEqual(rOk2.results[0].status, 'synced');
+        assert.strictEqual(rOk2.results[0].idempotent, true);
+        assert.strictEqual(consumeCalls, 1, 'Retry must NOT double-consume entitlement');
+      } finally {
+        evidenceSecurityService.detectDuplicates = origDetectDuplicates;
+      }
     } finally {
       db.isConfigured = origIsConfigured;
       db.withTransaction = origWithTx;

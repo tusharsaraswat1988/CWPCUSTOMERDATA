@@ -36,7 +36,7 @@ function resolveCanonicalCategory(cat) {
   return 'car_washing';
 }
 
-const ALLOWED_LEAD_SOURCES = new Set(['facebook', 'instagram', 'google', 'justdial', 'reference', 'other']);
+const ALLOWED_LEAD_SOURCES = new Set(['facebook', 'instagram', 'google', 'justdial', 'reference', 'website', 'other']);
 
 function omitLeadAttributionFields(customerRow) {
   if (!customerRow || customerRow.is_lead) return customerRow;
@@ -714,6 +714,15 @@ async function hydrateCustomerRows(customers, { category = null, staffId = null 
         quotation_discussed: Boolean(c.quotation_discussed),
         quotedAmount: c.quoted_amount !== null && c.quoted_amount !== undefined ? Number(c.quoted_amount) : null,
         quoted_amount: c.quoted_amount !== null && c.quoted_amount !== undefined ? Number(c.quoted_amount) : null,
+        enquiryCityId: c.enquiry_city_id || null,
+        enquiryCityName: c.enquiry_city_name || null,
+        enquiryStateName: c.enquiry_state_name || null,
+        cityConfirmedByUser: Boolean(c.city_confirmed_by_user),
+        serviceCoverageStatus: c.service_coverage_status || null,
+        enquirySourceChannel: c.enquiry_source_channel || null,
+        campaignAttribution: c.campaign_attribution || null,
+        solarKwLoad: c.solar_kw_load !== null && c.solar_kw_load !== undefined ? Number(c.solar_kw_load) : null,
+        lastEnquiryRef: c.last_enquiry_ref || null,
       } : {}),
       interestedService: c.interested_service || (serviceCategory || 'Daily Car Cleaning'),
       address: primaryLoc?.address_text || '',
