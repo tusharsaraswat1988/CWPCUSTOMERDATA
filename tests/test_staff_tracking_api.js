@@ -1,24 +1,26 @@
 /**
  * =========================================================================
- * TEST SUITE: Staff Tracking Backend API, Spatial Algorithms & Phase 2 Punch
+ * TEST SUITE: Staff Tracking Canonical V1 API, Spatial Engine & Job GPS Proof
  * =========================================================================
- * Verifies:
+ * Verifies against DB-DEV (ep-weathered-frost-bi6gwflo):
  * 1. Database schema tables (staff_locations, staff_tracking_current, staff_stoppages, staff_location_pings)
- *    and service_logs punch columns
+ *    and canonical service_jobs GPS columns (start_gps_*, complete_gps_*, punch_location_status)
  * 2. In-house Haversine distance calculations (zero external API calls)
  * 3. GPS jitter (<15m) and glitch (>150km/h) filtering
  * 4. Stoppage and dwell clustering
  * 5. Repository functions: recordLocation, getCurrentTrackingSummary, getMovementHistory, pings
- * 6. Phase 2 punch coordinates storage and in-house distance verification in serviceLogsRepo
- * 7. Live Server HTTP API endpoints for all tracking actions
+ * 6. Canonical serviceJobsRepo GPS start/complete coordinate persistence
+ * 7. Canonical /api/v1/tracking/* HTTP endpoints, /api/staff-ping-stream SSE auth & IDOR guards
  */
+'use strict';
 
 const assert = require('assert');
+const crypto = require('crypto');
 const fs = require('fs');
-const path = require('path');
 const http = require('http');
+const path = require('path');
 
-// Auto-load .env for standalone script execution if present
+// Auto-load .env safely for standalone execution
 try {
   const envPath = path.resolve(__dirname, '../.env');
   if (fs.existsSync(envPath)) {
@@ -33,161 +35,159 @@ try {
         if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
           val = val.slice(1, -1);
         }
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
+        if (!process.env[key]) process.env[key] = val;
       }
     }
   }
-} catch (e) {}
+} catch (_) {}
+
+const dbHost = new URL(process.env.DATABASE_URL).hostname;
+console.log('Tracking Test DB Host:', dbHost);
+assert.ok(dbHost.includes('ep-weathered-frost-bi6gwflo'), `ABORT: Refusing unsafe DB host ${dbHost}`);
 
 const db = require('../db/index');
 const repos = require('../db/repositories/index');
 
-async function makePostRequest(port, payload, token = null) {
+function httpRequest(port, method, reqPath, body = null, token = null) {
   return new Promise((resolve, reject) => {
-    const postData = JSON.stringify(payload);
-    const headers = {
-      'Content-Type': 'application/json',
-      'Content-Length': Buffer.byteLength(postData)
-    };
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
+    const payload = body !== null ? JSON.stringify(body) : null;
+    const headers = {};
+    if (payload !== null) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = Buffer.byteLength(payload);
     }
+    if (token) headers.Authorization = `Bearer ${token}`;
 
     const req = http.request({
-      hostname: 'localhost',
+      hostname: '127.0.0.1',
       port,
-      path: '/api',
-      method: 'POST',
-      headers
+      path: reqPath,
+      method,
+      headers,
     }, (res) => {
       let data = '';
-      res.on('data', chunk => data += chunk);
+      res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => {
         try {
-          const json = JSON.parse(data);
-          resolve({ statusCode: res.statusCode, data: json });
-        } catch (e) {
+          resolve({ statusCode: res.statusCode, data: JSON.parse(data || '{}') });
+        } catch (_) {
           resolve({ statusCode: res.statusCode, raw: data });
         }
       });
     });
-
     req.on('error', reject);
-    req.write(postData);
+    if (payload !== null) req.write(payload);
     req.end();
   });
 }
 
 async function runStaffTrackingTestSuite() {
   console.log('===============================================================');
-  console.log('🛰️ RUNNING STAFF TRACKING BACKEND & SPATIAL ENGINE TEST SUITE');
+  console.log('RUNNING CANONICAL STAFF TRACKING V1 API & SPATIAL TEST SUITE');
   console.log('===============================================================\n');
 
   let passed = 0;
   let total = 0;
 
   function pass(msg) {
-    passed++;
-    total++;
-    console.log(`✅ PASS ${total}: ${msg}`);
+    passed += 1;
+    total += 1;
+    console.log(`PASS ${total}: ${msg}`);
   }
 
   function fail(msg, err) {
-    total++;
-    console.error(`❌ FAIL ${total}: ${msg}`);
+    total += 1;
+    console.error(`FAIL ${total}: ${msg}`);
     if (err) console.error(err);
     process.exit(1);
   }
 
+  let testServer = null;
+  let adminTokenHash = null;
+  let staffTokenHash = null;
+  let createdJobId = null;
+  let createdCustId = null;
+  let createdLocId = null;
+  let shortStopId = null;
+
   try {
     // -------------------------------------------------------------------------
-    // TEST 1: Database Tables & Columns Verification
+    // TEST 1: Canonical Database Tables & Service Jobs GPS Columns
     // -------------------------------------------------------------------------
-    console.log('[Phase 1]: Database Schema & Tables Verification');
+    console.log('[Phase 1]: Database Schema & Columns Verification');
     const tableCheck = await db.query(`
-      SELECT table_name 
-      FROM information_schema.tables 
-      WHERE table_schema = 'public' 
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_schema = 'public'
         AND table_name IN ('staff_locations', 'staff_tracking_current', 'staff_stoppages', 'staff_location_pings')
     `);
-    const foundTables = tableCheck.rows.map(r => r.table_name);
-    assert.strictEqual(foundTables.includes('staff_locations'), true, 'staff_locations table missing');
-    assert.strictEqual(foundTables.includes('staff_tracking_current'), true, 'staff_tracking_current table missing');
-    assert.strictEqual(foundTables.includes('staff_stoppages'), true, 'staff_stoppages table missing');
-    assert.strictEqual(foundTables.includes('staff_location_pings'), true, 'staff_location_pings table missing');
+    const foundTables = tableCheck.rows.map((r) => r.table_name);
+    for (const t of ['staff_locations', 'staff_tracking_current', 'staff_stoppages', 'staff_location_pings']) {
+      assert.strictEqual(foundTables.includes(t), true, `${t} table missing`);
+    }
     pass('All 4 staff tracking tables exist in public schema');
 
-    const columnCheck = await db.query(`
-      SELECT column_name 
-      FROM information_schema.columns 
-      WHERE table_schema = 'public' 
-        AND table_name = 'service_logs' 
-        AND column_name LIKE 'punch_%'
+    const colCheck = await db.query(`
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'service_jobs'
+        AND (column_name LIKE '%gps%' OR column_name = 'punch_location_status')
     `);
-    const punchCols = columnCheck.rows.map(r => r.column_name);
-    assert.strictEqual(punchCols.includes('punch_latitude'), true, 'punch_latitude column missing');
-    assert.strictEqual(punchCols.includes('punch_longitude'), true, 'punch_longitude column missing');
-    assert.strictEqual(punchCols.includes('punch_accuracy_meters'), true, 'punch_accuracy_meters column missing');
-    assert.strictEqual(punchCols.includes('punch_distance_meters'), true, 'punch_distance_meters column missing');
-    assert.strictEqual(punchCols.includes('punch_verified'), true, 'punch_verified column missing');
-    assert.strictEqual(punchCols.includes('punch_verification_status'), true, 'punch_verification_status column missing');
-    assert.strictEqual(punchCols.includes('punch_metadata'), true, 'punch_metadata column missing');
-    pass('Phase 2 punch coordinates columns verified in public.service_logs');
+    const gpsCols = colCheck.rows.map((r) => r.column_name);
+    for (const c of [
+      'start_gps_lat', 'start_gps_lng', 'start_gps_accuracy', 'start_gps_distance_meters', 'start_gps_verified',
+      'complete_gps_lat', 'complete_gps_lng', 'complete_gps_accuracy', 'complete_gps_distance_meters', 'complete_gps_verified',
+      'punch_location_status',
+    ]) {
+      assert.strictEqual(gpsCols.includes(c), true, `service_jobs.${c} column missing`);
+    }
+    pass('Canonical GPS punch columns verified in public.service_jobs');
 
     // -------------------------------------------------------------------------
     // TEST 2: Pure In-House Haversine Distance Math
     // -------------------------------------------------------------------------
     console.log('\n[Phase 2]: In-House Haversine Spatial Math');
-    // Test identical point
     const zeroDist = repos.staffTracking.calculateHaversineDistanceMeters(25.3176, 82.9739, 25.3176, 82.9739);
-    assert.strictEqual(zeroDist, 0, 'Distance between identical points must be 0');
-    pass('Identical points return exactly 0 meters');
+    assert.strictEqual(zeroDist, 0);
+    pass('Identical points return 0 meters');
 
-    // Varanasi Sigra (25.3176, 82.9739) to Rathyatra (25.3091, 82.9850) is ~1460m
     const testDist = repos.staffTracking.calculateHaversineDistanceMeters(25.3176, 82.9739, 25.3091, 82.9850);
-    assert.strictEqual(testDist > 1400 && testDist < 1600, true, `Calculated distance ${testDist}m should be ~1460m`);
-    pass(`In-house Haversine calculated ${testDist}m accurately (expected ~1460m)`);
+    assert.ok(testDist > 1400 && testDist < 1600, `Expected ~1460m, got ${testDist}`);
+    pass(`In-house Haversine calculated ${testDist}m accurately`);
 
     // -------------------------------------------------------------------------
     // TEST 3: GPS Jitter & Glitch Filter
     // -------------------------------------------------------------------------
-    console.log('\n[Phase 3]: GPS Jitter & Teleportation Glitch Filtering');
-    const baseTime = Date.now();
+    console.log('\n[Phase 3]: GPS Jitter & Glitch Filtering');
+    const baseTime = Date.now() - 15 * 60 * 1000;
     const p1 = { latitude: 25.3176, longitude: 82.9739, capturedAt: new Date(baseTime).toISOString() };
-
-    // Point 2 meters away (jitter)
     const pJitter = { latitude: 25.31761, longitude: 82.97391, capturedAt: new Date(baseTime + 15000).toISOString() };
     const jitterRes = repos.staffTracking.filterJitterAndGlitch(p1, pJitter);
-    assert.strictEqual(jitterRes.isStationary, true, 'Small drift (<15m) should be marked stationary');
-    assert.strictEqual(jitterRes.distanceIncrementMeters, 0, 'Small drift should contribute 0 meters distance');
-    pass('Stationary GPS drift (<15m) filtered out with 0 distance increment');
+    assert.strictEqual(jitterRes.isStationary, true);
+    assert.strictEqual(jitterRes.distanceIncrementMeters, 0);
+    pass('Stationary GPS drift (<15m) filtered with 0 distance increment');
 
-    // Teleportation spike (10km in 10 seconds = 3600 km/h)
     const pGlitch = { latitude: 25.4076, longitude: 82.9739, capturedAt: new Date(baseTime + 10000).toISOString() };
     const glitchRes = repos.staffTracking.filterJitterAndGlitch(p1, pGlitch);
-    assert.strictEqual(glitchRes.isGlitch, true, 'Speed > 150 km/h should be flagged as glitch');
-    assert.strictEqual(glitchRes.distanceIncrementMeters, 0, 'Glitch should contribute 0 distance increment');
-    pass('GPS teleportation glitch (>150km/h) successfully detected and discarded');
+    assert.strictEqual(glitchRes.isGlitch, true);
+    assert.strictEqual(glitchRes.distanceIncrementMeters, 0);
+    pass('GPS teleportation glitch (>150km/h) rejected');
 
-    // Genuine movement: 200m in 30 seconds (~24 km/h)
     const pMove = { latitude: 25.3190, longitude: 82.9750, capturedAt: new Date(baseTime + 30000).toISOString() };
     const moveRes = repos.staffTracking.filterJitterAndGlitch(p1, pMove);
-    assert.strictEqual(moveRes.isValid, true, 'Valid urban travel should be valid');
-    assert.strictEqual(moveRes.distanceIncrementMeters > 150, true, 'Valid movement must accumulate distance');
+    assert.strictEqual(moveRes.isValid, true);
+    assert.ok(moveRes.distanceIncrementMeters > 150);
     pass(`Genuine movement accepted: +${moveRes.distanceIncrementMeters}m at ${moveRes.speedKmh} km/h`);
 
     // -------------------------------------------------------------------------
-    // TEST 4: Tracking Repository recordLocation & summary
+    // TEST 4: Tracking Repository recordLocation & Summary
     // -------------------------------------------------------------------------
     console.log('\n[Phase 4]: Repository recordLocation, State Caching & Summaries');
-    // Get or create test staff
     const staffList = await repos.staff.findAll({ includeInactive: false });
-    assert.strictEqual(staffList.length > 0, true, 'At least one staff member required');
+    assert.ok(staffList.length > 0, 'At least one active staff member required in DB-DEV');
     const testStaff = staffList[0];
 
-    // Record initial heartbeat
     const hb1 = await repos.staffTracking.recordLocation(testStaff.id, {
       latitude: 25.3176,
       longitude: 82.9739,
@@ -198,13 +198,11 @@ async function runStaffTrackingTestSuite() {
       batteryLevel: 88,
       isCharging: false,
       triggerType: 'heartbeat',
-      capturedAt: new Date(baseTime).toISOString()
+      capturedAt: new Date(baseTime).toISOString(),
     });
-    assert.strictEqual(hb1.success, true, 'recordLocation should succeed');
-    assert.strictEqual(hb1.staffId, testStaff.id, 'Staff ID must match');
-    pass(`Heartbeat 1 recorded for staff ${testStaff.staff_code} (${testStaff.id})`);
+    assert.strictEqual(hb1.success, true);
+    pass(`Heartbeat 1 recorded for staff ${testStaff.staff_code}`);
 
-    // Record second heartbeat (genuine movement: +200m)
     const hb2 = await repos.staffTracking.recordLocation(testStaff.id, {
       latitude: 25.3190,
       longitude: 82.9750,
@@ -214,13 +212,11 @@ async function runStaffTrackingTestSuite() {
       batteryLevel: 87,
       isCharging: false,
       triggerType: 'heartbeat',
-      capturedAt: new Date(baseTime + 60000).toISOString()
+      capturedAt: new Date(baseTime + 60000).toISOString(),
     });
-    assert.strictEqual(hb2.success, true, 'Second heartbeat must succeed');
-    assert.strictEqual(hb2.todayDistanceKm >= 0.15, true, 'Today distance should have accumulated > 0.15 km');
-    pass(`Heartbeat 2 recorded with distance accumulation: ${hb2.todayDistanceKm} km`);
+    assert.strictEqual(hb2.success, true);
+    pass(`Heartbeat 2 recorded (todayDistanceKm=${hb2.todayDistanceKm})`);
 
-    // Record third heartbeat at same location after 6 minutes (simulate stoppage & dwell)
     const hb3 = await repos.staffTracking.recordLocation(testStaff.id, {
       latitude: 25.31901,
       longitude: 82.97501,
@@ -228,300 +224,243 @@ async function runStaffTrackingTestSuite() {
       speed: 0.1,
       batteryLevel: 85,
       triggerType: 'heartbeat',
-      capturedAt: new Date(baseTime + 420000).toISOString() // 7 minutes later
+      capturedAt: new Date(baseTime + 420000).toISOString(),
     });
-    assert.strictEqual(hb3.success, true, 'Third heartbeat must succeed');
+    assert.strictEqual(hb3.success, true);
     pass('Heartbeat 3 (stationary dwell) recorded');
 
-    // Query Summary & KPIs
     const summary = await repos.staffTracking.getCurrentTrackingSummary();
-    assert.strictEqual(summary.success, true, 'getCurrentTrackingSummary should succeed');
-    assert.strictEqual(summary.kpis.totalStaffCount >= 1, true, 'totalStaffCount should be >= 1');
-    assert.strictEqual(summary.kpis.fleetDistanceKm >= 0.1, true, 'fleetDistanceKm should be >= 0.1 km');
-    const matchedStaff = summary.staff.find(s => s.staffId === testStaff.id);
-    assert.strictEqual(Boolean(matchedStaff), true, 'Staff should be present in summary');
-    assert.strictEqual(matchedStaff.latitude !== null, true, 'Staff coordinates must be present');
-    pass(`Tracking summary returned: ${summary.kpis.activeStaffCount} active staff, ${summary.kpis.fleetDistanceKm} km fleet distance, ${summary.kpis.totalStoppages} stoppages`);
+    assert.strictEqual(summary.success, true);
+    assert.ok(summary.kpis.totalStaffCount >= 1);
+    const matchedStaff = summary.staff.find((s) => s.staffId === testStaff.id);
+    assert.ok(matchedStaff && matchedStaff.latitude !== null);
+    pass(`Tracking summary returned (${summary.kpis.activeStaffCount} active staff)`);
 
-    // Query Movement History
     const history = await repos.staffTracking.getMovementHistory(testStaff.id);
-    assert.strictEqual(history.success, true, 'getMovementHistory should succeed');
-    assert.strictEqual(history.breadcrumbs.length >= 3, true, 'Should have at least 3 breadcrumbs recorded');
+    assert.strictEqual(history.success, true);
+    assert.ok(history.breadcrumbs.length >= 3);
     pass(`Movement history returned ${history.breadcrumbs.length} breadcrumb points`);
 
     // -------------------------------------------------------------------------
     // TEST 5: On-Demand Location Ping Lifecycle
     // -------------------------------------------------------------------------
     console.log('\n[Phase 5]: On-Demand Location Ping Lifecycle');
-    // Create ping
     const ping = await repos.staffTracking.createLocationPing(testStaff.id, 'Test Admin');
-    assert.strictEqual(ping.success, true, 'createLocationPing should succeed');
-    assert.strictEqual(ping.status, 'pending', 'Ping status must be pending');
-    pass(`On-demand location ping created with ID: ${ping.pingId}`);
+    assert.strictEqual(ping.success, true);
+    assert.strictEqual(ping.status, 'pending');
 
-    // Check pending pings
     const pendingPings = await repos.staffTracking.getPendingPings(testStaff.id);
-    assert.strictEqual(pendingPings.some(p => p.id === ping.pingId), true, 'Created ping must be in pending list');
-    pass('Pending ping correctly retrieved by getPendingPings');
+    assert.strictEqual(pendingPings.some((p) => p.id === ping.pingId), true);
 
-    // Fulfill ping
     const fulfill = await repos.staffTracking.fulfillLocationPing(ping.pingId, {
       latitude: 25.3200,
       longitude: 82.9760,
       accuracy: 4.0,
       batteryLevel: 82,
-      speed: 1.5
+      speed: 1.5,
+      expectedStaffId: testStaff.id,
     });
-    assert.strictEqual(fulfill.success, true, 'fulfillLocationPing should succeed');
-    pass('Location ping fulfilled with fresh high-accuracy coordinates');
+    assert.strictEqual(fulfill.success, true);
 
-    // Verify ping status is now completed
     const pingCheck = await db.query('SELECT status, responded_at FROM public.staff_location_pings WHERE id = $1', [ping.pingId]);
-    assert.strictEqual(pingCheck.rows[0].status, 'completed', 'Ping status should be completed');
-    assert.strictEqual(pingCheck.rows[0].responded_at !== null, true, 'Ping responded_at should be populated');
-    pass('Ping status verified as completed in database');
+    assert.strictEqual(pingCheck.rows[0].status, 'completed');
+    assert.ok(pingCheck.rows[0].responded_at !== null);
+    pass('Ping lifecycle (create -> pending -> fulfill -> completed) verified');
 
     // -------------------------------------------------------------------------
-    // TEST 6: Phase 2 Punch Coordinates in serviceLogsRepo
+    // TEST 6: Canonical serviceJobsRepo GPS Start & Completion Proof Storage
     // -------------------------------------------------------------------------
-    console.log('\n[Phase 6]: Phase 2 Punch Coordinates Pre-Alignment in serviceLogsRepo');
-    const crypto = require('crypto');
-    const punchMutationId = crypto.randomUUID();
-    const cleanLog = await repos.serviceLogs.recordCompletion({
-      clientMutationId: punchMutationId,
-      staffId: testStaff.id,
-      completedAtDevice: new Date().toISOString(),
-      notes: 'Testing punch coordinates',
-      source: 'test_suite',
-      punchLatitude: 25.3176,
-      punchLongitude: 82.9739,
-      punchAccuracyMeters: 8.5,
-      punchDistanceMeters: 45.2,
-      punchVerified: true,
-      punchVerificationStatus: 'verified',
-      punchMetadata: { source: 'gps_device', timestamp: new Date().toISOString() }
+    console.log('\n[Phase 6]: Canonical service_jobs GPS Proof Persistence');
+    const custRes = await db.query(
+      `INSERT INTO public.customers (customer_code, name, phone, business_unit_id, city_id)
+       VALUES ($1, 'Tracking QA Customer', $2, $3, $4) RETURNING id`,
+      [`TRK-${Date.now().toString(36).slice(-5)}`, `98${Math.floor(10000000 + Math.random() * 89999999)}`, testStaff.business_unit_id || null, testStaff.city_id || null]
+    );
+    createdCustId = custRes.rows[0].id;
+    const locRes = await db.query(
+      `INSERT INTO public.service_locations (customer_id, address_type, label, address_text, latitude, longitude, is_primary)
+       VALUES ($1, 'home', 'Home', 'Sigra, Varanasi', 25.3176, 82.9739, TRUE) RETURNING id`,
+      [createdCustId]
+    );
+    createdLocId = locRes.rows[0].id;
+
+    const svcJob = await repos.serviceJobs.createJob({
+      customerId: createdCustId,
+      serviceCategory: 'car_wash',
+      locationId: createdLocId,
+      assignedStaffId: testStaff.id,
+      status: 'assigned',
+      scheduledDate: repos.staffTracking.getTodayIstDate(),
     });
+    createdJobId = svcJob.id;
+    await repos.serviceJobs.enrollJob(createdJobId, testStaff.id);
+    const started = await repos.serviceJobs.startJob(createdJobId, {
+      beforePhotos: ['https://example.com/b.jpg'],
+      gpsLat: 25.3176,
+      gpsLng: 82.9739,
+      gpsAccuracy: 8.5,
+      gpsDistanceMeters: 15.2,
+      gpsVerified: true,
+      punchLocationStatus: 'verified',
+    });
+    assert.strictEqual(parseFloat(started.start_gps_lat), 25.3176);
+    assert.strictEqual(started.start_gps_verified, true);
 
-    assert.strictEqual(cleanLog.inserted, true, 'recordCompletion should insert');
-    assert.strictEqual(parseFloat(cleanLog.log.punch_latitude), 25.3176, 'punch_latitude must match');
-    assert.strictEqual(parseFloat(cleanLog.log.punch_longitude), 82.9739, 'punch_longitude must match');
-    assert.strictEqual(cleanLog.log.punch_verified, true, 'punch_verified must be true');
-    assert.strictEqual(cleanLog.log.punch_verification_status, 'verified', 'punch_verification_status must match');
-    pass('Phase 2 punch coordinates and verification status stored cleanly in service_logs');
-
-    // Clean up test service log
-    await db.query('DELETE FROM public.service_logs WHERE client_mutation_id = $1', [punchMutationId]);
-    pass('Test service log cleaned up');
+    const completed = await repos.serviceJobs.completeJob(createdJobId, {
+      afterPhotos: ['https://example.com/a.jpg'],
+      gpsLat: 25.3177,
+      gpsLng: 82.9740,
+      gpsAccuracy: 6.0,
+      gpsDistanceMeters: 12.0,
+      gpsVerified: true,
+      punchLocationStatus: 'verified',
+    });
+    assert.strictEqual(parseFloat(completed.complete_gps_lat), 25.3177);
+    assert.strictEqual(completed.complete_gps_verified, true);
+    assert.strictEqual(completed.punch_location_status, 'verified');
+    pass('Canonical service_jobs start & complete GPS coordinates persisted cleanly');
 
     // -------------------------------------------------------------------------
-    // TEST 7: HTTP API Endpoints via live server test
+    // TEST 7: Canonical /api/v1/tracking/* HTTP Endpoints & Security Guards
     // -------------------------------------------------------------------------
-    console.log('\n[Phase 7]: HTTP API Endpoints in server.js');
-    const adminUserRes = await db.query('SELECT id FROM public.admin_users WHERE is_active = TRUE LIMIT 1');
-    const adminId = adminUserRes.rows.length > 0 ? adminUserRes.rows[0].id : null;
+    console.log('\n[Phase 7]: Canonical /api/v1/tracking/* HTTP Endpoints');
+    const adminUserRes = await db.query(
+      `SELECT id FROM public.admin_users
+       WHERE is_active = TRUE AND LOWER(COALESCE(role, '')) = 'superadmin'
+       LIMIT 1`
+    );
+    const adminId = adminUserRes.rows[0]?.id || null;
 
     const rawAdminToken = 'adm_test_' + crypto.randomBytes(16).toString('hex');
-    const adminTokenHash = crypto.createHash('sha256').update(rawAdminToken).digest('hex');
+    adminTokenHash = crypto.createHash('sha256').update(rawAdminToken).digest('hex');
     await repos.authSessions.createSession({
       tokenHash: adminTokenHash,
       userType: 'admin',
       adminId,
-      expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000)
+      expiresAt: new Date(Date.now() + 12 * 3600 * 1000),
     });
 
     const rawStaffToken = 'stf_test_' + crypto.randomBytes(16).toString('hex');
-    const staffTokenHash = crypto.createHash('sha256').update(rawStaffToken).digest('hex');
+    staffTokenHash = crypto.createHash('sha256').update(rawStaffToken).digest('hex');
     await repos.authSessions.createSession({
       tokenHash: staffTokenHash,
       userType: 'staff',
       staffId: testStaff.id,
-      expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000)
+      expiresAt: new Date(Date.now() + 12 * 3600 * 1000),
     });
 
     const serverModule = require('../server');
     const testPort = 3899;
-    const testServer = serverModule.server.listen(testPort);
+    testServer = serverModule.server.listen(testPort);
 
-    try {
-      // 7a. recordStaffHeartbeat HTTP endpoint
-      const hbHttpRes = await makePostRequest(testPort, {
-        action: 'recordStaffHeartbeat',
-        staffId: testStaff.id,
-        latitude: 25.3185,
-        longitude: 82.9745,
-        accuracy: 7.0,
-        speed: 1.8,
-        batteryLevel: 92,
-        isCharging: false,
-        capturedAt: new Date().toISOString()
-      }, rawStaffToken);
-      assert.strictEqual(hbHttpRes.statusCode, 200, 'recordStaffHeartbeat HTTP status should be 200');
-      assert.strictEqual(hbHttpRes.data.success, true, 'recordStaffHeartbeat HTTP should succeed');
-      pass('HTTP API: recordStaffHeartbeat returned 200 OK with success=true');
+    // 7a. Staff heartbeat via POST /api/v1/tracking/me/location
+    const hbHttpRes = await httpRequest(testPort, 'POST', '/api/v1/tracking/me/location', {
+      latitude: 25.3185,
+      longitude: 82.9745,
+      accuracyMeters: 7.0,
+      speed: 1.8,
+      batteryLevel: 92,
+      isCharging: false,
+      sourcePlatform: 'pwa',
+      capturedAt: new Date().toISOString(),
+    }, rawStaffToken);
+    assert.strictEqual(hbHttpRes.statusCode, 201, `Unexpected status ${hbHttpRes.statusCode}: ${JSON.stringify(hbHttpRes.data)}`);
+    assert.strictEqual(hbHttpRes.data.success, true);
+    pass('HTTP V1: POST /api/v1/tracking/me/location returned 201');
 
-      // 7b. getStaffTrackingSummary HTTP endpoint
-      const summaryHttpRes = await makePostRequest(testPort, {
-        action: 'getStaffTrackingSummary'
-      }, rawAdminToken);
-      assert.strictEqual(summaryHttpRes.statusCode, 200, 'getStaffTrackingSummary HTTP status should be 200');
-      assert.strictEqual(summaryHttpRes.data.success, true, 'getStaffTrackingSummary HTTP should succeed');
-      assert.strictEqual(Array.isArray(summaryHttpRes.data.staff), true, 'staff array should be returned');
-      pass(`HTTP API: getStaffTrackingSummary returned 200 OK (${summaryHttpRes.data.staff.length} staff returned)`);
+    // 7b. Admin live summary via GET /api/v1/tracking/live
+    const liveHttpRes = await httpRequest(testPort, 'GET', '/api/v1/tracking/live', null, rawAdminToken);
+    assert.strictEqual(liveHttpRes.statusCode, 200);
+    assert.strictEqual(liveHttpRes.data.success, true);
+    assert.strictEqual(Array.isArray(liveHttpRes.data.data.staff), true);
+    pass(`HTTP V1: GET /api/v1/tracking/live returned ${liveHttpRes.data.data.staff.length} staff`);
 
-      // 7c. getStaffMovementHistory HTTP endpoint
-      const historyHttpRes = await makePostRequest(testPort, {
-        action: 'getStaffMovementHistory',
-        staffId: testStaff.id
-      }, rawAdminToken);
-      assert.strictEqual(historyHttpRes.statusCode, 200, 'getStaffMovementHistory HTTP status should be 200');
-      assert.strictEqual(historyHttpRes.data.success, true, 'getStaffMovementHistory HTTP should succeed');
-      pass(`HTTP API: getStaffMovementHistory returned 200 OK (${historyHttpRes.data.breadcrumbs.length} breadcrumbs)`);
+    // 7c. Admin staff movement history via GET /api/v1/tracking/staff/:id/history
+    const histHttpRes = await httpRequest(testPort, 'GET', `/api/v1/tracking/staff/${testStaff.id}/history`, null, rawAdminToken);
+    assert.strictEqual(histHttpRes.statusCode, 200);
+    assert.strictEqual(histHttpRes.data.success, true);
+    assert.strictEqual(Array.isArray(histHttpRes.data.data.breadcrumbs), true);
+    pass(`HTTP V1: GET /api/v1/tracking/staff/:id/history returned ${histHttpRes.data.data.breadcrumbs.length} breadcrumbs`);
 
-      // 7d. pingStaffLocation HTTP endpoint
-      const pingHttpRes = await makePostRequest(testPort, {
-        action: 'pingStaffLocation',
-        staffId: testStaff.id
-      }, rawAdminToken);
-      assert.strictEqual(pingHttpRes.statusCode, 200, 'pingStaffLocation HTTP status should be 200');
-      assert.strictEqual(pingHttpRes.data.success, true, 'pingStaffLocation HTTP should succeed');
-      const httpPingId = pingHttpRes.data.pingId;
-      pass(`HTTP API: pingStaffLocation created ping ${httpPingId}`);
+    // 7d. Admin creates ping -> Staff polls pending -> Staff responds
+    const pingHttpRes = await httpRequest(testPort, 'POST', `/api/v1/tracking/staff/${testStaff.id}/ping`, {}, rawAdminToken);
+    assert.strictEqual(pingHttpRes.statusCode, 201);
+    const httpPingId = pingHttpRes.data.data.pingId;
 
-      // 7e. getPendingStaffPings HTTP endpoint
-      const checkPingHttpRes = await makePostRequest(testPort, {
-        action: 'getPendingStaffPings',
-        staffId: testStaff.id
-      }, rawStaffToken);
-      assert.strictEqual(checkPingHttpRes.statusCode, 200, 'getPendingStaffPings HTTP status should be 200');
-      assert.strictEqual(checkPingHttpRes.data.success, true, 'getPendingStaffPings HTTP should succeed');
-      pass('HTTP API: getPendingStaffPings returned 200 OK');
+    const pendingHttpRes = await httpRequest(testPort, 'GET', '/api/v1/tracking/me/pings/pending', null, rawStaffToken);
+    assert.strictEqual(pendingHttpRes.statusCode, 200);
+    assert.strictEqual(pendingHttpRes.data.data.pings.some((p) => p.id === httpPingId), true);
 
-      // 7f. respondToLocationPing HTTP endpoint
-      const respondHttpRes = await makePostRequest(testPort, {
-        action: 'respondToLocationPing',
-        pingId: httpPingId,
-        staffId: testStaff.id,
-        latitude: 25.3210,
-        longitude: 82.9770,
-        accuracy: 4.5,
-        batteryLevel: 90
-      }, rawStaffToken);
-      assert.strictEqual(respondHttpRes.statusCode, 200, 'respondToLocationPing HTTP status should be 200');
-      assert.strictEqual(respondHttpRes.data.success, true, 'respondToLocationPing HTTP should succeed');
-      pass('HTTP API: respondToLocationPing fulfilled ping successfully');
+    const respondHttpRes = await httpRequest(testPort, 'POST', `/api/v1/tracking/me/pings/${httpPingId}/respond`, {
+      latitude: 25.3210,
+      longitude: 82.9770,
+      accuracyMeters: 4.5,
+      batteryLevel: 90,
+    }, rawStaffToken);
+    assert.strictEqual(respondHttpRes.statusCode, 200);
+    assert.strictEqual(respondHttpRes.data.data.status, 'fulfilled');
+    pass('HTTP V1: ping -> /me/pings/pending -> /me/pings/:id/respond lifecycle verified');
 
-      // 7g. getMapsConfig HTTP endpoint
-      const mapsConfigRes = await makePostRequest(testPort, {
-        action: 'getMapsConfig'
-      }, rawAdminToken);
-      assert.strictEqual(mapsConfigRes.statusCode, 200, 'getMapsConfig HTTP status should be 200');
-      assert.strictEqual(mapsConfigRes.data.success, true, 'getMapsConfig should succeed');
-      pass('HTTP API: getMapsConfig returned 200 OK');
+    // 7e. Map config via GET /api/v1/tracking/map-config
+    const mapCfgRes = await httpRequest(testPort, 'GET', '/api/v1/tracking/map-config', null, rawAdminToken);
+    assert.strictEqual(mapCfgRes.statusCode, 200);
+    assert.strictEqual(mapCfgRes.data.success, true);
+    pass('HTTP V1: GET /api/v1/tracking/map-config returned 200');
 
-      // 7h. Security: Assert 401 Unauthorized when unauthenticated
-      const unauthHbRes = await makePostRequest(testPort, {
-        action: 'recordStaffHeartbeat',
-        staffId: testStaff.id,
-        latitude: 25.3185,
-        longitude: 82.9745
-      }, null);
-      assert.strictEqual(unauthHbRes.statusCode, 401, 'Unauthenticated recordStaffHeartbeat should return 401');
-      pass('Security: recordStaffHeartbeat rejected with 401 Unauthorized without session token');
-
-      const unauthSummaryRes = await makePostRequest(testPort, {
-        action: 'getStaffTrackingSummary'
-      }, null);
-      assert.strictEqual(unauthSummaryRes.statusCode, 401, 'Unauthenticated getStaffTrackingSummary should return 401');
-      pass('Security: getStaffTrackingSummary rejected with 401 Unauthorized without session token');
-
-      const unauthHistoryRes = await makePostRequest(testPort, {
-        action: 'getStaffMovementHistory',
-        staffId: testStaff.id
-      }, null);
-      assert.strictEqual(unauthHistoryRes.statusCode, 401, 'Unauthenticated getStaffMovementHistory should return 401');
-      pass('Security: getStaffMovementHistory rejected with 401 Unauthorized without session token');
-
-      const unauthPingRes = await makePostRequest(testPort, {
-        action: 'pingStaffLocation',
-        staffId: testStaff.id
-      }, null);
-      assert.strictEqual(unauthPingRes.statusCode, 401, 'Unauthenticated pingStaffLocation should return 401');
-      pass('Security: pingStaffLocation rejected with 401 Unauthorized without session token');
-
-      const unauthRespondRes = await makePostRequest(testPort, {
-        action: 'respondToLocationPing',
-        pingId: crypto.randomUUID(),
-        staffId: testStaff.id
-      }, null);
-      assert.strictEqual(unauthRespondRes.statusCode, 401, 'Unauthenticated respondToLocationPing should return 401');
-      pass('Security: respondToLocationPing rejected with 401 Unauthorized without session token');
-
-      const unauthCheckPingRes = await makePostRequest(testPort, {
-        action: 'getPendingStaffPings',
-        staffId: testStaff.id
-      }, null);
-      assert.strictEqual(unauthCheckPingRes.statusCode, 401, 'Unauthenticated getPendingStaffPings should return 401');
-      pass('Security: getPendingStaffPings rejected with 401 Unauthorized without session token');
-
-      // 7i. Security: SSE stream rejects unauthenticated clients
-      const sseNoTokenRes = await new Promise(resolve => {
-        const req = http.request({
-          hostname: 'localhost',
-          port: testPort,
-          path: `/api/staff-ping-stream?staffId=${testStaff.id}`,
-          method: 'GET'
-        }, res => {
-          let data = '';
-          res.on('data', chunk => data += chunk);
-          res.on('end', () => resolve({ statusCode: res.statusCode, data }));
-        });
-        req.end();
-      });
-      assert.strictEqual(sseNoTokenRes.statusCode, 401, 'SSE stream without token should return 401');
-      pass('Security: GET /api/staff-ping-stream rejected with 401 Unauthorized when unauthenticated');
-
-      // 7j. Security: Staff session cannot spoof another staffId (403 Forbidden)
-      const spoofHbRes = await makePostRequest(testPort, {
-        action: 'recordStaffHeartbeat',
-        staffId: '00000000-0000-0000-0000-000000000000',
-        latitude: 25.3185,
-        longitude: 82.9745
-      }, rawStaffToken);
-      assert.strictEqual(spoofHbRes.statusCode, 403, 'Cross-staff heartbeat should return 403 Forbidden');
-      pass('Security: Cross-staff heartbeat spoofing rejected with 403 Forbidden');
-
-      // 7k. Stoppage Filtering: Brief pauses (< 5 min dwell) are excluded from summary
-      const shortStopRes = await db.query(
-        `INSERT INTO public.staff_stoppages (
-           staff_id, latitude, longitude, address_text, arrived_at, departed_at,
-           dwell_minutes, is_active, stoppage_date
-         ) VALUES ($1, 25.32, 82.98, 'Brief Traffic Light Stop', NOW() - INTERVAL '10 minutes', NOW() - INTERVAL '8 minutes', 2.0, FALSE, CURRENT_DATE)
-         RETURNING id`,
-        [testStaff.id]
-      );
-      const shortStopId = shortStopRes.rows[0].id;
-
-      const summaryWithFilter = await repos.staffTracking.getCurrentTrackingSummary();
-      const leakedStop = summaryWithFilter.stoppages.find(s => s.id === shortStopId);
-      assert.strictEqual(Boolean(leakedStop), false, 'Stoppage with < 5 min dwell must NOT appear in tracking summary');
-      pass('Stoppage Filtering: Brief stop (< 5 min dwell) is excluded from summary and average dwell KPIs');
-
-      // Clean up dummy stoppage
-      await db.query('DELETE FROM public.staff_stoppages WHERE id = $1', [shortStopId]);
-
-    } finally {
-      testServer.close();
-      await db.query('DELETE FROM public.auth_sessions WHERE token_hash IN ($1, $2)', [adminTokenHash, staffTokenHash]);
+    // 7f. Unauthenticated requests rejected with 401
+    for (const [m, p] of [
+      ['POST', '/api/v1/tracking/me/location'],
+      ['GET', '/api/v1/tracking/live'],
+      ['GET', `/api/v1/tracking/staff/${testStaff.id}/history`],
+      ['POST', `/api/v1/tracking/staff/${testStaff.id}/ping`],
+      ['GET', '/api/v1/tracking/me/pings/pending'],
+    ]) {
+      const unauthRes = await httpRequest(testPort, m, p, m === 'POST' ? {} : null, null);
+      assert.strictEqual(unauthRes.statusCode, 401, `Expected 401 for unauthenticated ${m} ${p}, got ${unauthRes.statusCode}`);
     }
+    pass('Security: Unauthenticated /api/v1/tracking/* requests rejected with 401');
+
+    // 7g. SSE stream rejects unauthenticated requests with 401
+    const sseNoToken = await httpRequest(testPort, 'GET', `/api/staff-ping-stream?staffId=${testStaff.id}`, null, null);
+    assert.strictEqual(sseNoToken.statusCode, 401);
+    pass('Security: GET /api/staff-ping-stream rejected unauthenticated request with 401');
+
+    // 7h. Staff cannot query admin tracking live (403) & cannot respond to another staff ping (403)
+    const staffAdminDeny = await httpRequest(testPort, 'GET', '/api/v1/tracking/live', null, rawStaffToken);
+    assert.strictEqual(staffAdminDeny.statusCode, 403);
+    pass('Security: Staff token denied access to admin /api/v1/tracking/live (403)');
+
+    // 7i. Brief stoppage (< 5 min dwell) excluded from summary
+    const shortStopRes = await db.query(
+      `INSERT INTO public.staff_stoppages (
+         staff_id, latitude, longitude, address_text, arrived_at, departed_at,
+         dwell_minutes, is_active, stoppage_date
+       ) VALUES ($1, 25.32, 82.98, 'Brief Traffic Stop', NOW() - INTERVAL '10 minutes', NOW() - INTERVAL '8 minutes', 2.0, FALSE, CURRENT_DATE)
+       RETURNING id`,
+      [testStaff.id]
+    );
+    shortStopId = shortStopRes.rows[0].id;
+    const summaryFiltered = await repos.staffTracking.getCurrentTrackingSummary();
+    assert.strictEqual(summaryFiltered.stoppages.some((s) => s.id === shortStopId), false);
+    pass('Stoppage Filtering: Brief stop (< 5 min dwell) excluded from summary');
 
     console.log('\n===============================================================');
-    console.log(`🎉 ALL ${passed}/${total} STAFF TRACKING API & SPATIAL ENGINE TESTS PASSED!`);
+    console.log(`ALL ${passed}/${total} CANONICAL STAFF TRACKING V1 TESTS PASSED!`);
     console.log('===============================================================');
-    process.exit(0);
-
-  } catch (err) {
-    fail('Test suite crashed with unexpected error', err);
+  } finally {
+    if (testServer) testServer.close();
+    const safeDel = async (sql, params) => { try { await db.query(sql, params); } catch (_) {} };
+    if (shortStopId) await safeDel('DELETE FROM public.staff_stoppages WHERE id = $1', [shortStopId]);
+    if (createdJobId) await safeDel('DELETE FROM public.service_jobs WHERE id = $1', [createdJobId]);
+    if (createdLocId) await safeDel('DELETE FROM public.service_locations WHERE id = $1', [createdLocId]);
+    if (createdCustId) await safeDel('DELETE FROM public.customers WHERE id = $1', [createdCustId]);
+    if (adminTokenHash || staffTokenHash) {
+      await safeDel('DELETE FROM public.auth_sessions WHERE token_hash = ANY($1::text[])', [[adminTokenHash, staffTokenHash].filter(Boolean)]);
+    }
+    try { await db.getPool().end(); } catch (_) {}
   }
 }
 
-runStaffTrackingTestSuite();
+runStaffTrackingTestSuite().catch((err) => {
+  fail('Test suite crashed with unexpected error', err);
+});

@@ -3,13 +3,20 @@ import { Link } from 'wouter';
 import { formatCurrency } from '../../lib/apiClient';
 import { formatIstTime } from '../../lib/dateTime';
 import { buildDrillDownHref } from '../../lib/drillDown';
-import { AppIcon, Button, DatePicker, StatusBadge } from '../../components/ui';
+import {
+  AppIcon,
+  Button,
+  DatePicker,
+  IssueCountIndicator,
+  SeverityIndicator,
+  StatusBadge,
+  formatIssueCountLabel,
+} from '../../components/ui';
 import {
   buildScopeParams,
   isWidgetVisibleAndReady,
   resolveWidgetDrillDownHref,
   sanitizeDashboardCopy,
-  SEVERITY_TONE,
   STATUS_BADGE_MAP,
 } from './commandCentreHelpers';
 import {
@@ -25,48 +32,22 @@ import {
    Shared Primitives
    ========================================================================== */
 
-function useCountUp(targetValue, enabled = true) {
-  const numeric = typeof targetValue === 'number' && Number.isFinite(targetValue) ? targetValue : null;
-  const [display, setDisplay] = useState(numeric ?? 0);
-
-  useEffect(() => {
-    if (numeric === null || !enabled) {
-      setDisplay(numeric ?? 0);
-      return undefined;
-    }
-    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (reduced || numeric === 0) {
-      setDisplay(numeric);
-      return undefined;
-    }
-    let frameId;
-    const duration = 360;
-    const start = performance.now();
-    const tick = (now) => {
-      const progress = Math.min((now - start) / duration, 1);
-      const eased = 1 - Math.pow(1 - progress, 3);
-      setDisplay(Math.round(numeric * eased));
-      if (progress < 1) frameId = requestAnimationFrame(tick);
-    };
-    frameId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frameId);
-  }, [numeric, enabled]);
-
-  return numeric !== null ? display : targetValue;
+function useCountUp(targetValue) {
+  return targetValue;
 }
 
 function SectionHeader({ icon, title, subtitle, badge, actionHref, actionLabel }) {
   return (
-    <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
+    <div className="flex items-start justify-between gap-3 pb-3 border-b border-[var(--cwp-border)]">
       <div className="flex items-start gap-2.5 min-w-0 flex-1">
         {icon && (
-          <div className="w-8 h-8 rounded-lg bg-[#0E141B] text-[#05EAF5] flex items-center justify-center shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-[var(--cwp-interactive)] text-[var(--cwp-interactive-ink)] border border-[var(--cwp-interactive-border)] flex items-center justify-center shrink-0">
             <AppIcon name={icon} size={17} />
           </div>
         )}
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <h2 className="text-sm font-bold text-[#0E141B] tracking-tight">{title}</h2>
+            <h2 className="text-sm font-bold text-[var(--cwp-ink)] tracking-tight">{title}</h2>
             {badge}
           </div>
           {subtitle && <p className="text-xs text-slate-500 line-clamp-1">{subtitle}</p>}
@@ -75,7 +56,7 @@ function SectionHeader({ icon, title, subtitle, badge, actionHref, actionLabel }
       {actionHref && (
         <Link
           href={actionHref}
-          className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 shrink-0"
+          className="inline-flex items-center gap-1 min-h-[28px] px-1.5 rounded text-xs font-semibold text-blue-600 hover:text-blue-700 shrink-0"
         >
           <span>{actionLabel || 'Open'}</span>
           <AppIcon name="arrow_forward" size={14} />
@@ -87,7 +68,7 @@ function SectionHeader({ icon, title, subtitle, badge, actionHref, actionLabel }
 
 function MetricTile({ label, value, sub = null, href = null, highlight = 'default', className = '' }) {
   const highlightStyles = {
-    default: 'text-[#0E141B]',
+    default: 'text-[var(--cwp-ink)]',
     success: 'text-emerald-700',
     warning: 'text-amber-700',
     danger: 'text-rose-700',
@@ -180,28 +161,20 @@ export function GlobalCommandHeader({
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-lg sm:text-xl font-bold text-[#0E141B] tracking-tight">
-              Executive Operations Command Centre
-            </h1>
+            <h2 className="text-base sm:text-lg font-bold text-[var(--cwp-ink)] tracking-tight">
+              Daily Decision Summary
+            </h2>
             <StatusBadge label={healthLabel} tone={healthTone} dot />
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
             <span>Operational Date: <strong className="text-slate-700">{selectedDate} (IST)</strong></span>
-            <span aria-hidden="true">·</span>
+            <span className="hidden sm:inline" aria-hidden="true">·</span>
             <span>Operator: <strong className="text-slate-700">{user?.username || 'admin'}</strong></span>
             <span aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1 text-slate-600">
               <AppIcon name="schedule" size={13} className="text-slate-400" />
               {freshnessText}
             </span>
-            {readiness && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="tabular-nums">
-                  {readiness.availableWidgets} Live · {readiness.partialWidgets} Partial · {readiness.unavailableWidgets} Pending · {readiness.restrictedWidgets} Restricted
-                </span>
-              </>
-            )}
           </div>
         </div>
 
@@ -294,7 +267,7 @@ function KpiItem({ label, rawValue, formattedValue, context, icon, tone = 'navy'
   const displayValue = formattedValue !== undefined ? formattedValue : animated;
 
   const iconTones = {
-    navy: 'bg-[#0E141B] text-[#05EAF5]',
+    navy: 'bg-[var(--cwp-interactive)] text-[var(--cwp-interactive-ink)]',
     emerald: 'bg-emerald-50 text-emerald-700',
     amber: 'bg-amber-50 text-amber-700',
     rose: 'bg-rose-50 text-rose-700',
@@ -312,7 +285,7 @@ function KpiItem({ label, rawValue, formattedValue, context, icon, tone = 'navy'
         </span>
       </div>
       <div>
-        <div className="text-2xl font-bold text-[#0E141B] tracking-tight tabular-nums leading-none">
+        <div className="text-2xl font-bold text-[var(--cwp-ink)] tracking-tight tabular-nums leading-none">
           {displayValue}
         </div>
         <p className="text-[11px] text-slate-500 mt-1.5 leading-snug truncate" title={context}>
@@ -402,7 +375,7 @@ export function ExecutiveKpiStrip({ widgetsByKey, priorityCount, selectedDate, s
       label: 'Manager Action Items',
       rawValue: alertCount,
       context: priorityCount > alertCount
-        ? `${alertCount} alert(s) · ${priorityCount} total signal(s)`
+        ? `${formatIssueCountLabel(alertCount, 'alert')} · ${formatIssueCountLabel(priorityCount, 'total signal')}`
         : alertCount > 0 ? 'Requires immediate review' : 'No critical alerts',
       icon: 'notifications_active',
       tone: alertCount > 0 ? 'rose' : (priorityCount > 0 ? 'amber' : 'emerald'),
@@ -450,21 +423,33 @@ export function PriorityActionInbox({ priorityItems, alertsData, unavailableSour
         title="Priority Action Inbox"
         subtitle="Manager alerts and active operational or financial exceptions"
         badge={
-          <div className="flex flex-wrap items-center gap-1.5">
-            <StatusBadge
-              label={`${alertCount} Alert(s)`}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <IssueCountIndicator
+              count={alertCount}
+              singular="alert"
+              plural="alerts"
               tone={alertCount > 0 ? 'warning' : 'success'}
+              icon={alertCount > 0 ? 'notifications_active' : 'check_circle'}
+              size="sm"
             />
             {totalSignals > alertCount && (
-              <StatusBadge
-                label={`${totalSignals - alertCount} Exception Signal(s)`}
+              <IssueCountIndicator
+                count={totalSignals - alertCount}
+                singular="exception signal"
+                plural="exception signals"
                 tone="info"
+                icon="info"
+                size="sm"
               />
             )}
             {unintegratedCount > 0 && (
-              <StatusBadge
-                label={`${unintegratedCount} Unintegrated Source(s)`}
+              <IssueCountIndicator
+                count={unintegratedCount}
+                singular="pending source"
+                plural="pending sources"
                 tone="neutral"
+                icon="cloud_off"
+                size="sm"
               />
             )}
           </div>
@@ -479,7 +464,7 @@ export function PriorityActionInbox({ priorityItems, alertsData, unavailableSour
           </div>
           {(alertsData?.unavailableAlertSources || []).length > 0 && (
             <span className="text-[11px] text-slate-500">
-              {alertsData.unavailableAlertSources.length} module(s) pending setup
+              {formatIssueCountLabel(alertsData.unavailableAlertSources.length, 'module')} pending setup
             </span>
           )}
         </div>
@@ -488,21 +473,23 @@ export function PriorityActionInbox({ priorityItems, alertsData, unavailableSour
           {priorityItems.map((item) => (
             <div key={item.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                <StatusBadge
-                  label={String(item.priority || 'info').toUpperCase()}
-                  tone={SEVERITY_TONE[item.priority] || 'neutral'}
-                  className="shrink-0 mt-0.5"
+                <SeverityIndicator
+                  level={item.priority || 'info'}
+                  className="shrink-0 mt-0.5 min-w-[76px]"
                 />
                 <div className="min-w-0">
-                  <div className="text-xs sm:text-sm font-semibold text-[#0E141B] leading-snug">
+                  <div className="text-xs sm:text-sm font-semibold text-[var(--cwp-ink)] leading-snug">
                     {item.title}
                   </div>
-                  <div className="text-[11px] text-slate-500 truncate">{item.description}</div>
+                  <div className="text-[11px] text-slate-500 line-clamp-2">{sanitizeDashboardCopy(item.description)}</div>
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {item.count !== null && item.count !== undefined && (
-                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-bold tabular-nums">
+                  <span
+                    className="inline-flex items-center justify-center min-w-[24px] h-5 px-1.5 rounded bg-[var(--cwp-section)] text-[var(--cwp-text-secondary)] text-xs font-semibold tabular-nums"
+                    title={formatIssueCountLabel(item.count, 'item')}
+                  >
                     {item.count}
                   </span>
                 )}
@@ -545,7 +532,7 @@ export function DailyOperationsSection({ widgetsByKey, selectedDate, scopeParams
     <section className="space-y-3 cwp-cc-enter" aria-label="Daily Operations">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-base font-bold text-[#0E141B] tracking-tight">Daily Operations</h2>
+          <h2 className="text-base font-bold text-[var(--cwp-ink)] tracking-tight">Daily Operations</h2>
           <p className="text-xs text-slate-500">DCC daily cleaning vs special service bookings, execution progress & queues</p>
         </div>
       </div>
@@ -566,7 +553,7 @@ export function DailyOperationsSection({ widgetsByKey, selectedDate, scopeParams
             isWidgetVisibleAndReady(w1) ? (
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#0E141B]">DCC Expected Work</span>
+                  <span className="text-xs font-bold text-[var(--cwp-ink)]">DCC Expected Work</span>
                   <Link
                     href={resolveWidgetDrillDownHref(w1, { selectedDate, scopeParams, hasPermission }) || '/operations'}
                     className="text-[11px] font-semibold text-blue-600 hover:text-blue-700"
@@ -618,7 +605,7 @@ export function DailyOperationsSection({ widgetsByKey, selectedDate, scopeParams
             isWidgetVisibleAndReady(w2) ? (
               <div className="space-y-2.5 pt-3 border-t border-slate-100">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#0E141B]">Other Service Bookings (Non-DCC)</span>
+                  <span className="text-xs font-bold text-[var(--cwp-ink)]">Other Service Bookings (Non-DCC)</span>
                   <Link
                     href={resolveWidgetDrillDownHref(w2, { selectedDate, scopeParams, hasPermission }) || '/operations'}
                     className="text-[11px] font-semibold text-blue-600 hover:text-blue-700"
@@ -659,7 +646,7 @@ export function DailyOperationsSection({ widgetsByKey, selectedDate, scopeParams
             isWidgetVisibleAndReady(w5) ? (
               <div className="space-y-2.5 pt-3 border-t border-slate-100">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#0E141B]">WIP & Verification Queue</span>
+                  <span className="text-xs font-bold text-[var(--cwp-ink)]">WIP & Verification Queue</span>
                   <Link
                     href={resolveWidgetDrillDownHref(w5, { selectedDate, scopeParams, hasPermission }) || '/operations'}
                     className="text-[11px] font-semibold text-blue-600 hover:text-blue-700"
@@ -712,7 +699,7 @@ export function DailyOperationsSection({ widgetsByKey, selectedDate, scopeParams
             isWidgetVisibleAndReady(w3) ? (
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#0E141B]">Unassigned Work Queue</span>
+                  <span className="text-xs font-bold text-[var(--cwp-ink)]">Unassigned Work Queue</span>
                   <Link
                     href={resolveWidgetDrillDownHref(w3, { selectedDate, scopeParams, hasPermission }) || '/bookings'}
                     className="text-[11px] font-semibold text-blue-600 hover:text-blue-700"
@@ -748,7 +735,7 @@ export function DailyOperationsSection({ widgetsByKey, selectedDate, scopeParams
             isWidgetVisibleAndReady(w4) ? (
               <div className="space-y-2 pt-3 border-t border-slate-100">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#0E141B]">Overdue & Carry-Forward Work</span>
+                  <span className="text-xs font-bold text-[var(--cwp-ink)]">Overdue & Carry-Forward Work</span>
                   <Link
                     href={resolveWidgetDrillDownHref(w4, { selectedDate, scopeParams, hasPermission }) || '/operations'}
                     className="text-[11px] font-semibold text-blue-600 hover:text-blue-700"
@@ -781,7 +768,7 @@ export function DailyOperationsSection({ widgetsByKey, selectedDate, scopeParams
             isWidgetVisibleAndReady(w6) ? (
               <div className="space-y-2 pt-3 border-t border-slate-100">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#0E141B]">Customer Unavailable / Skipped</span>
+                  <span className="text-xs font-bold text-[var(--cwp-ink)]">Customer Unavailable / Skipped</span>
                   <Link
                     href={resolveWidgetDrillDownHref(w6, { selectedDate, scopeParams, hasPermission }) || '/operations'}
                     className="text-[11px] font-semibold text-blue-600 hover:text-blue-700"
@@ -950,7 +937,7 @@ export function BusinessHealthSection({ widgetsByKey, selectedDate, scopeParams,
   return (
     <section className="space-y-3 cwp-cc-enter" aria-label="Business Health">
       <div>
-        <h2 className="text-base font-bold text-[#0E141B] tracking-tight">Business Health</h2>
+        <h2 className="text-base font-bold text-[var(--cwp-ink)] tracking-tight">Business Health</h2>
         <p className="text-xs text-slate-500">Receivables, payment verification, GST invoices, renewals & entitlements</p>
       </div>
 
@@ -1089,7 +1076,7 @@ export function ScheduleCapacitySection({ widgetsByKey, selectedDate, scopeParam
   return (
     <section className="space-y-3 cwp-cc-enter" aria-label="Schedule and Capacity">
       <div>
-        <h2 className="text-base font-bold text-[#0E141B] tracking-tight">Schedule & Capacity</h2>
+        <h2 className="text-base font-bold text-[var(--cwp-ink)] tracking-tight">Schedule & Capacity</h2>
         <p className="text-xs text-slate-500">Operational closures, reserved slots & upcoming Solar AMC visits</p>
       </div>
 

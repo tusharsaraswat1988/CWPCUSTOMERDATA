@@ -2080,29 +2080,33 @@ async function handleHttpRequest(req, res) {
       if (aborted) return;
       try {
         const payload = JSON.parse(body || '{}');
-        const name = (payload.name || payload.customerName || '').trim();
-        const rawPhone = (payload.phone || payload.customerNumber || '').trim();
-
-        if (!name) {
+        const { validatePublicLeadPayload } = require('./utils/leadValidation');
+        const validated = validatePublicLeadPayload(payload);
+        if (!validated.valid) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify({ success: false, error: 'Name is required' }));
+          return res.end(JSON.stringify({ success: false, error: validated.error, errors: validated.errors }));
         }
-        if (!rawPhone || !isValidIndianMobile(rawPhone)) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify({ success: false, error: 'Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9).' }));
-        }
-        const cleanPhone = normalizeIndianMobile(rawPhone);
-
+        const v = validated.data;
+        const vehicleSummary = v.registrationNo || v.vehicleModel || '';
         const leadData = {
-          customerName: name,
-          name: name,
-          customerNumber: cleanPhone,
-          phone: cleanPhone,
-          address: (payload.address || payload.locality || 'Varanasi').trim(),
-          vehicle: (payload.vehicle || payload.vehicleModel || '').trim(),
-          serviceCategory: (payload.interestedService || payload.service || 'Daily Car Cleaning').trim(),
-          interestedService: (payload.interestedService || payload.service || 'Daily Car Cleaning').trim(),
-          notes: (payload.notes || payload.remark || 'Website Lead').trim(),
+          customerName: v.name,
+          name: v.name,
+          customerNumber: v.phone,
+          phone: v.phone,
+          email: v.email,
+          address: v.address,
+          latitude: v.latitude,
+          longitude: v.longitude,
+          googleMapsUrl: v.googleMapsUrl,
+          serviceChoice: v.serviceChoice,
+          serviceCategory: v.interestedService,
+          interestedService: v.interestedService,
+          seaterType: v.seaterType,
+          registrationNo: v.registrationNo,
+          vehicle: vehicleSummary,
+          panelCount: v.panelCount,
+          kwLoad: v.kwLoad,
+          notes: v.notes,
           isLead: true,
           leadStatus: 'open'
         };

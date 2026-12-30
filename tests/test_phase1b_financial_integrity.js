@@ -34,11 +34,29 @@ const repos = require('../db/repositories/index');
 const bookingService = require('../services/bookingService');
 const paymentService = require('../services/paymentService');
 const offlineSyncService = require('../services/offlineSyncService');
+const orgScopeService = require('../services/orgScopeService');
 const appServer = require('../server');
 
 function makeUuid(n) {
   const hex = String(n).padStart(12, '0');
   return `11111111-1111-4111-8111-${hex}`;
+}
+
+function makeMockAuthSessionRow(adminCsrf) {
+  return {
+    id: makeUuid(901),
+    user_type: 'admin',
+    admin_id: makeUuid(900),
+    admin_username: 'phase1b_admin',
+    admin_role: 'superadmin',
+    admin_active: true,
+    username: 'phase1b_admin',
+    role: 'superadmin',
+    csrf_token: adminCsrf,
+    last_activity_at: new Date().toISOString(),
+    created_at: new Date().toISOString(),
+    expires_at: new Date(Date.now() + 3600000).toISOString()
+  };
 }
 
 async function run() {
@@ -56,8 +74,8 @@ async function run() {
     }
   }
 
-  // Helper to run an isolated HTTP request against appServer.server
-  async function httpPost(action, body, { cookie, csrf, bearer, origin } = {}) {
+  // Helper to run an isolated HTTP request against appServer.server on canonical /api/v1/* endpoints
+  async function httpV1(method, reqPath, body = null, { cookie, csrf, bearer, origin } = {}) {
     return new Promise((resolve, reject) => {
       if (!appServer.server.listening) {
         appServer.server.listen(0, '127.0.0.1', () => send());
@@ -66,7 +84,7 @@ async function run() {
       }
       function send() {
         const addr = appServer.server.address();
-        const payload = JSON.stringify({ action, ...body });
+        const payload = body !== null ? JSON.stringify(body) : '';
         const headers = {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(payload)
@@ -78,8 +96,8 @@ async function run() {
         const req = http.request({
           hostname: '127.0.0.1',
           port: addr.port,
-          path: '/api',
-          method: 'POST',
+          path: reqPath,
+          method,
           headers
         }, (res) => {
           let raw = '';
@@ -93,22 +111,67 @@ async function run() {
           });
         });
         req.on('error', reject);
-        req.write(payload);
+        if (payload) req.write(payload);
         req.end();
       }
     });
   }
 
-  // Obtain a real admin session + CSRF cookie via verifyAdminPassword
-  const loginRes = await httpPost('verifyAdminPassword', { username: 'admin', password: process.env.ADMIN_PASSWORD });
-  assert.strictEqual(loginRes.status, 200, `verifyAdminPassword failed: ${JSON.stringify(loginRes.body)}`);
-  const setCookies = Array.isArray(loginRes.headers['set-cookie']) ? loginRes.headers['set-cookie'] : [];
-  const sessPair = setCookies.map(c => c.split(';')[0]).find(c => c.startsWith('cwp_adm_sess='));
-  const csrfPair = setCookies.map(c => c.split(';')[0]).find(c => c.startsWith('cwp_adm_csrf='));
-  const adminCsrf = csrfPair ? csrfPair.split('=')[1] : '';
-  const adminCookie = (sessPair && csrfPair) ? `${sessPair}; ${csrfPair}` : '';
-  const adminBearer = loginRes.body.token || '';
-  assert(adminCookie || adminBearer, `verifyAdminPassword must return session cookie or bearer token: ${JSON.stringify(loginRes.headers)}`);
+  // Obtain a real admin session + CSRF cookie via canonical POST /api/v1/auth/admin/login
+  let adminCsrf = '';
+  let adminCookie = '';
+  let adminBearer = '';
+  {
+    const origIsCfg = db.isConfigured;
+    const origQuery = db.query;
+    const origCountAdmins = repos.adminUsers.countAdmins;
+    const origFindAdmin = repos.adminUsers.findByUsername;
+    const origTouchLogin = repos.adminUsers.updateLastLogin;
+    const origCreateSess = repos.authSessions.createSession;
+    const origFindSess = repos.authSessions.findActiveSession;
+    const origTouchSess = repos.authSessions.touchAdminSession;
+    const origFindDev = repos.adminSecurity.findDeviceByTokenHash;
+    const origUpsertDev = repos.adminSecurity.upsertDevice;
+    const origLogSec = repos.adminSecurity.logEvent;
+    try {
+      db.isConfigured = () => true;
+      db.query = async () => ({ rows: [] });
+      repos.adminUsers.countAdmins = async () => 1;
+      repos.adminUsers.findByUsername = async () => ({ id: makeUuid(900), username: 'admin', role: 'superadmin', is_active: true });
+      repos.adminUsers.updateLastLogin = async () => {};
+      repos.authSessions.createSession = async () => ({});
+      repos.authSessions.findActiveSession = async () => null;
+      repos.authSessions.touchAdminSession = async () => {};
+      if (repos.adminSecurity) {
+        if (origFindDev) repos.adminSecurity.findDeviceByTokenHash = async () => null;
+        if (origUpsertDev) repos.adminSecurity.upsertDevice = async () => ({ id: makeUuid(950) });
+        if (origLogSec) repos.adminSecurity.logEvent = async () => {};
+      }
+      const loginRes = await httpV1('POST', '/api/v1/auth/admin/login', { username: 'admin', password: process.env.ADMIN_PASSWORD });
+      assert.strictEqual(loginRes.status, 200, `POST /api/v1/auth/admin/login failed: ${JSON.stringify(loginRes.body)}`);
+      const setCookies = Array.isArray(loginRes.headers['set-cookie']) ? loginRes.headers['set-cookie'] : [];
+      const sessPair = setCookies.map(c => c.split(';')[0]).find(c => c.startsWith('cwp_adm_sess='));
+      const csrfPair = setCookies.map(c => c.split(';')[0]).find(c => c.startsWith('cwp_adm_csrf='));
+      adminCsrf = csrfPair ? csrfPair.split('=')[1] : (loginRes.body.csrfToken || '');
+      adminCookie = (sessPair && csrfPair) ? `${sessPair}; ${csrfPair}` : '';
+      adminBearer = loginRes.body.token || '';
+      assert(adminCookie || adminBearer, `loginAdmin must return session cookie or bearer token: ${JSON.stringify(loginRes.headers)}`);
+    } finally {
+      db.isConfigured = origIsCfg;
+      db.query = origQuery;
+      repos.adminUsers.countAdmins = origCountAdmins;
+      repos.adminUsers.findByUsername = origFindAdmin;
+      repos.adminUsers.updateLastLogin = origTouchLogin;
+      repos.authSessions.createSession = origCreateSess;
+      repos.authSessions.findActiveSession = origFindSess;
+      repos.authSessions.touchAdminSession = origTouchSess;
+      if (repos.adminSecurity) {
+        if (origFindDev) repos.adminSecurity.findDeviceByTokenHash = origFindDev;
+        if (origUpsertDev) repos.adminSecurity.upsertDevice = origUpsertDev;
+        if (origLogSec) repos.adminSecurity.logEvent = origLogSec;
+      }
+    }
+  }
 
   // -------------------------------------------------------------------------
   // TEST 1: T-FIN-300-CREATE — bookingsRepo.createBooking sets due_amount=total_amount, paid_amount=0, payment_status='unpaid', business_unit_id
@@ -140,6 +203,11 @@ async function run() {
 
     const fakeClient = {
       query: async (sql, params) => {
+        if (/to_regclass/i.test(sql)) return { rows: [{ ready: true }] };
+        if (/FROM public\.purchase_snapshots/i.test(sql)) return { rows: [] };
+        if (/INSERT INTO public\.purchase_snapshots/i.test(sql)) return { rows: [{ id: makeUuid(800), sale_reference: params[0] }] };
+        if (/INSERT INTO public\.entitlement_accounts/i.test(sql)) return { rows: [{ id: makeUuid(801), purchased_qty: 1, remaining_qty: 1 }] };
+        if (/INSERT INTO public\.entitlement_ledger/i.test(sql)) return { rows: [{ id: makeUuid(802) }] };
         if (/SELECT b\.\*/i.test(sql)) return { rows: [fakeBooking] };
         if (/FROM public\.package_items/i.test(sql) && /SUM/i.test(sql)) return { rows: [{ wash_qty: 0 }] };
         if (/FROM public\.package_items/i.test(sql)) return { rows: [{ '?column?': 1 }] };
@@ -186,6 +254,11 @@ async function run() {
 
     const fakeClient = {
       query: async (sql, params) => {
+        if (/to_regclass/i.test(sql)) return { rows: [{ ready: true }] };
+        if (/FROM public\.purchase_snapshots/i.test(sql)) return { rows: [] };
+        if (/INSERT INTO public\.purchase_snapshots/i.test(sql)) return { rows: [{ id: makeUuid(803), sale_reference: params[0] }] };
+        if (/INSERT INTO public\.entitlement_accounts/i.test(sql)) return { rows: [{ id: makeUuid(804), purchased_qty: 1, remaining_qty: 1 }] };
+        if (/INSERT INTO public\.entitlement_ledger/i.test(sql)) return { rows: [{ id: makeUuid(805) }] };
         if (/FROM public\.package_items/i.test(sql)) return { rows: [] };
         if (/FROM public\.bookings b/i.test(sql)) return { rows: [] };
         if (/FROM public\.business_units/i.test(sql)) return { rows: [{ id: buId }] };
@@ -278,28 +351,21 @@ async function run() {
   });
 
   // -------------------------------------------------------------------------
-  // TEST 4: HTTP updateBooking rejects client-supplied paymentStatus='paid' & totalAmount < confirmedPaid
+  // TEST 4: HTTP PATCH /api/v1/bookings/:id rejects client-supplied paymentStatus='paid' & totalAmount < confirmedPaid
   // -------------------------------------------------------------------------
-  await test('HTTP updateBooking rejects client paymentStatus=paid and totalAmount < paid_amount', async () => {
+  await test('HTTP PATCH /api/v1/bookings/:id rejects client paymentStatus=paid and totalAmount < paid_amount', async () => {
     const origIsConfigured = db.isConfigured;
     const origQuery = db.query;
     const origFindById = repos.bookings.findById;
+    const origResolveScope = repos.orgAccess.resolveActorScopeFromDb;
     const bookingId = makeUuid(103);
 
     try {
       db.isConfigured = () => true;
+      repos.orgAccess.resolveActorScopeFromDb = async () => orgScopeService.buildActorScope({ id: makeUuid(900), username: 'admin', role: 'superadmin' });
       db.query = async (sql) => {
         if (/auth_sessions/i.test(sql)) {
-          return {
-            rows: [{
-              id: makeUuid(901),
-              user_type: 'admin',
-              username: 'phase1b_admin',
-              role: 'superadmin',
-              csrf_token: adminCsrf,
-              expires_at: new Date(Date.now() + 3600000).toISOString()
-            }]
-          };
+          return { rows: [makeMockAuthSessionRow(adminCsrf)] };
         }
         return { rows: [] };
       };
@@ -314,17 +380,18 @@ async function run() {
         asset_type: 'vehicle'
       });
 
-      const r1 = await httpPost('updateBooking', { id: bookingId, paymentStatus: 'paid' }, { cookie: adminCookie, csrf: adminCsrf, bearer: adminBearer });
+      const r1 = await httpV1('PATCH', `/api/v1/bookings/${bookingId}`, { paymentStatus: 'paid' }, { bearer: adminBearer });
       assert.strictEqual(r1.status, 400, `Unexpected status ${r1.status}: ${JSON.stringify(r1.body)}`);
-      assert(/Cannot mark booking as 'paid' directly/i.test(r1.body.error));
+      assert(/Cannot mark booking as 'paid' directly/i.test(r1.body?.error?.message || r1.body?.error || ''));
 
-      const r2 = await httpPost('updateBooking', { id: bookingId, totalAmount: 400 }, { cookie: adminCookie, csrf: adminCsrf, bearer: adminBearer });
+      const r2 = await httpV1('PATCH', `/api/v1/bookings/${bookingId}`, { totalAmount: 400 }, { bearer: adminBearer });
       assert.strictEqual(r2.status, 400);
-      assert(/cannot be less than confirmed paid amount/i.test(r2.body.error));
+      assert(/cannot be less than confirmed paid amount/i.test(r2.body?.error?.message || r2.body?.error || ''));
     } finally {
       db.isConfigured = origIsConfigured;
       db.query = origQuery;
       repos.bookings.findById = origFindById;
+      repos.orgAccess.resolveActorScopeFromDb = origResolveScope;
     }
   });
 
@@ -400,6 +467,7 @@ async function run() {
       db.isConfigured = () => true;
       db.withTransaction = async (fn) => fn({
         query: async (sql) => {
+          if (/to_regclass/i.test(sql)) return { rows: [{ ready: true }] };
           if (/FROM public\.payment_allocations/i.test(sql)) return { rows: [{ confirmed_paid: 0 }] };
           return { rows: [] };
         }
@@ -576,7 +644,7 @@ async function run() {
   });
 
   // -------------------------------------------------------------------------
-  // TEST 10: HTTP completeSpecialJob rolls back atomically on consumeReservedCredit failure
+  // TEST 10: HTTP POST /api/v1/bookings/special-jobs/:id/complete rolls back atomically on consumeReservedCredit failure
   // -------------------------------------------------------------------------
   await test('HTTP completeSpecialJob rolls back transaction when consumeReservedCredit fails', async () => {
     const origIsConfigured = db.isConfigured;
@@ -587,23 +655,16 @@ async function run() {
     const origComplete = repos.serviceJobs.completeJob;
     const origConsume = repos.bookingConsumables.consumeReservedCredit;
     const origSettingsGet = repos.settings.get;
+    const origResolveScope = repos.orgAccess.resolveActorScopeFromDb;
 
     let jobStatus = 'in_progress';
     const jobId = makeUuid(301);
     try {
       db.isConfigured = () => true;
+      repos.orgAccess.resolveActorScopeFromDb = async () => orgScopeService.buildActorScope({ id: makeUuid(900), username: 'admin', role: 'superadmin' });
       db.query = async (sql) => {
         if (/auth_sessions/i.test(sql)) {
-          return {
-            rows: [{
-              id: makeUuid(902),
-              user_type: 'admin',
-              username: 'phase1b_admin',
-              role: 'superadmin',
-              csrf_token: adminCsrf,
-              expires_at: new Date(Date.now() + 3600000).toISOString()
-            }]
-          };
+          return { rows: [makeMockAuthSessionRow(adminCsrf)] };
         }
         return { rows: [] };
       };
@@ -618,17 +679,21 @@ async function run() {
           throw err;
         }
       };
-      repos.serviceJobs.findByIdForUpdate = async () => ({ id: jobId, booking_id: makeUuid(100), service_id: makeUuid(7), status: jobStatus });
+      repos.serviceJobs.findByIdForUpdate = async () => ({ id: jobId, booking_id: makeUuid(100), service_id: makeUuid(7), status: jobStatus, updated_at: new Date().toISOString() });
       repos.serviceJobs.completeJob = async () => { jobStatus = 'completed'; return { id: jobId, status: 'completed' }; };
-      repos.bookingConsumables.consumeReservedCredit = async () => { throw new Error('SPECIAL_JOB_CREDIT_FAIL'); };
+      repos.bookingConsumables.consumeReservedCredit = async () => {
+        const err = new Error('SPECIAL_JOB_CREDIT_FAIL');
+        err.statusCode = 409;
+        err.code = 'SPECIAL_JOB_CREDIT_FAIL';
+        throw err;
+      };
 
-      const res = await httpPost('completeSpecialJob', {
-        id: jobId,
+      const res = await httpV1('POST', `/api/v1/bookings/special-jobs/${jobId}/complete`, {
         afterPhotoUrls: ['https://cdn.example/a.jpg']
-      }, { cookie: adminCookie, csrf: adminCsrf, bearer: adminBearer });
+      }, { bearer: adminBearer });
 
-      assert.strictEqual(res.status, 400, `Unexpected status ${res.status}: ${JSON.stringify(res.body)}`);
-      assert(/SPECIAL_JOB_CREDIT_FAIL/.test(res.body.error));
+      assert.strictEqual(res.status, 409, `Unexpected status ${res.status}: ${JSON.stringify(res.body)}`);
+      assert(/SPECIAL_JOB_CREDIT_FAIL/.test(res.body?.error?.message || res.body?.error?.code || ''));
       assert.strictEqual(jobStatus, 'in_progress', 'Special job status must roll back to in_progress');
     } finally {
       db.isConfigured = origIsConfigured;
@@ -638,6 +703,7 @@ async function run() {
       repos.serviceJobs.completeJob = origComplete;
       repos.bookingConsumables.consumeReservedCredit = origConsume;
       repos.settings.get = origSettingsGet;
+      repos.orgAccess.resolveActorScopeFromDb = origResolveScope;
       db.query = origQuery;
     }
   });
@@ -679,7 +745,7 @@ async function run() {
       repos.bookingConsumables.consumeReservedCredit = async () => { throw new Error('OFFLINE_CREDIT_FAIL'); };
       const rFail = await offlineSyncService.processCompletionBatch({
         staffCodeOrId: 'STF01',
-        completions: [{ jobId, clientMutationId: 'mut-fail-1' }]
+        completions: [{ jobId, clientMutationId: 'mut-fail-1', afterPhotoUrls: ['https://cdn.example/after.jpg'] }]
       });
       assert.strictEqual(rFail.results[0].status, 'error');
       assert.strictEqual(jobStatus, 'in_progress', 'Must roll back to in_progress');
@@ -688,7 +754,7 @@ async function run() {
       repos.bookingConsumables.consumeReservedCredit = async () => { consumeCalls++; return { id: makeUuid(999) }; };
       const rOk1 = await offlineSyncService.processCompletionBatch({
         staffCodeOrId: 'STF01',
-        completions: [{ jobId, clientMutationId: 'mut-ok-1' }]
+        completions: [{ jobId, clientMutationId: 'mut-ok-1', afterPhotoUrls: ['https://cdn.example/after.jpg'] }]
       });
       assert.strictEqual(rOk1.results[0].status, 'synced');
       assert.strictEqual(rOk1.results[0].idempotent, false);
@@ -696,7 +762,7 @@ async function run() {
 
       const rOk2 = await offlineSyncService.processCompletionBatch({
         staffCodeOrId: 'STF01',
-        completions: [{ jobId, clientMutationId: 'mut-ok-1' }]
+        completions: [{ jobId, clientMutationId: 'mut-ok-1', afterPhotoUrls: ['https://cdn.example/after.jpg'] }]
       });
       assert.strictEqual(rOk2.results[0].status, 'synced');
       assert.strictEqual(rOk2.results[0].idempotent, true);
@@ -718,10 +784,18 @@ async function run() {
   await test('Cron handlers: runDccMissedSweep scopes to IST date and runAutoVerifyExpiredJobs calls autoVerifyExpiredJobs', async () => {
     const origSweep = repos.dccDailyJobs.sweepMissedForDate;
     const origAutoVer = repos.serviceJobs.autoVerifyExpiredJobs;
+    const origCreateDirectClient = db.createDirectClient;
 
     let sweptDateArg = null;
     let autoVerifyCalled = false;
     try {
+      db.createDirectClient = () => ({
+        on: () => {},
+        connect: async () => {},
+        query: async (sql) => (/pg_try_advisory_lock/i.test(sql) ? { rows: [{ locked: true }] } : { rows: [] }),
+        end: async () => {},
+        release: () => {},
+      });
       repos.dccDailyJobs.sweepMissedForDate = async (d) => {
         sweptDateArg = d;
         return [{ id: makeUuid(400), job_date: d, status: 'missed' }];
@@ -739,23 +813,23 @@ async function run() {
       assert.strictEqual(autoVerifyCalled, true);
       assert.strictEqual(verified.length, 1);
     } finally {
+      db.createDirectClient = origCreateDirectClient;
       repos.dccDailyJobs.sweepMissedForDate = origSweep;
       repos.serviceJobs.autoVerifyExpiredJobs = origAutoVer;
     }
   });
 
   // -------------------------------------------------------------------------
-  // TEST 13: Admin V2 compatibility & cache-buster verification
+  // TEST 13: Canonical React Admin Bookings & Finance UI error surfacing
   // -------------------------------------------------------------------------
-  await test('Admin V2 v2-bookings.js & v2-payments.js catch validation errors & index.html cache-busters bumped', async () => {
-    const v2Bookings = fs.readFileSync(path.join(__dirname, '../public/admin-v2/js/v2-bookings.js'), 'utf8');
-    const v2Payments = fs.readFileSync(path.join(__dirname, '../public/admin-v2/js/v2-payments.js'), 'utf8');
-    const indexHtml = fs.readFileSync(path.join(__dirname, '../public/admin-v2/index.html'), 'utf8');
+  await test('Admin React BookingsPage, FinancePage & RecordPaymentPage surface validation/dependency errors via toast & DependencyErrorBanner', async () => {
+    const bookingsPage = fs.readFileSync(path.join(__dirname, '../admin-react/src/modules/BookingsPage.jsx'), 'utf8');
+    const financePage = fs.readFileSync(path.join(__dirname, '../admin-react/src/modules/FinancePage.jsx'), 'utf8');
+    const recordPaymentPage = fs.readFileSync(path.join(__dirname, '../admin-react/src/modules/RecordPaymentPage.jsx'), 'utf8');
 
-    assert(/showEditErr\(msg\)/.test(v2Bookings), 'v2-bookings.js must surface updateBooking validation errors');
-    assert(/toast\(err\.message \|\| 'Payment operation failed\.', 'error'\)/.test(v2Payments), 'v2-payments.js detail handler must catch and toast API errors');
-    assert(/v2-payments\.js\?v=1\.0\.[1-9]\d*/.test(indexHtml), 'index.html must bump v2-payments.js cache buster');
-    assert(/v2-bookings\.js\?v=2\.3\.(3[5-9]|[4-9]\d)/.test(indexHtml), 'index.html must bump v2-bookings.js cache buster');
+    assert(/toast\.error\(/.test(bookingsPage), 'BookingsPage.jsx must surface API/validation errors via toast');
+    assert(/DependencyErrorBanner/.test(financePage) && /toast\.error\(/.test(financePage), 'FinancePage.jsx must surface dependency and payment errors');
+    assert(/DependencyErrorBanner/.test(recordPaymentPage) && /toast\.error\(/.test(recordPaymentPage), 'RecordPaymentPage.jsx must surface dependency and payment errors');
   });
 
   if (appServer.server.listening) {

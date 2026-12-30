@@ -838,13 +838,13 @@
             <span class="price-gst-tag">GST additional (${catLabel})</span>
           </div>
           <ul class="feature-list">
-            <li class="feature-item"><span class="check">✓</span> <strong>Interior:</strong> Dry vacuuming of seats, floor &amp; boot</li>
-            <li class="feature-item"><span class="check">✓</span> <strong>Interior:</strong> Foot mat wash &amp; dust extraction</li>
-            <li class="feature-item"><span class="check">✓</span> <strong>Interior:</strong> Gate pads &amp; dashboard light polishing</li>
-            <li class="feature-item"><span class="check">✓</span> <strong>Glass:</strong> Windshield &amp; window glass cleaning</li>
-            <li class="feature-item"><span class="check">✓</span> <strong>Exterior:</strong> Snow foam hand wash (Treated soft water)</li>
-            <li class="feature-item"><span class="check">✓</span> <strong>Exterior:</strong> Tyre dressing &amp; exterior trim polishing</li>
-            <li class="feature-item"><span class="check">✓</span> <em>Hand Waxing Extra</em></li>
+            <li class="feature-item"><span class="check">✓</span> <span><strong>Interior:</strong> Dry vacuuming of seats, floor &amp; boot</span></li>
+            <li class="feature-item"><span class="check">✓</span> <span><strong>Interior:</strong> Foot mat wash &amp; dust extraction</span></li>
+            <li class="feature-item"><span class="check">✓</span> <span><strong>Interior:</strong> Gate pads &amp; dashboard light polishing</span></li>
+            <li class="feature-item"><span class="check">✓</span> <span><strong>Glass:</strong> Windshield &amp; window glass cleaning</span></li>
+            <li class="feature-item"><span class="check">✓</span> <span><strong>Exterior:</strong> Snow foam hand wash (Treated soft water)</span></li>
+            <li class="feature-item"><span class="check">✓</span> <span><strong>Exterior:</strong> Tyre dressing &amp; exterior trim polishing</span></li>
+            <li class="feature-item"><span class="check">✓</span> <span><em>Hand Waxing Extra</em></span></li>
           </ul>
           <button class="btn-primary" onclick="window.openBookingModal('Doorstep Car Wash (${catLabel} ₹${oneTimeRate})', 'Doorstep Car Wash')">
             Book One-Time Wash (₹${oneTimeRate})
@@ -862,13 +862,13 @@
             <span class="price-gst-tag">Only ₹${perWashCost}/wash · GST additional (${catLabel})</span>
           </div>
           <ul class="feature-list">
-            <li class="feature-item"><span class="check">✓</span> <strong>4 Full Doorstep Washes</strong> with 6-month flexible validity</li>
-            <li class="feature-item"><span class="check">✓</span> <strong>Interior:</strong> Dry vacuuming, mat cleaning &amp; glass wipe</li>
-            <li class="feature-item"><span class="check">✓</span> <strong>Interior:</strong> Gate pads &amp; dashboard light polish</li>
-            <li class="feature-item"><span class="check">✓</span> <strong>Exterior:</strong> Snow foam wash with treated soft water</li>
-            <li class="feature-item"><span class="check">✓</span> <strong>Exterior:</strong> Tyre &amp; trim conditioning</li>
-            <li class="feature-item"><span class="check">✓</span> Book anytime via WhatsApp when convenient</li>
-            <li class="feature-item"><span class="check">✓</span> <em>Hand Waxing Extra</em></li>
+            <li class="feature-item"><span class="check">✓</span> <span><strong>4 Full Doorstep Washes</strong> with 6-month flexible validity</span></li>
+            <li class="feature-item"><span class="check">✓</span> <span><strong>Interior:</strong> Dry vacuuming, mat cleaning &amp; glass wipe</span></li>
+            <li class="feature-item"><span class="check">✓</span> <span><strong>Interior:</strong> Gate pads &amp; dashboard light polish</span></li>
+            <li class="feature-item"><span class="check">✓</span> <span><strong>Exterior:</strong> Snow foam wash with treated soft water</span></li>
+            <li class="feature-item"><span class="check">✓</span> <span><strong>Exterior:</strong> Tyre &amp; trim conditioning</span></li>
+            <li class="feature-item"><span class="check">✓</span> <span>Book anytime via WhatsApp when convenient</span></li>
+            <li class="feature-item"><span class="check">✓</span> <span><em>Hand Waxing Extra</em></span></li>
           </ul>
           <button class="btn-primary" onclick="window.openBookingModal('Car Wash Subscription (${catLabel} 4 Washes ₹${subRate})', 'Car Wash Subscription')">
             Get 4-Wash Subscription (₹${subRate})
@@ -906,11 +906,11 @@
           <span class="price-gst-tag">GST additional (${catLabel})</span>
         </div>
         <ul class="feature-list">
-          <li class="feature-item"><span class="check">✓</span> <strong>Daily Exterior Cleaning</strong> (26 visits/month)</li>
-          <li class="feature-item"><span class="check">✓</span> Treated soft-water cleaning (Anti-spot &amp; anti-swirl)</li>
-          <li class="feature-item"><span class="check">✓</span> 2-Bucket scratch-free microfiber technique</li>
-          <li class="feature-item"><span class="check">✓</span> Exterior windshield wipe &amp; tire dressing</li>
-          <li class="feature-item"><span class="check">✓</span> Daily WhatsApp inspection photos sent to you</li>
+          <li class="feature-item"><span class="check">✓</span> <span><strong>Daily Exterior Cleaning</strong> (26 visits/month)</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span>Treated soft-water cleaning (Anti-spot &amp; anti-swirl)</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span>2-Bucket scratch-free microfiber technique</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span>Exterior windshield wipe &amp; tire dressing</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span>Daily WhatsApp inspection photos sent to you</span></li>
         </ul>
         <button class="btn-primary" onclick="window.openBookingModal('Basic DCC (${catLabel} ₹${dccRates.basic})', 'Daily Car Cleaning')">
           Book Basic (₹${dccRates.basic}/mo)
@@ -928,12 +928,12 @@
           <span class="price-gst-tag">GST additional (${catLabel})</span>
         </div>
         <ul class="feature-list">
-          <li class="feature-item"><span class="check">✓</span> <strong>Daily Exterior Cleaning</strong> (26 visits/month)</li>
-          <li class="feature-item"><span class="check">✓</span> <strong>+ 1 Full Doorstep Wash Included</strong> per month</li>
-          <li class="feature-item"><span class="check">✓</span> Interior dry vacuuming &amp; mat cleaning included</li>
-          <li class="feature-item"><span class="check">✓</span> Gate pads &amp; dashboard light polishing included</li>
-          <li class="feature-item"><span class="check">✓</span> Treated soft-water wash · Spot-free finish</li>
-          <li class="feature-item"><span class="check">✓</span> WhatsApp inspection photos every visit</li>
+          <li class="feature-item"><span class="check">✓</span> <span><strong>Daily Exterior Cleaning</strong> (26 visits/month)</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span><strong>+ 1 Full Doorstep Wash Included</strong> per month</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span>Interior dry vacuuming &amp; mat cleaning included</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span>Gate pads &amp; dashboard light polishing included</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span>Treated soft-water wash · Spot-free finish</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span>WhatsApp inspection photos every visit</span></li>
         </ul>
         <button class="btn-primary" onclick="window.openBookingModal('Silver DCC (${catLabel} ₹${dccRates.silver})', 'Daily Car Cleaning')">
           Book Silver (₹${dccRates.silver}/mo)
@@ -951,12 +951,12 @@
           <span class="price-gst-tag">GST additional (${catLabel})</span>
         </div>
         <ul class="feature-list">
-          <li class="feature-item"><span class="check">✓</span> <strong>Daily Exterior Cleaning</strong> (26 visits/month)</li>
-          <li class="feature-item"><span class="check">✓</span> <strong>+ 2 Full Doorstep Washes Included</strong> per month</li>
-          <li class="feature-item"><span class="check">✓</span> Fortnightly complete interior dry vacuuming &amp; mats</li>
-          <li class="feature-item"><span class="check">✓</span> Dashboard &amp; gate trim conditioning</li>
-          <li class="feature-item"><span class="check">✓</span> Dedicated morning schedule (6:30 – 9:00 AM)</li>
-          <li class="feature-item"><span class="check">✓</span> Dedicated senior specialist assigned</li>
+          <li class="feature-item"><span class="check">✓</span> <span><strong>Daily Exterior Cleaning</strong> (26 visits/month)</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span><strong>+ 2 Full Doorstep Washes Included</strong> per month</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span>Fortnightly complete interior dry vacuuming &amp; mats</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span>Dashboard &amp; gate trim conditioning</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span>Dedicated morning schedule (6:30 – 9:00 AM)</span></li>
+          <li class="feature-item"><span class="check">✓</span> <span>Dedicated senior specialist assigned</span></li>
         </ul>
         <button class="btn-primary" onclick="window.openBookingModal('Gold DCC (${catLabel} ₹${dccRates.gold})', 'Daily Car Cleaning')">
           Book Gold (₹${dccRates.gold}/mo)
@@ -1015,18 +1015,78 @@
     });
   }
 
+  function syncModalServiceFields(choiceVal) {
+    const choiceEl = document.getElementById('modalServiceChoice');
+    const carWrap = document.getElementById('modalCarFields');
+    const solarWrap = document.getElementById('modalSolarFields');
+    const seaterEl = document.getElementById('modalSeaterType');
+    const panelEl = document.getElementById('modalPanelCount');
+    const kwEl = document.getElementById('modalKwLoad');
+    const choice = (choiceVal || choiceEl?.value || 'car').toLowerCase();
+    if (choiceEl && choiceEl.value !== choice) choiceEl.value = choice;
+
+    const showCar = choice === 'car' || choice === 'both';
+    const showSolar = choice === 'solar' || choice === 'both';
+    if (carWrap) carWrap.style.display = showCar ? 'block' : 'none';
+    if (solarWrap) solarWrap.style.display = showSolar ? 'block' : 'none';
+    if (seaterEl) seaterEl.required = showCar;
+    if (panelEl) panelEl.required = showSolar;
+    if (kwEl) kwEl.required = showSolar;
+
+    const serviceInput = document.getElementById('modalServiceInput');
+    if (serviceInput) {
+      if (choice === 'both') serviceInput.value = 'Car and Solar';
+      else if (choice === 'solar' && !/solar/i.test(serviceInput.value || '')) serviceInput.value = 'Solar Panel Cleaning';
+      else if (choice === 'car' && /solar/i.test(serviceInput.value || '')) serviceInput.value = 'Daily Car Cleaning';
+    }
+  }
+
+  let lastFocusedBeforeModal = null;
+
+  function clearBookingInvalidStates() {
+    bookingForm?.querySelectorAll('[aria-invalid="true"]').forEach((el) => {
+      el.removeAttribute('aria-invalid');
+    });
+  }
+
   // Booking Modal
   window.openBookingModal = function (packageName = '', serviceName = '') {
     if (bookingModal) {
+      lastFocusedBeforeModal = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       document.getElementById('modalServiceInput').value = serviceName || 'Daily Car Cleaning';
       document.getElementById('modalPlanInput').value = packageName || 'Standard Plan';
+      const inferredChoice = /both/i.test(serviceName)
+        ? 'both'
+        : (/solar/i.test(serviceName) || /solar/i.test(packageName) ? 'solar' : 'car');
+      clearBookingInvalidStates();
+      syncModalServiceFields(inferredChoice);
       bookingModal.classList.add('open');
+      setTimeout(() => {
+        document.getElementById('modalServiceChoice')?.focus();
+      }, 20);
     }
   };
 
   window.closeBookingModal = function () {
-    bookingModal?.classList.remove('open');
+    if (bookingModal?.classList.contains('open')) {
+      bookingModal.classList.remove('open');
+      if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === 'function') {
+        lastFocusedBeforeModal.focus();
+      }
+      lastFocusedBeforeModal = null;
+    }
   };
+
+  bookingModal?.addEventListener('click', (e) => {
+    if (e.target === bookingModal) {
+      window.closeBookingModal();
+    }
+  });
+  videoModal?.addEventListener('click', (e) => {
+    if (e.target === videoModal) {
+      window.closeVideoModal();
+    }
+  });
 
   window.claimOffer = function (code, title) {
     const text = encodeURIComponent(`Hi CWP Detailers! I want to claim the offer "${title}" using coupon code ${code}. Please share slot details for Varanasi.`);
@@ -1145,10 +1205,89 @@
       linkWrap.appendChild(link);
       statusBox.appendChild(linkWrap);
     }
+    statusBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
+
+  function syncLocationPinUi() {
+    const lat = (document.getElementById('modalLatitude')?.value || '').trim();
+    const lng = (document.getElementById('modalLongitude')?.value || '').trim();
+    const mapsUrl = (document.getElementById('modalMapsUrl')?.value || '').trim();
+    const clearBtn = document.getElementById('modalClearCoordBtn');
+    const previewLink = document.getElementById('modalPinPreview');
+    const hasCoords = Boolean(lat && lng);
+    if (clearBtn) clearBtn.style.display = hasCoords || mapsUrl ? 'inline-flex' : 'none';
+    if (previewLink) {
+      if (mapsUrl && /^https?:\/\//i.test(mapsUrl)) {
+        previewLink.href = mapsUrl;
+        previewLink.style.display = 'inline-flex';
+      } else if (hasCoords) {
+        previewLink.href = `https://www.google.com/maps?q=${encodeURIComponent(`${lat},${lng}`)}`;
+        previewLink.style.display = 'inline-flex';
+      } else {
+        previewLink.href = '#';
+        previewLink.style.display = 'none';
+      }
+    }
+  }
+
+  const modalServiceChoice = document.getElementById('modalServiceChoice');
+  modalServiceChoice?.addEventListener('change', (e) => {
+    clearBookingInvalidStates();
+    syncModalServiceFields(e.target.value);
+  });
+
+  bookingForm?.addEventListener('input', (e) => {
+    if (e.target instanceof HTMLElement && e.target.getAttribute('aria-invalid') === 'true') {
+      e.target.removeAttribute('aria-invalid');
+    }
+  });
+
+  document.getElementById('modalMapsUrl')?.addEventListener('input', syncLocationPinUi);
+  document.getElementById('modalClearCoordBtn')?.addEventListener('click', () => {
+    const statusEl = document.getElementById('modalCoordStatus');
+    const latEl = document.getElementById('modalLatitude');
+    const lngEl = document.getElementById('modalLongitude');
+    const urlEl = document.getElementById('modalMapsUrl');
+    if (latEl) latEl.value = '';
+    if (lngEl) lngEl.value = '';
+    if (urlEl) urlEl.value = '';
+    if (statusEl) statusEl.textContent = 'Location pin cleared. Address alone is enough to book.';
+    syncLocationPinUi();
+  });
+
+  const modalUseLocationBtn = document.getElementById('modalUseLocationBtn');
+  modalUseLocationBtn?.addEventListener('click', () => {
+    const statusEl = document.getElementById('modalCoordStatus');
+    const latEl = document.getElementById('modalLatitude');
+    const lngEl = document.getElementById('modalLongitude');
+    if (!navigator.geolocation) {
+      if (statusEl) statusEl.textContent = 'Location unavailable in this browser — enter address or optional Google Maps link below.';
+      return;
+    }
+    modalUseLocationBtn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Capturing location...';
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        modalUseLocationBtn.disabled = false;
+        const lat = Number(pos.coords.latitude).toFixed(6);
+        const lng = Number(pos.coords.longitude).toFixed(6);
+        if (latEl) latEl.value = lat;
+        if (lngEl) lngEl.value = lng;
+        if (statusEl) statusEl.textContent = `Pinned (${lat}, ${lng})`;
+        syncLocationPinUi();
+      },
+      () => {
+        modalUseLocationBtn.disabled = false;
+        if (statusEl) statusEl.textContent = 'Location access was skipped — you can still book by entering your address below.';
+        syncLocationPinUi();
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  });
 
   bookingForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    clearBookingInvalidStates();
     const submitBtn = bookingForm.querySelector('button[type="submit"]');
     if (leadSubmitting || submitBtn?.disabled) return;
     leadSubmitting = true;
@@ -1160,14 +1299,58 @@
 
     const name = document.getElementById('modalName').value.trim();
     const phone = document.getElementById('modalPhone').value.trim();
-    const vehicle = document.getElementById('modalVehicle').value.trim();
+    const email = (document.getElementById('modalEmail')?.value || '').trim();
+    const serviceChoice = (document.getElementById('modalServiceChoice')?.value || 'car').trim().toLowerCase();
+    const seaterType = document.getElementById('modalSeaterType')?.value || '5_seater';
+    const registrationNo = (document.getElementById('modalRegNo')?.value || '').trim().toUpperCase();
+    const panelCountRaw = (document.getElementById('modalPanelCount')?.value || '').trim();
+    const kwLoadRaw = (document.getElementById('modalKwLoad')?.value || '').trim();
     const locality = document.getElementById('modalLocality').value.trim();
+    const latitudeRaw = (document.getElementById('modalLatitude')?.value || '').trim();
+    const longitudeRaw = (document.getElementById('modalLongitude')?.value || '').trim();
+    const googleMapsUrl = (document.getElementById('modalMapsUrl')?.value || '').trim();
     const service = document.getElementById('modalServiceInput').value;
     const plan = document.getElementById('modalPlanInput').value;
 
     const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-    if (!name || cleanPhone.length < 10) {
-      showBookingStatus('Please enter your Name and a valid 10-digit Mobile Number.', 'error');
+    const wantsCar = serviceChoice === 'car' || serviceChoice === 'both';
+    const wantsSolar = serviceChoice === 'solar' || serviceChoice === 'both';
+    let validationErr = '';
+    let firstInvalidEl = null;
+
+    if (!name) {
+      validationErr = 'Please enter your Full Name.';
+      firstInvalidEl = document.getElementById('modalName');
+    } else if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+      validationErr = 'Please enter a valid 10-digit Indian Mobile Number.';
+      firstInvalidEl = document.getElementById('modalPhone');
+    } else if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      validationErr = 'Please enter a valid Email address.';
+      firstInvalidEl = document.getElementById('modalEmail');
+    } else if (!['car', 'solar', 'both'].includes(serviceChoice)) {
+      validationErr = 'Please select Car, Solar, or Both.';
+      firstInvalidEl = document.getElementById('modalServiceChoice');
+    } else if (wantsCar && !['5_seater', '5_plus_seater'].includes(seaterType)) {
+      validationErr = 'Please select 5-Seater or 5+ Seater vehicle.';
+      firstInvalidEl = document.getElementById('modalSeaterType');
+    } else if (wantsSolar) {
+      const pNum = Number(panelCountRaw);
+      const kwNum = Number(kwLoadRaw);
+      if (!Number.isInteger(pNum) || pNum < 1) {
+        validationErr = 'Please enter a valid number of solar panels (at least 1).';
+        firstInvalidEl = document.getElementById('modalPanelCount');
+      } else if (!Number.isFinite(kwNum) || kwNum <= 0) {
+        validationErr = 'Please enter total installed solar capacity in kW (greater than 0).';
+        firstInvalidEl = document.getElementById('modalKwLoad');
+      }
+    }
+
+    if (validationErr) {
+      if (firstInvalidEl) {
+        firstInvalidEl.setAttribute('aria-invalid', 'true');
+        firstInvalidEl.focus();
+      }
+      showBookingStatus(validationErr, 'error');
       leadSubmitting = false;
       if (submitBtn) {
         submitBtn.textContent = originalText;
@@ -1176,7 +1359,16 @@
       return;
     }
 
-    const msg = encodeURIComponent(`Hi CWP Detailers! I want to book ${service} (${plan}).\nName: ${name}\nMobile: ${cleanPhone}\nVehicle / Panels: ${vehicle || 'N/A'}\nLocality: ${locality || 'Varanasi'}\nPlease confirm my slot!`);
+    const assetSummaryParts = [];
+    if (wantsCar) {
+      assetSummaryParts.push(`${seaterType === '5_plus_seater' ? '5+ Seater' : '5-Seater'}${registrationNo ? ` (${registrationNo})` : ''}`);
+    }
+    if (wantsSolar) {
+      assetSummaryParts.push(`${panelCountRaw} Panels / ${kwLoadRaw} kW Solar`);
+    }
+    const assetSummary = assetSummaryParts.join(' + ') || 'N/A';
+
+    const msg = encodeURIComponent(`Hi CWP Detailers! I want to book ${service} (${plan}).\nName: ${name}\nMobile: ${cleanPhone}\nAsset: ${assetSummary}\nAddress: ${locality || 'Varanasi'}\nPlease confirm my slot!`);
     const whatsappUrl = `https://wa.me/917054007733?text=${msg}`;
 
     // Save lead to database; preserve form values on any failure
@@ -1187,10 +1379,18 @@
         body: JSON.stringify({
           name,
           phone: cleanPhone,
-          vehicleModel: vehicle,
+          email: email || null,
+          serviceChoice,
+          interestedService: serviceChoice === 'both' ? 'Car and Solar' : service,
+          seaterType: wantsCar ? seaterType : null,
+          registrationNo: wantsCar && registrationNo ? registrationNo : null,
+          panelCount: wantsSolar ? Number(panelCountRaw) : null,
+          kwLoad: wantsSolar ? Number(kwLoadRaw) : null,
           address: locality || 'Varanasi',
-          interestedService: service,
-          notes: `Website Booking: ${plan} (${locality})`
+          latitude: latitudeRaw ? Number(latitudeRaw) : null,
+          longitude: longitudeRaw ? Number(longitudeRaw) : null,
+          googleMapsUrl: googleMapsUrl || null,
+          notes: `Website Booking: ${plan} (${locality || 'Varanasi'})`
         })
       });
       const result = await response.json().catch(() => ({}));
@@ -1231,6 +1431,15 @@
       submitBtn.disabled = false;
     }
     bookingForm.reset();
+    clearBookingInvalidStates();
+    const latEl = document.getElementById('modalLatitude');
+    const lngEl = document.getElementById('modalLongitude');
+    const coordStatusEl = document.getElementById('modalCoordStatus');
+    if (latEl) latEl.value = '';
+    if (lngEl) lngEl.value = '';
+    if (coordStatusEl) coordStatusEl.textContent = '';
+    syncLocationPinUi();
+    syncModalServiceFields('car');
   });
 
   // Event Listeners for Service Switcher & Vehicle Tabs

@@ -1287,24 +1287,42 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null, clien
     }
 
     const rawLeadNotes = custData.leadNotes || custData.lead_notes || custData.notes || null;
-    const rawCat = (custData.serviceCategory || custData.serviceType || custData.interestedService || '').trim();
+    const choiceFallback = String(custData.serviceChoice || '').toLowerCase() === 'both'
+      ? 'Car and Solar'
+      : String(custData.serviceChoice || '').toLowerCase() === 'solar'
+        ? 'Solar Panel Cleaning'
+        : String(custData.serviceChoice || '').toLowerCase() === 'car'
+          ? 'Daily Car Cleaning'
+          : '';
+    const rawCat = (custData.serviceCategory || custData.serviceType || custData.interestedService || choiceFallback).trim();
     const hasService = Boolean(rawCat && rawCat.toLowerCase() !== 'none' && !custData.noService && rawCat !== 'No Service');
-    const interestedService = hasService ? rawCat : 'None';
-    const isSolarCustomer = hasService && /solar/i.test(interestedService);
+    const isBothCategory = hasService && (
+      String(custData.serviceChoice || '').toLowerCase() === 'both' ||
+      /both|car\s*(?:&|and|\+|\/)\s*solar/i.test(rawCat)
+    );
+    const interestedService = hasService ? (isBothCategory ? 'Car and Solar' : rawCat) : 'None';
+    const wantsSolar = hasService && (isBothCategory || /solar/i.test(interestedService));
+    const wantsCar = hasService && (isBothCategory || !wantsSolar);
+    const isSolarCustomer = wantsSolar && !wantsCar;
     const rawAssetText = (custData.vehicle || custData.vehicleDetails || '').toString().trim();
+    const rawVehicleText = (custData.registrationNo || custData.registration_no || (isBothCategory ? (custData.vehicleModel || '') : rawAssetText)).toString().trim();
     const incomingSolarsRaw = Array.isArray(custData.solarInstallations) ? custData.solarInstallations.filter(s => s && Number(s.panelCount ?? s.panel_count) > 0) : [];
     const firstSolarPanels = incomingSolarsRaw[0] ? parseInt(incomingSolarsRaw[0].panelCount ?? incomingSolarsRaw[0].panel_count, 10) : null;
-    const customerPanelCount = firstSolarPanels || (isSolarCustomer ? (parseInt(custData.panelCount || custData.panel_count, 10) || parseSolarPanelCount(rawAssetText) || null) : null);
-    const customerSeaterType = isSolarCustomer ? null : (custData.seaterType || custData.seater_type || '5_seater');
+    const customerPanelCount = firstSolarPanels || (wantsSolar ? (parseInt(custData.panelCount || custData.panel_count, 10) || parseSolarPanelCount(rawAssetText) || null) : null);
+    const customerSeaterType = wantsCar ? (custData.seaterType || custData.seater_type || '5_seater') : null;
     const carMake = (custData.carMake || custData.car_make || '').trim() || null;
     const carColor = (custData.carColor || custData.car_color || '').trim() || null;
 
     const incomingLocations = Array.isArray(custData.locations)
       ? custData.locations.filter(l => l && (l.addressText || l.address || l.houseUnitDetails || l.house_unit_details || l.locality))
       : [];
-    const willHaveLocation = incomingLocations.length > 0 || Boolean(addr);
-    const assetStoredInSolar = isSolarCustomer && willHaveLocation && (incomingSolarsRaw.length > 0 || (customerPanelCount && customerPanelCount > 0));
-    const assetStoredInVehicle = !isSolarCustomer && willHaveLocation && Boolean(rawAssetText || (Array.isArray(custData.vehicles) && custData.vehicles.length > 0));
+    const hasCoordsOrMaps = Boolean(
+      custData.googleMapsUrl ||
+      (custData.latitude != null && custData.latitude !== '' && custData.longitude != null && custData.longitude !== '')
+    );
+    const willHaveLocation = incomingLocations.length > 0 || Boolean(addr) || hasCoordsOrMaps;
+    const assetStoredInSolar = wantsSolar && willHaveLocation && (incomingSolarsRaw.length > 0 || (customerPanelCount && customerPanelCount > 0));
+    const assetStoredInVehicle = wantsCar && willHaveLocation && Boolean(rawVehicleText || (Array.isArray(custData.vehicles) && custData.vehicles.length > 0));
     let effectiveNotes = custData.notes || null;
     let leadNotes = rawLeadNotes;
     if (isLeadRecord && rawAssetText && !assetStoredInSolar && !assetStoredInVehicle) {
@@ -1316,6 +1334,15 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null, clien
         leadNotes = ln ? (ln.includes(rawAssetText) ? ln : `${ln}\n${assetTag}`) : assetTag;
       } else if (!leadNotes) {
         leadNotes = assetTag;
+      }
+    }
+    if (isLeadRecord && wantsCar && !assetStoredInVehicle && (custData.seaterType || custData.seater_type)) {
+      const seaterTag = `[Vehicle Type: ${customerSeaterType}]`;
+      if (!effectiveNotes || !effectiveNotes.includes(seaterTag)) {
+        effectiveNotes = effectiveNotes ? `${effectiveNotes}\n${seaterTag}` : seaterTag;
+      }
+      if (typeof leadNotes === 'string' && !leadNotes.includes(seaterTag)) {
+        leadNotes = leadNotes ? `${leadNotes}\n${seaterTag}` : seaterTag;
       }
     }
 
@@ -1439,9 +1466,9 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null, clien
       }
     } else {
       // Legacy single / secondary location fallback
-      if (addr) {
-        let lat = custData.latitude != null ? parseFloat(custData.latitude) : null;
-        let lng = custData.longitude != null ? parseFloat(custData.longitude) : null;
+      if (addr || hasCoordsOrMaps) {
+        let lat = custData.latitude != null && custData.latitude !== '' ? parseFloat(custData.latitude) : null;
+        let lng = custData.longitude != null && custData.longitude !== '' ? parseFloat(custData.longitude) : null;
         if ((lat == null || lng == null || isNaN(lat) || isNaN(lng)) && custData.googleMapsUrl) {
           const coords = extractCoordinates(custData.googleMapsUrl);
           if (coords.latitude != null) { lat = coords.latitude; lng = coords.longitude; }
@@ -1451,7 +1478,7 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null, clien
           label: custData.addressLabel || custData.label || custData.locationName || 'Home',
           locationName: custData.locationName || custData.addressLabel || 'Home',
           addressType: 'primary',
-          addressText: addr,
+          addressText: addr || 'Varanasi',
           addressTextHi: addressHi,
           googleMapsUrl: custData.googleMapsUrl || null,
           latitude: lat,
@@ -1536,11 +1563,11 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null, clien
         }, client);
         createdVehicles.push(veh);
       }
-    } else if (!isSolarCustomer) {
+    } else if (wantsCar) {
       const rawVehicles = [];
-      if (custData.vehicle || custData.vehicleDetails) {
+      if (rawVehicleText) {
         rawVehicles.push({
-          raw: custData.vehicle || custData.vehicleDetails,
+          raw: rawVehicleText,
           photo: custData.photoUrl || custData.photo || ''
         });
       }
@@ -1583,8 +1610,8 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null, clien
     if (primaryLocation) {
       const solarItemsToCreate = incomingSolarsRaw.length > 0
         ? incomingSolarsRaw
-        : ((isSolarCustomer && customerPanelCount && customerPanelCount > 0)
-            ? [{ panelCount: customerPanelCount, kwLoad: custData.kwLoad ?? custData.kw_load ?? null, notes: custData.solarNotes || rawAssetText || null }]
+        : ((wantsSolar && customerPanelCount && customerPanelCount > 0)
+            ? [{ panelCount: customerPanelCount, kwLoad: custData.kwLoad ?? custData.kw_load ?? null, notes: custData.solarNotes || (!isBothCategory ? rawAssetText : null) || null }]
             : []);
 
       for (const sItem of solarItemsToCreate) {
@@ -3813,10 +3840,13 @@ async function updateLead(leadData, adminUser = 'admin', { scope = null } = {}) 
     const carMakeVal = leadData.carMake !== undefined ? leadData.carMake : leadData.car_make;
     const carColorVal = leadData.carColor !== undefined ? leadData.carColor : leadData.car_color;
     const rawCat = (leadData.serviceCategory || leadData.interestedService || leadData.serviceType || customer.interested_service || 'Daily Car Cleaning').toString().trim();
+    const isBothLead = String(leadData.serviceChoice || '').toLowerCase() === 'both' || /both|car\s*(?:&|and|\+|\/)\s*solar/i.test(rawCat);
     const interestedService = rawCat && rawCat.toLowerCase() !== 'none' && rawCat !== 'No Service'
-      ? (CANONICAL_CATEGORIES[resolveCanonicalCategory(rawCat)]?.name || rawCat)
+      ? (isBothLead ? 'Car and Solar' : (CANONICAL_CATEGORIES[resolveCanonicalCategory(rawCat)]?.name || rawCat))
       : 'None';
-    const isSolarLead = /solar/i.test(interestedService);
+    const wantsSolarLead = isBothLead || /solar/i.test(interestedService);
+    const wantsCarLead = isBothLead || !wantsSolarLead;
+    const isSolarLead = wantsSolarLead && !wantsCarLead;
     const leadStage = (leadData.leadStatus || leadData.stage || customer.lead_status || 'open').toString().trim().toLowerCase();
 
     // 1. Update customer record
@@ -3824,6 +3854,7 @@ async function updateLead(leadData, adminUser = 'admin', { scope = null } = {}) 
       name: rawName,
       nameHi,
       phone: normPhone,
+      ...(leadData.email !== undefined ? { email: leadData.email ? String(leadData.email).trim() : null } : {}),
       addressHi,
       notes: finalNotes,
       leadNotes: finalNotes,
@@ -3944,15 +3975,18 @@ async function updateLead(leadData, adminUser = 'admin', { scope = null } = {}) 
     }
 
     // 3. Update / Upsert Vehicle or Solar Installation
-    const rawVeh = (leadData.vehicle || leadData.vehicleDetails || '').toString().trim();
-    if (isSolarLead) {
-      const parsedPanelCount = parseInt(leadData.panelCount || leadData.panel_count, 10) || parseSolarPanelCount(rawVeh) || null;
+    const rawVeh = (leadData.registrationNo || leadData.registration_no || (isBothLead ? (leadData.vehicleModel || '') : (leadData.vehicle || leadData.vehicleDetails || ''))).toString().trim();
+    if (wantsSolarLead) {
+      const parsedPanelCount = parseInt(leadData.panelCount || leadData.panel_count, 10) || parseSolarPanelCount(leadData.vehicle || leadData.vehicleDetails || '') || null;
+      const rawKw = leadData.kwLoad ?? leadData.kw_load ?? leadData.capacityKw ?? leadData.capacity_kw;
+      const parsedKw = (rawKw !== undefined && rawKw !== null && rawKw !== '' && Number(rawKw) > 0) ? Number(rawKw) : undefined;
       if (parsedPanelCount && parsedPanelCount > 0 && primaryLoc) {
         const existingSolars = await repos.solarInstallations.findByCustomerId(customer.id, { client });
         if (existingSolars.length > 0) {
           await repos.solarInstallations.updateSolarInstallation(existingSolars[0].id, {
             locationId: primaryLoc.id,
             panelCount: parsedPanelCount,
+            ...(parsedKw !== undefined ? { kwLoad: parsedKw } : {}),
             notes: rawVeh || existingSolars[0].notes
           }, client);
         } else {
@@ -3960,11 +3994,13 @@ async function updateLead(leadData, adminUser = 'admin', { scope = null } = {}) 
             customerId: customer.id,
             locationId: primaryLoc.id,
             panelCount: parsedPanelCount,
+            ...(parsedKw !== undefined ? { kwLoad: parsedKw } : {}),
             notes: rawVeh || null
           }, client);
         }
       }
-    } else if (rawVeh || carMakeVal || carColorVal) {
+    }
+    if (wantsCarLead && (rawVeh || carMakeVal || carColorVal)) {
       const parsed = parseVehicleString(rawVeh);
       const existingVehs = await repos.vehicles.findByCustomerId(customer.id, { client });
       if (existingVehs.length > 0) {
@@ -4546,8 +4582,23 @@ async function reassignSpecialJob(params = {}, maybeAdminUser = null) {
   }
 
   if (isUnassignRequest) {
-    await repos.serviceJobs.updateJob(job.id, { assignedStaffId: null, status: 'scheduled' });
-    return { success: true, jobId: job.id, unassigned: true, status: 'scheduled' };
+    const isUuidJobId = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(job.id));
+    if (!process.env.DATABASE_URL || !isUuidJobId) {
+      const updated = await repos.serviceJobs.updateJob(job.id, { assignedStaffId: null, status: 'scheduled' });
+      return { success: true, job: updated || { ...job, assigned_staff_id: null, status: 'scheduled' }, jobId: job.id, unassigned: true, status: 'scheduled' };
+    }
+    const schedulingPolicy = require('./schedulingPolicyService');
+    return db.withTransaction(async (client) => {
+      await client.query(`SELECT id FROM public.service_jobs WHERE id = $1 FOR UPDATE`, [job.id]);
+      await schedulingPolicy.releaseStaffTimeReservation(client, {
+        sourceType: 'service_job',
+        sourceId: job.id,
+        status: 'released',
+      });
+      const updated = await repos.serviceJobs.updateJob(job.id, { assignedStaffId: null, status: 'scheduled' }, client);
+      await client.query(`UPDATE public.service_jobs SET enrolled_at = NULL WHERE id = $1`, [job.id]);
+      return { success: true, job: updated || { ...job, assigned_staff_id: null, status: 'scheduled' }, jobId: job.id, unassigned: true, status: 'scheduled' };
+    });
   }
 
   let targetStaff = null;
@@ -4568,6 +4619,25 @@ async function reassignSpecialJob(params = {}, maybeAdminUser = null) {
       success: false,
       statusCode: 403,
       error: `Staff member '${targetStaff.name}' does not have the capability for '${job.service_category}'.`
+    };
+  }
+
+  const isUuidJobId = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(job.id));
+  if (!process.env.DATABASE_URL || !isUuidJobId) {
+    const updated = await repos.serviceJobs.assignStaff(job.id, targetStaff.id, { allowEnrolled: true });
+    if (!updated) {
+      return {
+        success: false,
+        statusCode: 409,
+        error: `Cannot reassign job in status '${job.status}'.`
+      };
+    }
+    const hydrated = await repos.serviceJobs.findById(job.id);
+    return {
+      success: true,
+      jobId: job.id,
+      job: hydrated || updated,
+      message: `Job successfully reassigned to ${targetStaff.name}.`
     };
   }
 

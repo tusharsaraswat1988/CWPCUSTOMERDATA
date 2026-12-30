@@ -310,30 +310,38 @@ async function convertLead(leadId, convertData = {}, {
         let solarInstallations = await repos.solarInstallations.findByCustomerId(lead.id, { client });
 
         const effectiveCat = editedCategory || lead.interested_service || '';
-        const isSolarConv = /solar/i.test(effectiveCat);
+        const isBothConv = String(convertData.serviceChoice || '').toLowerCase() === 'both'
+          || /both|car\s*(?:&|and|\+|\/)\s*solar/i.test(effectiveCat);
+        const wantsSolarConv = isBothConv || /solar/i.test(effectiveCat);
+        const wantsCarConv = isBothConv || !wantsSolarConv;
         const rawPanelCount = parseInt(convertData.panelCount || convertData.panel_count, 10);
-        const rawVehicleText = (convertData.vehicle || convertData.registrationNo || '').trim();
+        const rawKw = convertData.kwLoad ?? convertData.kw_load ?? convertData.capacityKw ?? convertData.capacity_kw;
+        const parsedKw = (rawKw !== undefined && rawKw !== null && rawKw !== '' && Number(rawKw) > 0) ? Number(rawKw) : undefined;
+        const rawVehicleText = (convertData.registrationNo || convertData.registration_no || convertData.vehicle || '').trim();
 
-        if (isSolarConv && Number.isInteger(rawPanelCount) && rawPanelCount > 0 && primaryLocation) {
+        if (wantsSolarConv && Number.isInteger(rawPanelCount) && rawPanelCount > 0 && primaryLocation) {
           if (solarInstallations.length === 0 && typeof repos.solarInstallations.createSolarInstallation === 'function') {
             const createdSolar = await repos.solarInstallations.createSolarInstallation({
               customerId: lead.id,
               locationId: primaryLocation.id,
               panelCount: rawPanelCount,
+              ...(parsedKw !== undefined ? { kwLoad: parsedKw } : {}),
             }, client);
             if (createdSolar) solarInstallations = [createdSolar];
           } else if (solarInstallations.length > 0 && typeof repos.solarInstallations.updateSolarInstallation === 'function') {
             const updatedSolar = await repos.solarInstallations.updateSolarInstallation(solarInstallations[0].id, {
               panelCount: rawPanelCount,
+              ...(parsedKw !== undefined ? { kwLoad: parsedKw } : {}),
             }, client);
             if (updatedSolar) solarInstallations = [updatedSolar, ...solarInstallations.slice(1)];
           }
-        } else if (!isSolarConv && rawVehicleText && primaryLocation && vehicles.length === 0 && typeof repos.vehicles.createVehicle === 'function') {
+        }
+        if (wantsCarConv && rawVehicleText && primaryLocation && vehicles.length === 0 && typeof repos.vehicles.createVehicle === 'function') {
           const createdVeh = await repos.vehicles.createVehicle({
             customerId: lead.id,
             locationId: primaryLocation.id,
             registrationNo: rawVehicleText,
-            seaterType: convertData.seaterType || '5_seater',
+            seaterType: convertData.seaterType || convertData.seater_type || '5_seater',
           }, client);
           if (createdVeh) vehicles = [createdVeh];
         }

@@ -4,17 +4,21 @@ import { Link, useLocation } from 'wouter';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../lib/authContext';
 import { useDensity } from '../lib/densityContext';
+import { useTheme } from '../lib/themeContext';
 import { restRequest, formatIstDateTime } from '../lib/apiClient';
 import { NAV_GROUPS, ROUTE_REGISTRY, preloadRouteModule } from './routeRegistry';
-import { WorkspaceNav, WORKSPACE_GROUPS } from '../components/ui/WorkspaceNav';
-import { Button, Dialog, Drawer, Input, StatusBadge, useToast, AppIcon } from '../components/ui';
+import { Button, Dialog, Drawer, Input, SeverityIndicator, StatusBadge, useToast, AppIcon } from '../components/ui';
 
 export function AdminShell({ activeRoute, children }) {
   const { user, logout, hasPermission } = useAuth();
-  const workspaceGroup = Object.keys(WORKSPACE_GROUPS).find((key) => WORKSPACE_GROUPS[key].some((item) => item.id === activeRoute?.id)) || null;
-  const workspaceTitle = workspaceGroup === 'crm' ? 'Customers & CRM' : workspaceGroup === 'catalogue' ? 'Service Catalogue' : null;
-  const isServiceWorkspace = Boolean(workspaceGroup || activeRoute?.id === 'bookings');
+  const isServiceWorkspace = ['customers', 'leads', 'catalogue', 'pricing', 'solar', 'contracts', 'bookings'].includes(activeRoute?.id);
   const { density, setDensity, presets: densityPresets } = useDensity();
+  const { mode: themeMode, setMode: setThemeMode } = useTheme();
+  const themeOptions = [
+    { id: 'light', label: 'Light', icon: 'light_mode' },
+    { id: 'dark', label: 'Dark', icon: 'dark_mode' },
+    { id: 'system', label: 'System', icon: 'monitor' },
+  ];
   const [, navigate] = useLocation();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -119,7 +123,7 @@ export function AdminShell({ activeRoute, children }) {
   const canBook = hasPermission('ops.bookings.manage');
   const canViewFinance = hasPermission('finance.ar.view');
   const canViewOps = hasPermission('ops.work.verify') || canBook;
-  const canGlobalSearch = canSearchCustomers || canSearchLeads;
+  const canGlobalSearch = true;
   const searchInputRef = React.useRef(null);
 
   useEffect(() => {
@@ -263,18 +267,10 @@ export function AdminShell({ activeRoute, children }) {
   const visibleRoutesByGroup = useMemo(() => {
     const map = {};
     for (const grp of NAV_GROUPS) map[grp] = [];
-    const emitted = new Set();
     for (const r of ROUTE_REGISTRY) {
       if (!hasPermission(r.permission)) continue;
-      const key = Object.keys(WORKSPACE_GROUPS).find((k) => WORKSPACE_GROUPS[k].some((item) => item.id === r.id));
       if (!map[r.group]) map[r.group] = [];
-      if (!key) { map[r.group].push(r); continue; }
-      if (emitted.has(key)) continue;
-      const members = WORKSPACE_GROUPS[key].map((item) => ROUTE_REGISTRY.find((route) => route.id === item.id)).filter((route) => route && hasPermission(route.permission));
-      const primary = members[0];
-      if (!primary) continue;
-      emitted.add(key);
-      map[r.group].push({ ...primary, id: `workspace-${key}`, title: key === 'crm' ? 'Customers & CRM' : 'Service Catalogue', memberIds: members.map((route) => route.id) });
+      map[r.group].push(r);
     }
     return map;
   }, [hasPermission]);
@@ -359,7 +355,7 @@ export function AdminShell({ activeRoute, children }) {
                 )}
                 <div className="space-y-0.5">
                   {items.map((item) => {
-                    const isActive = item.memberIds ? item.memberIds.includes(activeRoute?.id) : activeRoute?.id === item.id;
+                    const isActive = activeRoute?.id === item.id;
                     return (
                       <Link
                         key={item.id}
@@ -392,11 +388,48 @@ export function AdminShell({ activeRoute, children }) {
           })}
         </nav>
 
-        {/* Footer: Mobile Density Switcher + Account Sign Out + Status */}
+        {/* Footer: Appearance, Mobile Density Switcher, Account Sign Out & Status */}
         <div className="p-2 border-t border-white/10 shrink-0 space-y-2 cwp-safe-bottom">
+          {/* Color theme switcher inside mobile drawer (header theme switcher handles sm+) */}
+          {!sidebarCollapsed && (
+            <div className="sm:hidden px-1">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                Appearance
+              </div>
+              <div
+                role="group"
+                aria-label="Color theme"
+                className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-white/5 border border-white/10"
+              >
+                {[
+                  { id: 'system', label: 'Auto' },
+                  { id: 'light', label: 'Light' },
+                  { id: 'dark', label: 'Dark' },
+                ].map((opt) => {
+                  const isSelected = themeMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setThemeMode(opt.id)}
+                      aria-pressed={isSelected}
+                      className={`min-h-[36px] lg:min-h-[28px] rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#05EAF5] text-[#0E141B]'
+                          : 'text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Density switcher inside mobile drawer (since header switcher hides on < sm) */}
           <div className="sm:hidden px-1">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
               Display Density
             </div>
             <div
@@ -460,7 +493,7 @@ export function AdminShell({ activeRoute, children }) {
         {/* Top Header */}
         <header
           style={{ height: 'var(--cwp-d-header-h)' }}
-          className="cwp-safe-top sticky top-0 z-20 min-h-[48px] lg:min-h-0 bg-white/95 backdrop-blur border-b border-slate-200 px-2 sm:px-3 lg:px-4 flex items-center justify-between gap-1.5 sm:gap-2"
+          className="cwp-admin-header cwp-safe-top sticky top-0 z-20 min-h-[48px] lg:min-h-0 bg-[var(--cwp-surface-card)]/95 backdrop-blur border-b border-[var(--cwp-border)] px-2 sm:px-3 lg:px-4 flex items-center justify-between gap-1.5 sm:gap-2"
         >
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
             <button
@@ -506,6 +539,34 @@ export function AdminShell({ activeRoute, children }) {
                 </kbd>
               </button>
             )}
+
+            {/* Global Theme Switcher (Light / Dark / System) */}
+            <div
+              role="group"
+              aria-label="Color theme"
+              className="hidden sm:inline-flex items-center p-0.5 rounded-md border border-slate-200 bg-slate-100/80"
+            >
+              {themeOptions.map((opt) => {
+                const isSelected = themeMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setThemeMode(opt.id)}
+                    aria-pressed={isSelected}
+                    aria-label={`${opt.label} theme`}
+                    title={`${opt.label} theme`}
+                    className={`w-6 h-6 inline-flex items-center justify-center rounded transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <AppIcon name={opt.icon} size={13} />
+                  </button>
+                );
+              })}
+            </div>
 
             {/* Global Density Switcher (desktop/tablet header; also in mobile drawer) */}
             <div
@@ -592,15 +653,15 @@ export function AdminShell({ activeRoute, children }) {
               <div className="min-w-0">
                 <h1
                   style={{ fontSize: 'var(--cwp-d-page-title)' }}
-                  className="font-bold text-slate-900 tracking-tight leading-tight"
+                  className="font-bold text-[var(--cwp-ink)] tracking-tight leading-tight"
                 >
-                  {workspaceTitle || activeRoute.title}
+                  {activeRoute.title}
                 </h1>
                 <p
                   style={{ fontSize: 'var(--cwp-d-page-subtitle)' }}
                   className="text-slate-500 mt-0.5 leading-tight"
                 >
-                  {workspaceGroup === 'crm' ? 'Manage enquiries, customers, assets and service relationships.' : workspaceGroup === 'catalogue' ? 'Manage services, add-ons, packages and solar offerings.' : activeRoute.subtitle}
+                  {activeRoute.subtitle}
                 </p>
               </div>
               {activeRoute.id === 'not-found' ? (
@@ -608,7 +669,6 @@ export function AdminShell({ activeRoute, children }) {
               ) : null}
             </div>
           )}
-          {workspaceGroup && <WorkspaceNav group={workspaceGroup} activeId={activeRoute.id} canAccess={(id) => { const route = ROUTE_REGISTRY.find((r) => r.id === id); return Boolean(route && hasPermission(route.permission)); }} />}
           {children}
         </main>
       </div>
@@ -648,6 +708,49 @@ export function AdminShell({ activeRoute, children }) {
             <p className="text-xs text-slate-500">No matching customers or leads found.</p>
           )}
           <div className="space-y-2.5">
+            {searchTerm.trim().length < 2 && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Quick Jump — Authorized Pages &amp; Actions
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {ROUTE_REGISTRY.filter((r) => hasPermission(r.permission)).slice(0, 12).map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => {
+                        setSearchOpen(false);
+                        navigate(r.path);
+                      }}
+                      className="flex items-center gap-2 px-2.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-left text-xs font-medium text-slate-800 cursor-pointer"
+                    >
+                      <AppIcon name={r.icon} size={15} className="text-slate-500" />
+                      <span className="truncate">{r.title}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {searchTerm.trim().length >= 2 && ROUTE_REGISTRY.filter((r) => hasPermission(r.permission) && `${r.title} ${r.subtitle} ${r.group}`.toLowerCase().includes(searchTerm.trim().toLowerCase())).slice(0, 4).map((r) => (
+              <button
+                key={`route-${r.id}`}
+                type="button"
+                onClick={() => {
+                  setSearchOpen(false);
+                  navigate(r.path);
+                }}
+                className="w-full text-left rounded-xl border border-slate-200 bg-white px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AppIcon name={r.icon} size={16} className="text-slate-500" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 truncate">{r.title}</div>
+                    <div className="text-[11px] text-slate-500 truncate">{r.group}</div>
+                  </div>
+                </div>
+                <StatusBadge label="Page" tone="neutral" />
+              </button>
+            ))}
             {searchResults.map((item) => {
               const go = (href) => {
                 setSearchOpen(false);
@@ -744,7 +847,7 @@ export function AdminShell({ activeRoute, children }) {
             {notifications.map((n) => {
               const isRead = Boolean(n.is_read);
               const sev = String(n.severity || 'info').toLowerCase();
-              const tone = sev === 'critical' || sev === 'error' ? 'danger' : sev === 'warning' ? 'warning' : 'info';
+              const showCategory = n.category && String(n.category).toLowerCase() !== sev;
               return (
                 <div
                   key={n.id}
@@ -753,9 +856,16 @@ export function AdminShell({ activeRoute, children }) {
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="font-semibold text-slate-900">{n.title || 'Notification'}</div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <StatusBadge label={n.category || sev} tone={tone} />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900">{n.title || 'Notification'}</div>
+                      {showCategory && (
+                        <div className="text-[11px] text-slate-500 mt-0.5 capitalize">
+                          {String(n.category).replace(/[_-]+/g, ' ')}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                      <SeverityIndicator level={sev} size="sm" />
                       {!isRead && <span className="w-2 h-2 rounded-full bg-sky-600" title="Unread" />}
                     </div>
                   </div>

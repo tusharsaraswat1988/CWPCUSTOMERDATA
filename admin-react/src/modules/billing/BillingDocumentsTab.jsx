@@ -18,6 +18,7 @@ import {
 } from '../../components/ui';
 import { CustomerSearchSelector } from '../../components/CustomerSearchSelector';
 import { extractIstDate, formatCurrency, formatIstDateTime, restRequest } from '../../lib/apiClient';
+import { formatBusinessStatus } from '../../lib/businessLanguage';
 import { formatIstDateDisplay } from '../../lib/dateTime';
 import { useAuth } from '../../lib/authContext';
 
@@ -580,9 +581,9 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
               label: 'Lifecycle & Settlement',
               render: (d) => (
                 <div className="flex flex-wrap items-center gap-1">
-                  <StatusBadge label={d.document_status} tone={docTone(d.document_status)} />
+                  <StatusBadge label={formatBusinessStatus(d.document_status)} tone={docTone(d.document_status)} />
                   {d.settlement_status !== 'not_applicable' ? (
-                    <StatusBadge label={String(d.derived_status || d.settlement_status).replace(/_/g, ' ')} tone={docTone(d.derived_status || d.settlement_status)} dot />
+                    <StatusBadge label={formatBusinessStatus(d.derived_status || d.settlement_status)} tone={docTone(d.derived_status || d.settlement_status)} dot />
                   ) : null}
                 </div>
               ),
@@ -694,7 +695,7 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
               }}
               options={[
                 { value: 'standard_service_bill', label: 'Standard Service Bill (Non-GST)' },
-                { value: 'tax_invoice', label: 'GST Tax Invoice (Requires D-12)' },
+                { value: 'tax_invoice', label: 'GST Tax Invoice (Requires GST Policy)' },
                 { value: 'bill_of_supply', label: 'Bill of Supply (Exempt / Composition)' },
               ]}
             />
@@ -933,9 +934,9 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
             {/* Render / Action Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
               <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge label={activeDoc.document_status} tone={docTone(activeDoc.document_status)} />
+                <StatusBadge label={formatBusinessStatus(activeDoc.document_status)} tone={docTone(activeDoc.document_status)} />
                 {activeDoc.settlement_status !== 'not_applicable' ? (
-                  <StatusBadge label={String(activeDoc.derived_status || activeDoc.settlement_status).replace(/_/g, ' ')} tone={docTone(activeDoc.derived_status || activeDoc.settlement_status)} dot />
+                  <StatusBadge label={formatBusinessStatus(activeDoc.derived_status || activeDoc.settlement_status)} tone={docTone(activeDoc.derived_status || activeDoc.settlement_status)} dot />
                 ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-2">

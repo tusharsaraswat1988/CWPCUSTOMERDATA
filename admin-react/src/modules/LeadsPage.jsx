@@ -25,11 +25,12 @@ import {
   useToast,
 } from '../components/ui';
 
-const STAGES = ['new', 'contacted', 'quoted', 'followup', 'won', 'lost'];
+const STAGES = ['new', 'contacted', 'qualified', 'quoted', 'followup', 'won', 'lost'];
 
 function normalizeLeadCategory(raw) {
   const s = String(raw || '').trim().toLowerCase();
   if (!s || s === 'none' || s === 'no service') return 'dcc';
+  if (s === 'both' || /both|car\s*(?:&|and|\+|\/)\s*solar/i.test(s)) return 'both';
   if (s.includes('solar')) return 'solar_cleaning';
   if (s.includes('wash')) return 'car_washing';
   if (s.includes('detail')) return 'detailing';
@@ -51,14 +52,18 @@ const CATEGORY_LABELS = {
   car_washing: 'Car Washing',
   solar_cleaning: 'Solar Cleaning',
   detailing: 'Detailing',
+  both: 'Car and Solar',
 };
 
 const STAGE_LABELS = {
   open: 'Open',
   new: 'New',
   contacted: 'Contacted',
+  qualified: 'Qualified',
   quoted: 'Quoted',
+  quote_sent: 'Quoted',
   followup: 'Follow-up',
+  negotiating: 'Negotiating',
   won: 'Won',
   lost: 'Lost',
   converted: 'Converted',
@@ -120,8 +125,12 @@ const EMPTY_LEAD = {
   id: '',
   name: '',
   phone: '',
+  email: '',
   address: '',
   vehicle: '',
+  seaterType: '5_seater',
+  panelCount: '',
+  kwLoad: '',
   serviceCategory: 'dcc',
   stage: 'new',
   notes: '',
@@ -182,11 +191,32 @@ export default function LeadsPage() {
     email: '',
     serviceCategory: 'dcc',
     vehicle: '',
+    seaterType: '5_seater',
+    panelCount: '',
+    kwLoad: '',
     notes: '',
     includeAddress: false,
     addressDraft: createEmptyAddressDraft(),
   });
   const [convertErrors, setConvertErrors] = useState({});
+
+  const dupSearchPhone = useMemo(() => {
+    const raw = convertTarget ? convertForm.phone : (formOpen && !formState.id ? formState.phone : '');
+    const digits = String(raw || '').replace(/\D/g, '').slice(-10);
+    return digits.length >= 8 ? digits : '';
+  }, [convertTarget, convertForm.phone, formOpen, formState.id, formState.phone]);
+
+  const duplicateCustomerQuery = useQuery({
+    queryKey: ['lead-dup-customer-check', dupSearchPhone],
+    queryFn: () => restRequest(`/api/v1/crm/customers?search=${encodeURIComponent(dupSearchPhone)}&limit=3`),
+    enabled: Boolean(canReadCustomers && dupSearchPhone),
+    staleTime: 15_000,
+  });
+
+  const duplicateMatches = useMemo(() => {
+    const rows = duplicateCustomerQuery.data?.customers || duplicateCustomerQuery.data?.data || [];
+    return Array.isArray(rows) ? rows : [];
+  }, [duplicateCustomerQuery.data]);
 
   const leadsQuery = useQuery({
     queryKey: ['leads'],
@@ -238,8 +268,15 @@ export default function LeadsPage() {
   const saveLeadMutation = useMutation({
     mutationFn: async (data) => {
       const cleanPhone = String(data.phone || '').replace(/\D/g, '').slice(-10);
-      const isSolar = data.serviceCategory === 'solar_cleaning';
-      const parsedPanelCount = isSolar ? parseSolarPanelCount(data.vehicle) : null;
+      const wantsSolar = data.serviceCategory === 'solar_cleaning' || data.serviceCategory === 'both';
+      const wantsCar = data.serviceCategory !== 'solar_cleaning';
+      const explicitPanels = data.panelCount !== '' && data.panelCount != null ? Number(data.panelCount) : null;
+      const parsedPanelCount = wantsSolar
+        ? (Number.isInteger(explicitPanels) && explicitPanels > 0 ? explicitPanels : parseSolarPanelCount(data.vehicle))
+        : null;
+      const parsedKw = wantsSolar && data.kwLoad !== '' && data.kwLoad != null && Number(data.kwLoad) > 0
+        ? Number(data.kwLoad)
+        : null;
       const includeStructuredAddr = Boolean(data.includeAddress && hasAddressDraftContent(data.addressDraft));
       const locationPayload = includeStructuredAddr ? draftToLocationPayload(data.addressDraft) : null;
       const leadData = {
@@ -248,11 +285,15 @@ export default function LeadsPage() {
         name: data.name.trim(),
         customerNumber: cleanPhone,
         phone: cleanPhone,
+        email: (data.email || '').trim() || null,
         address: locationPayload ? locationPayload.addressText : (data.address || '').trim(),
         ...(locationPayload ? { locations: [locationPayload] } : {}),
-        vehicle: data.vehicle.trim(),
+        vehicle: wantsCar ? data.vehicle.trim() : '',
+        ...(wantsCar ? { seaterType: data.seaterType || '5_seater', registrationNo: data.vehicle.trim() || null } : {}),
         ...(parsedPanelCount ? { panelCount: parsedPanelCount } : {}),
-        serviceCategory: data.serviceCategory,
+        ...(parsedKw ? { kwLoad: parsedKw } : {}),
+        ...(data.serviceCategory === 'both' ? { serviceChoice: 'both' } : {}),
+        serviceCategory: CATEGORY_LABELS[data.serviceCategory] || data.serviceCategory,
         isLead: true,
         tag: 'lead',
         leadStatus: data.stage,
@@ -318,9 +359,10 @@ export default function LeadsPage() {
   });
 
   const convertMutation = useMutation({
-    mutationFn: ({ leadId, payload }) =>
+    mutationFn: ({ leadId, payload, idempotencyKey }) =>
       restRequest(`/api/v1/crm/leads/${encodeURIComponent(leadId)}/convert`, {
         method: 'POST',
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
         body: payload,
       }),
     onSuccess: (result, variables) => {
@@ -356,12 +398,18 @@ export default function LeadsPage() {
           longitude: l.longitude ?? null,
         });
     setConvertTarget(l);
+    const cat = normalizeLeadCategory(l.serviceCategory || l.interestedService);
+    const existingPanels = l.panelCount || l.panel_count || '';
+    const existingKw = l.kwLoad || l.kw_load || '';
     setConvertForm({
       name: l.name || l.customerName || '',
       phone: l.phone || l.customerNumber || '',
       email: l.email || '',
-      serviceCategory: normalizeLeadCategory(l.serviceCategory || l.interestedService),
-      vehicle: l.vehicle || l.vehicleDetails || (l.panelCount ? `${l.panelCount} panels` : ''),
+      serviceCategory: cat,
+      vehicle: l.vehicle || l.vehicleDetails || '',
+      seaterType: l.seaterType || l.seater_type || '5_seater',
+      panelCount: existingPanels ? String(existingPanels) : '',
+      kwLoad: existingKw ? String(existingKw) : '',
       notes: '',
       includeAddress: hasExistingAddress,
       addressDraft,
@@ -377,6 +425,14 @@ export default function LeadsPage() {
     if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
       errs.phone = 'Valid 10-digit Indian mobile number (starting with 6-9) is required.';
     }
+    const wantsSolar = convertForm.serviceCategory === 'solar_cleaning' || convertForm.serviceCategory === 'both';
+    const wantsCar = convertForm.serviceCategory !== 'solar_cleaning';
+    if (wantsSolar && convertForm.panelCount !== '' && (!Number.isInteger(Number(convertForm.panelCount)) || Number(convertForm.panelCount) < 1)) {
+      errs.panelCount = 'Panel count must be a whole number >= 1.';
+    }
+    if (wantsSolar && convertForm.kwLoad !== '' && (!Number.isFinite(Number(convertForm.kwLoad)) || Number(convertForm.kwLoad) <= 0)) {
+      errs.kwLoad = 'Solar capacity (kW) must be greater than 0.';
+    }
     const useStructuredAddr = Boolean(convertForm.includeAddress && hasAddressDraftContent(convertForm.addressDraft));
     if (useStructuredAddr) {
       const addrErrs = validateAddressDraft(convertForm.addressDraft);
@@ -387,25 +443,39 @@ export default function LeadsPage() {
     setConvertErrors(errs);
     if (Object.keys(errs).length > 0) return;
 
-    const isSolar = convertForm.serviceCategory === 'solar_cleaning';
-    const parsedPanelCount = isSolar ? parseSolarPanelCount(convertForm.vehicle) : null;
+    const explicitPanels = convertForm.panelCount !== '' ? Number(convertForm.panelCount) : null;
+    const parsedPanelCount = wantsSolar
+      ? (Number.isInteger(explicitPanels) && explicitPanels > 0 ? explicitPanels : parseSolarPanelCount(convertForm.vehicle))
+      : null;
+    const parsedKw = wantsSolar && convertForm.kwLoad !== '' && Number(convertForm.kwLoad) > 0
+      ? Number(convertForm.kwLoad)
+      : null;
     const locationPayload = useStructuredAddr ? draftToLocationPayload(convertForm.addressDraft) : null;
     const payload = {
       name: convertForm.name.trim(),
       customerName: convertForm.name.trim(),
       phone: cleanPhone,
       email: convertForm.email.trim() || null,
+      ...(convertForm.serviceCategory === 'both' ? { serviceChoice: 'both' } : {}),
       serviceCategory: CATEGORY_LABELS[convertForm.serviceCategory] || convertForm.serviceCategory,
       interestedService: CATEGORY_LABELS[convertForm.serviceCategory] || convertForm.serviceCategory,
-      vehicle: convertForm.vehicle.trim(),
+      vehicle: wantsCar ? convertForm.vehicle.trim() : '',
+      ...(wantsCar ? { seaterType: convertForm.seaterType || '5_seater', registrationNo: convertForm.vehicle.trim() || null } : {}),
       ...(parsedPanelCount ? { panelCount: parsedPanelCount } : {}),
+      ...(parsedKw ? { kwLoad: parsedKw } : {}),
       ...(locationPayload
         ? { locations: [locationPayload], addressText: locationPayload.addressText, address: locationPayload.addressText }
         : (convertTarget.address ? { addressText: convertTarget.address } : {})),
       ...(convertForm.notes.trim() ? { notes: convertForm.notes.trim() } : {}),
     };
 
-    convertMutation.mutate({ leadId: convertTarget.id, payload, openCustomer: e.nativeEvent?.submitter?.value === 'open_customer' });
+    const idempotencyKey = `lead-conv-${convertTarget.id}-${cleanPhone}-${Date.now()}`;
+    convertMutation.mutate({
+      leadId: convertTarget.id,
+      payload,
+      idempotencyKey,
+      openCustomer: e.nativeEvent?.submitter?.value === 'open_customer',
+    });
   }
 
   function openCreate() {
@@ -435,12 +505,18 @@ export default function LeadsPage() {
           latitude: l.latitude ?? null,
           longitude: l.longitude ?? null,
         });
+    const editPanels = l.panelCount || l.panel_count || '';
+    const editKw = l.kwLoad || l.kw_load || '';
     setFormState({
       id: l.id,
       name: l.name || l.customerName || '',
       phone: l.phone || l.customerNumber || '',
+      email: l.email || '',
       address: l.address || '',
-      vehicle: l.vehicle || l.vehicleDetails || (l.panelCount ? `${l.panelCount} panels` : ''),
+      vehicle: l.vehicle || l.vehicleDetails || '',
+      seaterType: l.seaterType || l.seater_type || '5_seater',
+      panelCount: editPanels ? String(editPanels) : '',
+      kwLoad: editKw ? String(editKw) : '',
       serviceCategory: normalizeLeadCategory(l.serviceCategory || l.interestedService),
       stage: rawStage === 'open' ? 'new' : (STAGES.includes(rawStage) ? rawStage : 'new'),
       notes: l.notes || l.leadNotes || '',
@@ -630,7 +706,7 @@ export default function LeadsPage() {
   return (
     <div className="space-y-4">
       {!leadsQuery.isLoading && !leadsQuery.isError && (
-        <CompactKpiStrip columnsClass="grid-cols-2 sm:grid-cols-4 lg:grid-cols-7" items={['all', ...STAGES].map((stage) => ({ id: stage, label: stage === 'all' ? 'All leads' : STAGE_LABELS[stage] || stage, value: stage === 'all' ? leads.length : leads.filter((l) => { const s = String(l.stage || l.leadStatus || 'new').toLowerCase(); return (s === 'open' ? 'new' : s) === stage; }).length, active: stageFilter === stage, onClick: () => setStageFilter(stage) }))} />
+        <CompactKpiStrip columnsClass="grid-cols-2 sm:grid-cols-4 xl:grid-cols-8" items={['all', ...STAGES].map((stage) => ({ id: stage, label: stage === 'all' ? 'All leads' : STAGE_LABELS[stage] || stage, value: stage === 'all' ? leads.length : leads.filter((l) => { const s = String(l.stage || l.leadStatus || 'new').toLowerCase(); return (s === 'open' ? 'new' : s) === stage; }).length, active: stageFilter === stage, onClick: () => setStageFilter(stage) }))} />
       )}
       <Card
         padding="p-0"
@@ -706,6 +782,24 @@ export default function LeadsPage() {
               />
             </div>
           )}
+          {(search || stageFilter !== 'all' || sourceFilter !== 'all' || dateFilter !== 'all') && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              icon="filter_alt_off"
+              onClick={() => {
+                setSearch('');
+                setStageFilter('all');
+                setSourceFilter('all');
+                setDateFilter('all');
+                setCustomDateFrom('');
+                setCustomDateTo('');
+              }}
+            >
+              Reset
+            </Button>
+          )}
         </div>
 
         <DataTable
@@ -735,6 +829,35 @@ export default function LeadsPage() {
         }
       >
         <form id="lead-form" noValidate onSubmit={handleSave} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {!formState.id && duplicateMatches.length > 0 && (
+            <div role="status" className="sm:col-span-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 space-y-1.5">
+              <div className="font-semibold flex items-center gap-1.5">
+                <AppIcon name="warning" size={16} className="text-amber-600" />
+                Possible existing customer match found for {dupSearchPhone}
+              </div>
+              <div className="space-y-1">
+                {duplicateMatches.map((m) => (
+                  <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 bg-white/70 rounded-lg px-2.5 py-1.5 border border-amber-200/70">
+                    <span>
+                      <strong>{m.customerName || m.name}</strong> · {m.customerNumber || m.phone || '—'}
+                      {m.cityName || m.locality ? ` · ${m.locality || m.cityName}` : ''}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => {
+                        setFormOpen(false);
+                        navigate(`/customers?customerId=${encodeURIComponent(m.id)}&tab=overview`);
+                      }}
+                    >
+                      Open Customer
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <Input
             label="Lead Name"
             required
@@ -749,6 +872,13 @@ export default function LeadsPage() {
             value={formState.phone}
             error={formErrors.phone}
             onChange={(e) => setFormState((s) => ({ ...s, phone: e.target.value }))}
+          />
+          <Input
+            label="Email (Optional)"
+            type="email"
+            className="sm:col-span-2"
+            value={formState.email}
+            onChange={(e) => setFormState((s) => ({ ...s, email: e.target.value }))}
           />
           <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -790,6 +920,7 @@ export default function LeadsPage() {
               { value: 'car_washing', label: 'Car Washing' },
               { value: 'solar_cleaning', label: 'Solar Cleaning' },
               { value: 'detailing', label: 'Detailing' },
+              { value: 'both', label: 'Both (Car and Solar)' },
             ]}
           />
           <Select
@@ -798,13 +929,47 @@ export default function LeadsPage() {
             onChange={(e) => setFormState((s) => ({ ...s, stage: e.target.value }))}
             options={STAGES.map((s) => ({ value: s, label: STAGE_LABELS[s] || s }))}
           />
-          <Input
-            label="Vehicle / Asset Info"
-            placeholder={formState.serviceCategory === 'solar_cleaning' ? 'e.g. 8 panels' : 'e.g. UP 65 AB 1234 (Swift)'}
-            className="sm:col-span-2"
-            value={formState.vehicle}
-            onChange={(e) => setFormState((s) => ({ ...s, vehicle: e.target.value }))}
-          />
+          {formState.serviceCategory !== 'solar_cleaning' && (
+            <>
+              <Select
+                label="Vehicle Type"
+                value={formState.seaterType || '5_seater'}
+                onChange={(e) => setFormState((s) => ({ ...s, seaterType: e.target.value }))}
+                options={[
+                  { value: '5_seater', label: '5-Seater' },
+                  { value: '5_plus_seater', label: '5+ Seater' },
+                ]}
+              />
+              <Input
+                label="Vehicle Registration / Model (Optional)"
+                placeholder="e.g. UP 65 AB 1234 (Swift)"
+                value={formState.vehicle}
+                onChange={(e) => setFormState((s) => ({ ...s, vehicle: e.target.value }))}
+              />
+            </>
+          )}
+          {(formState.serviceCategory === 'solar_cleaning' || formState.serviceCategory === 'both') && (
+            <>
+              <Input
+                label="Number of Solar Panels"
+                type="number"
+                min="1"
+                step="1"
+                placeholder="e.g. 12"
+                value={formState.panelCount}
+                onChange={(e) => setFormState((s) => ({ ...s, panelCount: e.target.value }))}
+              />
+              <Input
+                label="Solar Capacity (kW)"
+                type="number"
+                min="0.1"
+                step="0.1"
+                placeholder="e.g. 5.5"
+                value={formState.kwLoad}
+                onChange={(e) => setFormState((s) => ({ ...s, kwLoad: e.target.value }))}
+              />
+            </>
+          )}
           <Select
             label="Lead Source"
             value={formState.leadSource}
@@ -965,10 +1130,179 @@ export default function LeadsPage() {
       >
         {convertTarget && (
           <form id="convert-lead-form" noValidate onSubmit={handleConfirmConvert} className="space-y-4">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs space-y-1">
+            {duplicateMatches.length > 0 && (
+              <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 space-y-1.5">
+                <div className="font-semibold flex items-center gap-1.5">
+                  <AppIcon name="person_search" size={16} className="text-amber-600" />
+                  Existing Customer Record(s) Found — Avoid Duplicate Accounts
+                </div>
+                <p className="text-[11px] text-amber-800">
+                  Conversion safely reuses or links matching customer records when possible, or you can open the existing profile directly:
+                </p>
+                <div className="space-y-1">
+                  {duplicateMatches.map((m) => (
+                    <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 bg-white/80 rounded-lg px-2.5 py-1.5 border border-amber-200">
+                      <span>
+                        <strong>{m.customerName || m.name}</strong> · {m.customerNumber || m.phone || '—'}
+                        {m.primaryVehicleReg ? ` · ${m.primaryVehicleReg}` : ''}
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => {
+                          setConvertTarget(null);
+                          navigate(`/customers?customerId=${encodeURIComponent(m.id)}&tab=overview`);
+                        }}
+                      >
+                        View Existing Profile
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Section 1: Customer Information */}
+            <fieldset className="rounded-xl border border-slate-200 p-3.5 space-y-3">
+              <legend className="px-1.5 text-xs font-bold uppercase tracking-wider text-slate-600">
+                1. Customer Information
+              </legend>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <Input
+                  label="Customer Name"
+                  required
+                  value={convertForm.name}
+                  error={convertErrors.name}
+                  onChange={(e) => setConvertForm((s) => ({ ...s, name: e.target.value }))}
+                />
+                <Input
+                  label="Mobile Number"
+                  required
+                  type="tel"
+                  value={convertForm.phone}
+                  error={convertErrors.phone}
+                  onChange={(e) => setConvertForm((s) => ({ ...s, phone: e.target.value }))}
+                />
+                <Input
+                  label="Email (Optional)"
+                  type="email"
+                  className="sm:col-span-2"
+                  value={convertForm.email}
+                  onChange={(e) => setConvertForm((s) => ({ ...s, email: e.target.value }))}
+                />
+              </div>
+            </fieldset>
+
+            {/* Section 2: Asset & Service Interest */}
+            <fieldset className="rounded-xl border border-slate-200 p-3.5 space-y-3">
+              <legend className="px-1.5 text-xs font-bold uppercase tracking-wider text-slate-600">
+                2. Asset &amp; Service Interest
+              </legend>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <Select
+                  label="Service Category"
+                  className="sm:col-span-2"
+                  value={convertForm.serviceCategory}
+                  onChange={(e) => setConvertForm((s) => ({ ...s, serviceCategory: e.target.value }))}
+                  options={[
+                    { value: 'dcc', label: 'Daily Car Cleaning' },
+                    { value: 'car_washing', label: 'Car Washing' },
+                    { value: 'solar_cleaning', label: 'Solar Cleaning' },
+                    { value: 'detailing', label: 'Detailing' },
+                    { value: 'both', label: 'Both (Car and Solar)' },
+                  ]}
+                />
+                {convertForm.serviceCategory !== 'solar_cleaning' && (
+                  <>
+                    <Select
+                      label="Vehicle Type"
+                      value={convertForm.seaterType || '5_seater'}
+                      onChange={(e) => setConvertForm((s) => ({ ...s, seaterType: e.target.value }))}
+                      options={[
+                        { value: '5_seater', label: '5-Seater' },
+                        { value: '5_plus_seater', label: '5+ Seater' },
+                      ]}
+                    />
+                    <Input
+                      label="Vehicle Registration (Optional)"
+                      placeholder="e.g. UP 65 AB 1234"
+                      value={convertForm.vehicle}
+                      onChange={(e) => setConvertForm((s) => ({ ...s, vehicle: e.target.value }))}
+                    />
+                  </>
+                )}
+                {(convertForm.serviceCategory === 'solar_cleaning' || convertForm.serviceCategory === 'both') && (
+                  <>
+                    <Input
+                      label="Number of Solar Panels"
+                      type="number"
+                      min="1"
+                      step="1"
+                      placeholder="e.g. 12"
+                      value={convertForm.panelCount}
+                      error={convertErrors.panelCount}
+                      onChange={(e) => setConvertForm((s) => ({ ...s, panelCount: e.target.value }))}
+                    />
+                    <Input
+                      label="Solar Capacity (kW)"
+                      type="number"
+                      min="0.1"
+                      step="0.1"
+                      placeholder="e.g. 5.5"
+                      value={convertForm.kwLoad}
+                      error={convertErrors.kwLoad}
+                      onChange={(e) => setConvertForm((s) => ({ ...s, kwLoad: e.target.value }))}
+                    />
+                  </>
+                )}
+              </div>
+            </fieldset>
+
+            {/* Section 3: Service Location */}
+            <fieldset className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3">
+              <legend className="px-1.5 text-xs font-bold uppercase tracking-wider text-slate-600">
+                3. Service Location
+              </legend>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <span className="text-xs font-semibold text-slate-700">Customer Service Address</span>
+                  <p className="text-[11px] text-slate-500">
+                    Review or add structured address details for this customer.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  icon={convertForm.includeAddress ? 'close' : 'add_location_alt'}
+                  onClick={() => setConvertForm((s) => ({
+                    ...s,
+                    includeAddress: !s.includeAddress,
+                    ...(s.includeAddress ? { addressDraft: createEmptyAddressDraft() } : {}),
+                  }))}
+                >
+                  {convertForm.includeAddress ? 'Skip Address' : 'Add / Edit Address'}
+                </Button>
+              </div>
+              {convertForm.includeAddress && (
+                <CustomerAddressForm
+                  value={convertForm.addressDraft}
+                  onChange={(nextDraft) => setConvertForm((s) => ({ ...s, addressDraft: nextDraft }))}
+                  errors={convertErrors.address || {}}
+                  showErrors={Boolean(convertErrors.address)}
+                />
+              )}
+            </fieldset>
+
+            {/* Section 4: Review & Conversion */}
+            <fieldset className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5 text-xs">
+              <legend className="px-1.5 text-xs font-bold uppercase tracking-wider text-slate-600">
+                4. Review &amp; Conversion
+              </legend>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-slate-800">
-                  Summary of Lead Data Going to Customer Profile
+                  Ready to create customer profile for {convertForm.name.trim() || 'customer'}
                   {convertTarget.customerCode ? ` (${convertTarget.customerCode})` : ''}
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -987,89 +1321,15 @@ export default function LeadsPage() {
                 </div>
               </div>
               <p className="text-[11px] text-slate-500">
-                Review or edit the customer details below before converting. Lead source, referral, and quotation records stay preserved on the original lead for reporting and are not copied to the customer operational profile.
+                Lead source, referral, and quotation records stay preserved on the original lead for reporting.
               </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Input
-                label="Customer Name"
-                required
-                value={convertForm.name}
-                error={convertErrors.name}
-                onChange={(e) => setConvertForm((s) => ({ ...s, name: e.target.value }))}
-              />
-              <Input
-                label="Mobile Number"
-                required
-                type="tel"
-                value={convertForm.phone}
-                error={convertErrors.phone}
-                onChange={(e) => setConvertForm((s) => ({ ...s, phone: e.target.value }))}
-              />
-              <Input
-                label="Email (Optional)"
-                type="email"
-                value={convertForm.email}
-                onChange={(e) => setConvertForm((s) => ({ ...s, email: e.target.value }))}
-              />
-              <Select
-                label="Service Category"
-                value={convertForm.serviceCategory}
-                onChange={(e) => setConvertForm((s) => ({ ...s, serviceCategory: e.target.value }))}
-                options={[
-                  { value: 'dcc', label: 'Daily Car Cleaning' },
-                  { value: 'car_washing', label: 'Car Washing' },
-                  { value: 'solar_cleaning', label: 'Solar Cleaning' },
-                  { value: 'detailing', label: 'Detailing' },
-                ]}
-              />
-              <Input
-                label={convertForm.serviceCategory === 'solar_cleaning' ? 'Solar Panels / Asset Info' : 'Vehicle / Asset Info'}
-                placeholder={convertForm.serviceCategory === 'solar_cleaning' ? 'e.g. 8 panels' : 'e.g. UP 65 AB 1234'}
-                className="sm:col-span-2"
-                value={convertForm.vehicle}
-                onChange={(e) => setConvertForm((s) => ({ ...s, vehicle: e.target.value }))}
-              />
-              <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-3">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div>
-                    <span className="text-xs font-semibold text-slate-700">Customer Service Address</span>
-                    <p className="text-[11px] text-slate-500">
-                      Review or add structured address details for this customer.
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    icon={convertForm.includeAddress ? 'close' : 'add_location_alt'}
-                    onClick={() => setConvertForm((s) => ({
-                      ...s,
-                      includeAddress: !s.includeAddress,
-                      ...(s.includeAddress ? { addressDraft: createEmptyAddressDraft() } : {}),
-                    }))}
-                  >
-                    {convertForm.includeAddress ? 'Skip Address' : 'Add / Edit Address'}
-                  </Button>
-                </div>
-                {convertForm.includeAddress && (
-                  <CustomerAddressForm
-                    value={convertForm.addressDraft}
-                    onChange={(nextDraft) => setConvertForm((s) => ({ ...s, addressDraft: nextDraft }))}
-                    errors={convertErrors.address || {}}
-                    showErrors={Boolean(convertErrors.address)}
-                  />
-                )}
-              </div>
               <Textarea
                 label="Conversion Note (Optional)"
                 placeholder="Any onboarding note to append on conversion..."
-                className="sm:col-span-2"
                 value={convertForm.notes}
                 onChange={(e) => setConvertForm((s) => ({ ...s, notes: e.target.value }))}
               />
-            </div>
+            </fieldset>
           </form>
         )}
       </Dialog>

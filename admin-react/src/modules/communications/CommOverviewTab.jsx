@@ -6,6 +6,8 @@ import {
   Card,
   DataTable,
   EmptyState,
+  IssueCountIndicator,
+  IssueIndicator,
   KpiCard,
   StatusBadge,
 } from '../../components/ui';
@@ -352,22 +354,27 @@ export default function CommOverviewTab({
           <div className="space-y-3">
             {canReadTemplates && (
               <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-800">Template Approvals</span>
-                  <StatusBadge
-                    label={
-                      templateAttention.pendingInternal > 0
-                        ? `${templateAttention.pendingInternal} Internal Pending`
-                        : templateAttention.pendingExternal > 0
-                          ? `${templateAttention.pendingExternal} External Pending`
-                          : 'Internally Approved'
-                    }
-                    tone={
-                      templateAttention.pendingInternal > 0 || templateAttention.pendingExternal > 0
-                        ? 'warning'
-                        : 'success'
-                    }
-                  />
+                  {templateAttention.pendingInternal > 0 ? (
+                    <IssueCountIndicator
+                      count={templateAttention.pendingInternal}
+                      singular="internal pending"
+                      plural="internal pending"
+                      tone="warning"
+                      size="sm"
+                    />
+                  ) : templateAttention.pendingExternal > 0 ? (
+                    <IssueCountIndicator
+                      count={templateAttention.pendingExternal}
+                      singular="external pending"
+                      plural="external pending"
+                      tone="warning"
+                      size="sm"
+                    />
+                  ) : (
+                    <IssueIndicator label="Internally approved" tone="success" size="sm" />
+                  )}
                 </div>
                 <p className="text-xs text-slate-600">
                   {templateAttention.pendingExternal > 0
@@ -382,11 +389,12 @@ export default function CommOverviewTab({
 
             {providerAttention.map((item) => (
               <div key={item.id} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-900">{item.title}</span>
-                  <StatusBadge
-                    label={item.tone === 'danger' ? 'Blocked' : item.tone === 'warning' ? 'Action Needed' : 'Test Mode'}
+                  <IssueIndicator
+                    label={item.tone === 'danger' ? 'Blocked' : item.tone === 'warning' ? 'Action needed' : 'Test mode'}
                     tone={item.tone}
+                    size="sm"
                   />
                 </div>
                 <p className="text-xs text-slate-600">{item.description}</p>

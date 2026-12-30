@@ -1,6 +1,7 @@
 import BrandLogo from '../lib/BrandLogo';
 import React, { useState } from 'react';
 import { Link, useLocation } from 'wouter';
+import { useQueryClient } from '@tanstack/react-query';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
 import { formatStaffTimeDisplay } from '../lib/dateTime';
@@ -20,6 +21,7 @@ const NAV_ITEMS = [
 export function StaffShell({ children }) {
   const { staff, logout } = useStaffAuth();
   const { lang, t } = useI18n();
+  const queryClient = useQueryClient();
   const {
     isOnline,
     queue,
@@ -48,7 +50,7 @@ export function StaffShell({ children }) {
   }
 
   return (
-    <div className="min-h-dvh flex flex-col bg-[var(--cwp-ground)] text-slate-900 pb-[calc(5rem+env(safe-area-inset-bottom))]">
+    <div className="cwp-staff-shell min-h-dvh flex flex-col bg-[var(--cwp-ground)] text-slate-900 pb-[calc(5rem+env(safe-area-inset-bottom))]">
       {/* Top App Bar */}
       <header className="sticky top-0 z-20 bg-[#0E141B] text-white px-4 py-3 shadow-sm">
         <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
@@ -216,6 +218,24 @@ export function StaffShell({ children }) {
             <div className="space-y-2">
               {queue.map((item) => {
                 const isOutsideErr = item.errorCode === 'OUTSIDE_GEOFENCE' && (item.kind === 'attendance_checkin' || item.kind === 'attendance_checkout');
+                const isConflict = item.syncStatus === 'sync_conflict' || item.isConflict || Number(item.httpStatus) === 409;
+                const isNeedsAction = item.syncStatus === 'sync_failed' || isConflict;
+                const statusBadgeLabel = isConflict
+                  ? (lang === 'hi' ? 'टकराव — रीफ़्रेश करें' : 'Conflict (409)')
+                  : item.syncStatus === 'sync_failed'
+                  ? t('prof.needsAttention')
+                  : syncing
+                  ? t('shell.sending')
+                  : item.syncStatus === 'waiting_sync'
+                  ? t('prof.pendingSend')
+                  : t('prof.savedOnPhone');
+                const statusBadgeTone = isConflict
+                  ? 'warning'
+                  : item.syncStatus === 'sync_failed'
+                  ? 'danger'
+                  : item.syncStatus === 'waiting_sync'
+                  ? 'info'
+                  : 'warning';
                 return (
                   <div key={item.clientMutationId} className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
                     <div className="flex items-center justify-between gap-2">
@@ -225,27 +245,37 @@ export function StaffShell({ children }) {
                           {formatStaffTimeDisplay(item.createdAt, lang)}
                         </div>
                       </div>
-                      <StatusBadge
-                        label={
-                          item.syncStatus === 'sync_failed'
-                            ? t('prof.needsAttention')
-                            : item.syncStatus === 'waiting_sync'
-                            ? t('prof.pendingSend')
-                            : t('prof.savedOnPhone')
-                        }
-                        tone={item.syncStatus === 'sync_failed' ? 'danger' : item.syncStatus === 'waiting_sync' ? 'info' : 'warning'}
-                      />
+                      <StatusBadge label={statusBadgeLabel} tone={statusBadgeTone} />
                     </div>
                     {isOutsideErr ? (
                       <p className="text-xs text-amber-900 font-medium">{t('att.offlineOutsideNeedsConfirm')}</p>
+                    ) : isConflict ? (
+                      <p className="text-xs text-amber-900 font-medium">
+                        {lang === 'hi'
+                          ? 'ऑफिस सर्वर पर यह कार्य पहले से अपडेट हो चुका है। नई स्थिति देखने के लिए रीफ़्रेश करें या यह ड्राफ़्ट हटाएं।'
+                          : 'This record was already updated on the office server while you were offline. Refresh to check the latest status, or remove this outdated phone draft.'}
+                      </p>
                     ) : item.lastError ? (
                       <p className="text-xs text-rose-700 font-medium">{t('shell.syncErrorSimple')}</p>
                     ) : null}
-                    {item.syncStatus === 'sync_failed' && (
+                    {isNeedsAction && (
                       <div className="flex flex-wrap gap-2">
                         {isOutsideErr ? (
                           <Button size="sm" variant="primary" disabled={!isOnline || syncing} onClick={() => confirmOutsidePunch(item.clientMutationId)}>
                             {t('att.confirmOutsideBtn')}
+                          </Button>
+                        ) : isConflict ? (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            icon="refresh"
+                            disabled={!isOnline}
+                            onClick={() => {
+                              queryClient.invalidateQueries({ queryKey: ['staff-data'] });
+                              queryClient.invalidateQueries({ queryKey: ['staff-attendance'] });
+                            }}
+                          >
+                            {lang === 'hi' ? 'डेटा रीफ़्रेश करें' : 'Refresh Status'}
                           </Button>
                         ) : (
                           <Button size="sm" variant="secondary" disabled={!isOnline || syncing} onClick={() => retryItem(item.clientMutationId)}>
@@ -294,13 +324,15 @@ export function StaffShell({ children }) {
                 key={item.path}
                 href={item.path}
                 aria-current={active ? 'page' : undefined}
-                className={`flex flex-col items-center justify-center gap-0.5 text-xs font-semibold transition-colors ${
-                  active ? 'text-[#0E141B]' : 'text-slate-500 hover:text-slate-800'
+                className={`flex flex-col items-center justify-center gap-0.5 text-xs transition-colors ${
+                  active
+                    ? 'text-[#087C65] dark:text-[#67F2FA] font-bold'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-semibold'
                 }`}
               >
                 <span
                   className={`px-3 py-0.5 rounded-full flex items-center justify-center ${
-                    active ? 'bg-[#05EAF5]/25 text-[#0E141B]' : ''
+                    active ? 'bg-[#05EAF5]/25 text-[#0E141B] dark:bg-[#05EAF5]/25 dark:text-[#67F2FA]' : ''
                   }`}
                 >
                   <span className="material-symbols-outlined text-[21px]" aria-hidden="true">

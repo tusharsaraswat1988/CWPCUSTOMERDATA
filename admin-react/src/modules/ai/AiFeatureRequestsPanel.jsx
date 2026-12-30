@@ -9,6 +9,7 @@ import {
   Drawer,
   Input,
   Select,
+  SeverityIndicator,
   StatusBadge,
   Textarea,
   useToast,
@@ -19,7 +20,6 @@ import {
   formatIst,
   formatIstCompact,
   getAiErrorMessage,
-  getPriorityTone,
   getRequirementStatusTone,
   humanize,
   REQUIREMENT_PRIORITY_OPTIONS,
@@ -396,7 +396,7 @@ export function AiFeatureRequestsPanel({ onNavigateCapabilities }) {
     {
       key: 'priority',
       label: 'Priority',
-      render: (r) => <StatusBadge label={humanize(r.priority, 'Medium')} tone={getPriorityTone(r.priority)} />,
+      render: (r) => <SeverityIndicator level={r.priority || 'medium'} size="sm" />,
     },
     {
       key: 'occurrence_count',

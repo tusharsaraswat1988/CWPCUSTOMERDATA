@@ -7,7 +7,7 @@
  *  - Customers -> Add Customer -> Smart Address UI (Identity, 4 Address Types + dynamic labels/placeholders, Locality, expandable Optional Details, no required PIN)
  *  - Validation of empty required fields
  *  - Creating customer with Home + Office addresses without PIN code
- *  - Viewing structured addresses in CustomerProfileDrawer & editing an address
+ *  - Viewing structured addresses in CustomerDetailPanel & editing an address
  *  - Staff PWA mobile viewport load check
  */
 

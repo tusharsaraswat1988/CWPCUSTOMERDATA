@@ -7,6 +7,7 @@ import {
   formatIstDateTime,
 } from '../lib/apiClient';
 import { getCurrentIstDate, getCurrentIstMonthKey } from '../lib/dateTime';
+import { formatBusinessStatus } from '../lib/businessLanguage';
 import { useAuth } from '../lib/authContext';
 import {
   Button,
@@ -16,6 +17,7 @@ import {
   Dialog,
   Drawer,
   Input,
+  IssueIndicator,
   KpiCard,
   LoadingState,
   Select,
@@ -419,7 +421,7 @@ export default function PayrollPage({ settingsMode = false } = {}) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge
-            label={policySummary.hasFuelPolicy ? 'Fuel Policy Active' : 'Fuel Policy Pending (D-10)'}
+            label={policySummary.hasFuelPolicy ? 'Fuel Policy Active' : 'Fuel Policy Pending'}
             tone={policySummary.hasFuelPolicy ? 'success' : 'warning'}
             dot
           />
@@ -447,7 +449,7 @@ export default function PayrollPage({ settingsMode = false } = {}) {
         <KpiCard
           label="Pending Fuel Claims"
           value={pendingFuelClaimsCount}
-          hint={policySummary.hasFuelPolicy ? 'Rate policy active' : 'Awaiting D-10 rate setup'}
+          hint={policySummary.hasFuelPolicy ? 'Rate policy active' : 'Awaiting owner rate setup'}
           icon="local_gas_station"
           tone={pendingFuelClaimsCount > 0 ? 'warning' : 'neutral'}
         />
@@ -489,7 +491,7 @@ export default function PayrollPage({ settingsMode = false } = {}) {
           </Card>
           <Card title="Pending Business Policies" subtitle="Features awaiting owner policy approval or configuration">
             <ul className="text-xs text-slate-700 space-y-2 list-disc list-inside">
-              <li><strong>Fuel allowance calculation:</strong> {policySummary.hasFuelPolicy ? 'Configured via active compensation policy.' : 'Pending per-km rate configuration (D-10 fail-closed).'}</li>
+              <li><strong>Fuel allowance calculation:</strong> {policySummary.hasFuelPolicy ? 'Configured via active compensation policy.' : 'Pending per-km rate policy approval.'}</li>
               <li><strong>Attendance proration formula:</strong> {policySummary.hasHourlyProration ? 'Hourly proration enabled in org policy.' : policySummary.hasAttPolicyConfigured ? 'Threshold mode configured; hourly proration formula pending.' : 'Pending business policy approval.'}</li>
               <li><strong>Incentive tier policy:</strong> {policySummary.hasIncentivePolicy ? 'Configured in active compensation rules.' : 'Pending business policy approval.'}</li>
             </ul>
@@ -503,7 +505,7 @@ export default function PayrollPage({ settingsMode = false } = {}) {
             title="Salary, Rate & Fuel Policy Rule"
             subtitle={
               canManageComp
-                ? 'Configure base monthly salary, per-job/per-day rates, and D-10 fuel reimbursement policy.'
+                ? 'Configure base monthly salary, per-job/per-day rates, and fuel reimbursement policy.'
                 : 'Read-only view (compensation management permission required to edit).'
             }
           >
@@ -658,11 +660,11 @@ export default function PayrollPage({ settingsMode = false } = {}) {
                     placeholder="Optional (0)"
                   />
                   <Select
-                    label="Fuel Allowance Mode (D-10)"
+                    label="Fuel Allowance Mode"
                     value={compFuelMode}
                     onChange={(e) => setCompFuelMode(e.target.value)}
                     options={[
-                      { value: 'none', label: 'None / Pending D-10 Policy' },
+                      { value: 'none', label: 'None / Pending Policy' },
                       { value: 'per_km', label: 'Per Kilometre (₹/km)' },
                       { value: 'fixed', label: 'Fixed Monthly Allowance (₹)' },
                       { value: 'hybrid', label: 'Hybrid (₹/km + Fixed Allowance)' },
@@ -904,7 +906,7 @@ export default function PayrollPage({ settingsMode = false } = {}) {
               <DataTable
                 columns={[
                   { key: 'scope', label: 'Scope / Category', render: (r) => <span className="text-xs font-medium text-slate-800">{resolveBuLabel(r.businessUnitId)} · {resolveScopeTarget(r.staffId, r.designationCode, 'Default')}</span> },
-                  { key: 'type', label: 'Model', render: (r) => <StatusBadge label={r.modelType || r.compensationType || 'rule'} tone="info" /> },
+                  { key: 'type', label: 'Model', render: (r) => <StatusBadge label={formatBusinessStatus(r.modelType || r.compensationType || 'rule')} tone="info" /> },
                   {
                     key: 'rates',
                     label: 'Base / Unit Rate',
@@ -936,7 +938,7 @@ export default function PayrollPage({ settingsMode = false } = {}) {
                       r.trainingPayMode === 'fixed_stipend' ? (
                         <span className="font-semibold text-emerald-700">{formatCurrency(r.trainingStipendRate)} / day</span>
                       ) : (
-                        <StatusBadge label={r.trainingPayMode || 'unpaid'} tone={r.trainingPayMode === 'paid' ? 'success' : 'neutral'} />
+                        <StatusBadge label={formatBusinessStatus(r.trainingPayMode || 'unpaid')} tone={r.trainingPayMode === 'paid' ? 'success' : 'neutral'} />
                       ),
                   },
                   { key: 'ver', label: 'Version', render: (r) => <span className="font-mono text-xs">v{r.versionNumber || 1}</span> },
@@ -1262,7 +1264,7 @@ export default function PayrollPage({ settingsMode = false } = {}) {
                   </p>
                 ) : detail.isStale ? (
                   <p className="text-xs text-amber-900">
-                    Please recalculate this payroll before approval.
+                    Attendance, leave, advances, or compensation rules changed after the last run. Please recalculate this payroll before approval so payable days and net amounts stay accurate.
                   </p>
                 ) : null}
                 <div className="space-y-1.5">
@@ -1281,9 +1283,10 @@ export default function PayrollPage({ settingsMode = false } = {}) {
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <StatusBadge
-                          label={ex.resolutionStatus === 'resolved' ? 'Resolved' : 'Action Needed'}
+                        <IssueIndicator
+                          label={ex.resolutionStatus === 'resolved' ? 'Resolved' : 'Action needed'}
                           tone={ex.resolutionStatus === 'resolved' ? 'success' : 'warning'}
+                          size="sm"
                         />
                         {ex.resolutionStatus !== 'resolved' ? (
                           <Button

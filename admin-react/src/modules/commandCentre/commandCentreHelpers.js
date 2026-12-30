@@ -22,18 +22,32 @@ export function sanitizeDashboardCopy(text) {
   return String(text)
     .replace(/\(Asia\/Kolkata\)/gi, '(IST)')
     .replace(/Asia\/Kolkata/gi, 'IST')
+    .replace(/postgresql:/gi, '')
+    .replace(/\bpublic\./gi, '')
     .replace(/in PostgreSQL|from PostgreSQL|to PostgreSQL|PostgreSQL/gi, '')
-    .replace(/dcc_daily_jobs|service_jobs|work_occurrences|work_assignments|carry_forward_obligations|route_stops/gi, 'operations records')
+    .replace(/v_payments_effective|billing_documents|dcc_daily_jobs|service_jobs|work_occurrences|work_assignments|carry_forward_obligations|route_stops|staff_attendance_logs|leave_requests|shift_definitions/gi, 'operational records')
+    .replace(/\bbookings\b|\bpayments\b/gi, (m) => m.toLowerCase())
     .replace(/customer_unavailable/gi, 'customer unavailable')
     .replace(/customer_skipped/gi, 'customer skipped')
     .replace(/\b05[0-9]\b(?:\/\b05[0-9]\b)?/g, '')
     .replace(/\(\s*\/?\s*\)/g, '')
     .replace(/D-17/gi, 'role')
     .replace(/\bcanonical\b/gi, 'standard')
+    .replace(/\s*\+\s*(?=operational records)/gi, ' and ')
+    .replace(/(operational records)(\s*\+\s*operational records)+/gi, '$1')
     .replace(/\s{2,}/g, ' ')
     .replace(/\s+([.,;])/g, '$1')
     .trim();
 }
+
+const ALERT_BUSINESS_CONTEXT = {
+  'alert-unassigned-work': 'Unassigned service visits and vehicles awaiting route allocation',
+  'alert-overdue-special-jobs': 'Overdue service visits scheduled before today',
+  'alert-awaiting-verify': 'Completed jobs awaiting supervisor verification',
+  'alert-repeat-cna': 'Recurring car unavailable exceptions needing customer follow-up',
+  'alert-outside-geofence': 'Attendance punches recorded outside branch service area',
+  'alert-pending-payments': 'Payments & customer receivables awaiting verification or follow-up',
+};
 
 export function buildScopeParams(scopeParams = {}) {
   return {
@@ -138,13 +152,16 @@ export function buildPriorityActionItems({ widgetsByKey, alertsData, selectedDat
   // 1. Primary manager alerts from Widget 12
   for (const alert of alertsData?.alerts || []) {
     seenKeys.add(alert.id);
+    const contextDesc =
+      ALERT_BUSINESS_CONTEXT[alert.id] ||
+      'Operational exception requiring manager review';
     items.push({
       id: alert.id,
       priority: alert.severity || 'medium',
       title: alert.title,
       description: alert.amount != null
-        ? `Source: ${sanitizeDashboardCopy(String(alert.source || '').replace(/postgresql:public\./gi, ''))} · Amount: ${formatCurrency(alert.amount)}`
-        : `Source: ${sanitizeDashboardCopy(String(alert.source || '').replace(/postgresql:public\./gi, ''))}`,
+        ? `${contextDesc} · Amount: ${formatCurrency(alert.amount)}`
+        : contextDesc,
       count: alert.count ?? null,
       actionLabel: alert.actionLabel || 'Open',
       href: resolveAlertTargetHref(alert, { selectedDate, scopeParams }),

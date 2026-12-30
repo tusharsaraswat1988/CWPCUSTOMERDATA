@@ -24,6 +24,7 @@ import {
   Dialog,
   Drawer,
   Input,
+  IssueCountIndicator,
   KpiCard,
   Select,
   StatusBadge,
@@ -38,7 +39,6 @@ import {
   NotIntegratedNotice,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
-import SolarContractsVisitsTab from './SolarContractsVisitsTab';
 
 export function classifyContractModel(booking) {
   const cat = String(booking?.resolved_category || booking?.service_category || '').toLowerCase().trim();
@@ -817,7 +817,31 @@ export default function ContractsPage() {
       ) : null}
 
       {activeTab === 'solar_ops' ? (
-        <SolarContractsVisitsTab canManageContracts={canManageContracts} />
+        <Card
+          title="Solar AMC Quotations, Contracts & Visits"
+          subtitle="All Solar services, panel-slab rate cards, AMC plans, quotations, contracts, and scheduled visits are managed centrally in the Solar Cleaning workspace."
+          actions={
+            <Link href="/solar?tab=contracts_visits">
+              <Button size="sm" variant="primary" icon="solar_power">
+                Open Solar Workspace
+              </Button>
+            </Link>
+          }
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
+            <div className="space-y-1">
+              <p className="font-semibold text-slate-900">Single Authoritative Solar Workspace</p>
+              <p className="text-slate-600">
+                To prevent duplicate configuration, manage Solar AMC quotes, contract renewals, site surveys, and visit assignments directly inside <strong>Solar Cleaning → Quotations, Contracts &amp; Visits</strong>.
+              </p>
+            </div>
+            <Link href="/solar?tab=rate_card">
+              <Button size="sm" variant="secondary" icon="table_chart">
+                View Solar Rate Card
+              </Button>
+            </Link>
+          </div>
+        </Card>
       ) : null}
 
       {activeTab === 'lifecycle' ? (
@@ -1217,16 +1241,16 @@ export default function ContractsPage() {
               )}
             </div>
 
-            {/* Canonical Entitlement Accounts (/api/v1/catalogue/entitlements/customer/:id) */}
+            {/* Available Service Balances (/api/v1/catalogue/entitlements/customer/:id) */}
             <div className="space-y-2">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Customer Entitlement Ledger
+                Available Service Balances
               </p>
               {customerEntitlementsQuery.isLoading ? (
-                <p className="text-xs text-slate-500">Loading entitlement accounts…</p>
+                <p className="text-xs text-slate-500">Loading available service balances…</p>
               ) : customerEntitlementsQuery.isError ? (
                 <p className="text-xs text-slate-500">
-                  Entitlement ledger unavailable: {customerEntitlementsQuery.error?.message}
+                  Service balance history unavailable: {customerEntitlementsQuery.error?.message}
                 </p>
               ) : (() => {
                 const accounts =
@@ -1234,7 +1258,7 @@ export default function ContractsPage() {
                   customerEntitlementsQuery.data?.entitlements ||
                   [];
                 if (accounts.length === 0) {
-                  return <p className="text-xs text-slate-500">No entitlement accounts recorded for this customer.</p>;
+                  return <p className="text-xs text-slate-500">No service balances recorded for this customer.</p>;
                 }
                 return (
                   <div className="space-y-1.5">
@@ -1278,9 +1302,17 @@ export default function ContractsPage() {
                             {c.cadence_mode} · Freq: {c.frequency} · Valid: {formatIstDateDisplay(c.valid_from, { compact: true })} → {formatIstDateDisplay(c.valid_until, { compact: true })}
                           </p>
                           {c.service_category === 'dcc' ? (
-                            <p className="text-slate-600 mt-0.5">
-                              DCC cleaned: <strong>{c.dcc_cleaned_count ?? 0}</strong> · Exceptions: <strong>{c.dcc_exception_count ?? 0}</strong>
-                            </p>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 mt-1">
+                              <span>DCC cleaned: <strong className="tabular-nums">{c.dcc_cleaned_count ?? 0}</strong></span>
+                              <IssueCountIndicator
+                                count={c.dcc_exception_count ?? 0}
+                                singular="exception"
+                                plural="exceptions"
+                                tone={Number(c.dcc_exception_count ?? 0) > 0 ? 'warning' : 'neutral'}
+                                icon={Number(c.dcc_exception_count ?? 0) > 0 ? 'warning' : 'check_circle'}
+                                size="sm"
+                              />
+                            </div>
                           ) : null}
                         </div>
                         <div className="text-right tabular-nums">
@@ -1394,19 +1426,21 @@ export default function ContractsPage() {
                     </div>
                   </div>
                   <div className="p-2 rounded-lg bg-white border border-slate-200">
-                    <div className="text-slate-500">Ledger Events</div>
+                    <div className="text-slate-500">Usage History</div>
                     <div className="font-bold text-slate-900">{v1ContractReconcileQuery.data.ledgerCount ?? 0}</div>
                   </div>
                 </div>
                 {Array.isArray(v1ContractReconcileQuery.data.discrepancies) && v1ContractReconcileQuery.data.discrepancies.length > 0 ? (
                   <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 space-y-1">
-                    <div className="font-semibold">Discrepancies</div>
+                    <div className="font-semibold">Records needing balance review</div>
                     {v1ContractReconcileQuery.data.discrepancies.map((d, i) => (
-                      <div key={i} className="font-mono text-[11px]">{typeof d === 'string' ? d : JSON.stringify(d)}</div>
+                      <div key={i} className="text-xs">
+                        {typeof d === 'string' ? d : (d?.message || d?.reason || d?.type || 'Service balance discrepancy detected')}
+                      </div>
                     ))}
                   </div>
                 ) : (
-                  <div className="text-emerald-700 font-medium">No discrepancies detected across entitlement accounts and ledger.</div>
+                  <div className="text-emerald-700 font-medium">No discrepancies detected across available services and usage history.</div>
                 )}
               </div>
             ) : null}
@@ -1635,7 +1669,7 @@ export default function ContractsPage() {
         open={Boolean(renewalHistoryTarget)}
         onClose={() => setRenewalHistoryTarget(null)}
         title={renewalHistoryTarget ? `Renewal History — ${renewalHistoryTarget.contract_number}` : 'Renewal History'}
-        subtitle="Cycle chain, 26-credit entitlement accounts, and advance renewal invoices"
+        subtitle="Renewal cycles, 26-visit service credits, and advance renewal invoices"
       >
         <div className="space-y-4">
           {renewalHistoryQuery.isLoading ? (

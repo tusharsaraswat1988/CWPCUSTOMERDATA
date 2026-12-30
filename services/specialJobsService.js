@@ -334,9 +334,10 @@ async function createServiceJob(payload = {}, { actor = 'admin', scope = null, d
 
   let initialStatus = 'scheduled';
   let assignedStaffId = null;
-  if (payload.staffId) {
-    let stf = await r.staff.findById(payload.staffId);
-    if (!stf) stf = await r.staff.findByStaffCode(payload.staffId);
+  const requestedStaffId = payload.staffId || payload.assignedStaffId || null;
+  if (requestedStaffId) {
+    let stf = await r.staff.findById(requestedStaffId);
+    if (!stf) stf = await r.staff.findByStaffCode(requestedStaffId);
     const capField = { car_wash: 'can_car_wash', solar: 'can_solar', detailing: 'can_detailing' }[cat];
     if (!stf || !stf.is_active || !stf[capField]) {
       throw createHttpError(`Staff lacks required ${cat} capability`, 403, 'STAFF_INELIGIBLE');
@@ -387,6 +388,26 @@ async function createServiceJob(payload = {}, { actor = 'admin', scope = null, d
 
   let updatedEntitlementAccount = null;
   const job = await database.withTransaction(async (client) => {
+    if (assignedStaffId && payload.scheduledTime) {
+      const effSvcId = (entAccount && entAccount.service_id) || payload.serviceId || null;
+      const policyRes = await schedulingPolicyService.validateAndLockSchedule(client, {
+        businessUnitId: cust.business_unit_id || null,
+        cityId: locObj.city_id || cust.city_id || null,
+        zoneId: locObj.zone_id || cust.zone_id || null,
+        serviceId: effSvcId,
+        serviceCategory: cat,
+        scheduledDate,
+        scheduledTime: String(payload.scheduledTime).slice(0, 5),
+        durationMinutes: Number(payload.durationMinutes) || null,
+        staffId: assignedStaffId,
+        checkCalendar: false,
+        checkSlotCapacity: false,
+        checkLeave: true,
+        checkOverlap: true,
+        allowMissingDuration: true,
+      });
+      assignedStaffId = policyRes.staffRow ? policyRes.staffRow.id : assignedStaffId;
+    }
     if (entAccount) {
       const eaLockRes = await client.query(
         'SELECT * FROM public.entitlement_accounts WHERE id = $1 FOR UPDATE',
@@ -417,6 +438,21 @@ async function createServiceJob(payload = {}, { actor = 'admin', scope = null, d
         scheduledTime: payload.scheduledTime || null,
         notes: payload.notes || null
       }, client);
+      if (assignedStaffId && payload.scheduledTime) {
+        await schedulingPolicyService.syncStaffTimeReservation(client, {
+          staffId: assignedStaffId,
+          sourceType: 'service_job',
+          sourceId: createdJob.id,
+          bookingId: null,
+          businessUnitId: cust.business_unit_id || null,
+          cityId: locObj.city_id || cust.city_id || null,
+          zoneId: locObj.zone_id || cust.zone_id || null,
+          scheduledDate,
+          scheduledTime: String(payload.scheduledTime).slice(0, 5),
+          durationMinutes: Number(payload.durationMinutes) || 60,
+          status: 'confirmed',
+        });
+      }
 
       const entRepo = getCanonicalEntitlementsRepo(database);
       const reserveRes = await entRepo.applyEntitlementEvent({
@@ -471,7 +507,7 @@ async function createServiceJob(payload = {}, { actor = 'admin', scope = null, d
         throw createHttpError('No remaining services left on this booking', 409, 'NO_REMAINING_CREDITS');
       }
     }
-    return r.serviceJobs.createJob({
+    const createdJob = await r.serviceJobs.createJob({
       bookingId: booking ? booking.id : null,
       customerId: cust.id,
       serviceCategory: cat,
@@ -486,6 +522,22 @@ async function createServiceJob(payload = {}, { actor = 'admin', scope = null, d
       scheduledTime: payload.scheduledTime || null,
       notes: payload.notes || null
     }, client);
+    if (assignedStaffId && payload.scheduledTime) {
+      await schedulingPolicyService.syncStaffTimeReservation(client, {
+        staffId: assignedStaffId,
+        sourceType: 'service_job',
+        sourceId: createdJob.id,
+        bookingId: booking ? booking.id : null,
+        businessUnitId: cust.business_unit_id || null,
+        cityId: locObj.city_id || cust.city_id || null,
+        zoneId: locObj.zone_id || cust.zone_id || null,
+        scheduledDate,
+        scheduledTime: String(payload.scheduledTime).slice(0, 5),
+        durationMinutes: Number(payload.durationMinutes) || 60,
+        status: 'confirmed',
+      });
+    }
+    return createdJob;
   });
 
   rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { jobId: job.id, status: job.status });
@@ -722,6 +774,30 @@ async function rescheduleServiceJob(payload = {}, { actor = 'admin', scope = nul
           combinedNotes,
         ]
       );
+
+      if (resolvedStaffId && policyRes.timeHhmm) {
+        await schedulingPolicyService.syncStaffTimeReservation(client, {
+          staffId: resolvedStaffId,
+          sourceType: 'service_job',
+          sourceId: jobId,
+          bookingId: lockedJob.booking_id || null,
+          businessUnitId: buId,
+          cityId,
+          zoneId,
+          scheduledDate: policyRes.dateYmd,
+          scheduledTime: policyRes.timeHhmm,
+          durationMinutes: policyRes.durationMinutes || lockedJob.duration_minutes || 60,
+          bufferBeforeMinutes: policyRes.bufferBeforeMinutes || 0,
+          bufferAfterMinutes: policyRes.bufferAfterMinutes || 0,
+          status: 'confirmed',
+        });
+      } else {
+        await schedulingPolicyService.releaseStaffTimeReservation(client, {
+          sourceType: 'service_job',
+          sourceId: jobId,
+          status: 'released',
+        });
+      }
 
       if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
         await r.auditLogs.logChange({
@@ -1180,6 +1256,51 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
       });
     }
 
+    const performedAddonIds = Array.isArray(payload.performedAddonIds)
+      ? payload.performedAddonIds.filter(Boolean)
+      : [];
+    if (performedAddonIds.length > 0 && lockedJob.booking_id) {
+      const entRepo = getCanonicalEntitlementsRepo(database);
+      for (const rawAddonId of performedAddonIds) {
+        const addonId = String(rawAddonId).trim();
+        const existingJobAddon = await client.query(
+          `SELECT id, status FROM public.service_job_addons WHERE job_id = $1 AND addon_id = $2 LIMIT 1`,
+          [jobId, addonId]
+        );
+        if (existingJobAddon.rows[0]?.status === 'completed') continue;
+        const addonMeta = await client.query(`SELECT id, name, execution_mode FROM public.addons WHERE id = $1 LIMIT 1`, [addonId]);
+        if (!addonMeta.rows[0]) throw createHttpError(`Invalid addonId '${addonId}'`, 400, 'VALIDATION_ERROR');
+        const addonConsumeRes = await entRepo.syncBookingEntitlementEvent({
+          bookingId: lockedJob.booking_id,
+          addonId,
+          eventType: 'consume',
+          quantity: 1,
+          workOccurrenceId: jobId,
+          idempotencyKey: `consume:job-addon:${jobId}:${addonId}`,
+          actor,
+          reason: `Add-on '${addonMeta.rows[0].name}' performed on visit`,
+          client
+        });
+        if (existingJobAddon.rows[0]) {
+          await client.query(
+            `UPDATE public.service_job_addons SET status = 'completed', completed_by = $2, completed_at = $3::timestamptz, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+            [existingJobAddon.rows[0].id, actor, completedAt]
+          );
+        } else {
+          await client.query(
+            `INSERT INTO public.service_job_addons (job_id, addon_id, addon_name_snapshot, execution_mode, entitlement_account_id, is_required, status, completed_by, completed_at) VALUES ($1, $2, $3, $4, $5, FALSE, 'completed', $6, $7::timestamptz)`,
+            [jobId, addonId, addonMeta.rows[0].name, addonMeta.rows[0].execution_mode || 'per_main_service', addonConsumeRes?.event?.account?.id || null, actor, completedAt]
+          );
+        }
+      }
+    }
+
+    await schedulingPolicyService.releaseStaffTimeReservation(client, {
+      sourceType: 'service_job',
+      sourceId: jobId,
+      status: 'completed',
+    });
+
     const freshJob = (await r.serviceJobs.findById(jobId, client)) || completedRow;
     if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
       await r.auditLogs.logChange({
@@ -1331,6 +1452,34 @@ async function reopenSpecialJob(jobId, payload = {}, { actor = 'admin', scope = 
         client
       });
     }
+    if (lockedJob.booking_id) {
+      const completedAddons = await client.query(
+        `SELECT id, addon_id FROM public.service_job_addons WHERE job_id = $1 AND status = 'completed'`,
+        [jobId]
+      );
+      if (completedAddons.rows.length > 0) {
+        const entRepo = getCanonicalEntitlementsRepo(database);
+        const revEpoch = lockedJob.updated_at ? new Date(lockedJob.updated_at).getTime() : Date.now();
+        for (const sja of completedAddons.rows) {
+          await entRepo.syncBookingEntitlementEvent({
+            bookingId: lockedJob.booking_id,
+            addonId: sja.addon_id,
+            eventType: 'reverse',
+            quantity: 1,
+            workOccurrenceId: jobId,
+            idempotencyKey: `reopen:job-addon:${jobId}:${sja.addon_id}:${revEpoch}`,
+            actor,
+            reason: reopenReason,
+            reverseToReserved: false,
+            client
+          });
+          await client.query(
+            `UPDATE public.service_job_addons SET status = 'pending', completed_by = NULL, completed_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+            [sja.id]
+          );
+        }
+      }
+    }
     if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
       await r.auditLogs.logChange({
         entityType: 'service_job',
@@ -1389,6 +1538,14 @@ async function cancelSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff 
     }
     const jobRow = await r.serviceJobs.cancelJob(jobId, { notes: combinedNote }, client);
     if (!jobRow) throw createHttpError(`Cannot cancel job in status '${lockedBefore.status}'`, 409, 'INVALID_STATE');
+    if (lockedBefore.slot_reservation_id) {
+      await schedulingPolicyService.releaseSlotReservation(client, lockedBefore.slot_reservation_id);
+    }
+    await schedulingPolicyService.releaseStaffTimeReservation(client, {
+      sourceType: 'service_job',
+      sourceId: jobId,
+      status: 'cancelled',
+    });
     if (lockedBefore.entitlement_account_id) {
       const entRepo = getCanonicalEntitlementsRepo(database);
       const isConsumed = lockedBefore.status === 'completed';
@@ -1503,6 +1660,14 @@ async function failServiceJob(jobId, payload = {}, { actor = 'staff', isStaff = 
     if (!cancelledRow) {
       throw createHttpError(`Cannot fail job in status '${locked.status}'`, 409, 'INVALID_STATE');
     }
+    if (locked.slot_reservation_id) {
+      await schedulingPolicyService.releaseSlotReservation(client, locked.slot_reservation_id);
+    }
+    await schedulingPolicyService.releaseStaffTimeReservation(client, {
+      sourceType: 'service_job',
+      sourceId: jobId,
+      status: 'cancelled',
+    });
     if (locked.entitlement_account_id) {
       const entRepo = getCanonicalEntitlementsRepo(database);
       const isConsumed = locked.status === 'completed';

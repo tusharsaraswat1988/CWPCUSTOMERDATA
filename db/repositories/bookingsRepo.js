@@ -764,6 +764,8 @@ async function expireEndedBookings(istDate = null, client = null) {
 }
 
 module.exports = {
+  BOOKING_RESOLVED_CATEGORY_SQL,
+  normalizeBookingCategory,
   findAll,
   findById,
   findByIdForUpdate,

@@ -1040,12 +1040,25 @@ export function NewBookingModal({
                   </button>
                 ) : null}
               </div>
-              <p className="text-[11px] text-amber-900">
-                {activeMatchingBookings
-                  .slice(0, 2)
-                  .map((b) => `${b.package_name || b.service_name || 'Plan'} (${b.remaining_count ?? 0} remaining, ends ${b.end_date ? formatIstDateDisplay(b.end_date, { compact: true }) : 'Open'})`)
-                  .join(' · ')}
-              </p>
+              <div className="space-y-1 text-[11px] text-amber-900">
+                {activeMatchingBookings.slice(0, 2).map((b, idx) => {
+                  const total = Number(b.total_count ?? b.purchased_quantity ?? b.quantity);
+                  const rem = Number(b.remaining_count ?? 0);
+                  const used = b.used_count != null ? Number(b.used_count) : (Number.isFinite(total) ? Math.max(0, total - rem) : null);
+                  return (
+                    <div key={b.id || idx}>
+                      <strong>{b.package_name || b.service_name || 'Active Plan'}</strong>:{' '}
+                      {Number.isFinite(total) ? `Purchased ${total} · ` : ''}
+                      {used !== null ? `Used ${used} · ` : ''}
+                      <strong>{rem} remaining</strong> · Valid until{' '}
+                      {b.end_date ? formatIstDateDisplay(b.end_date, { compact: true }) : 'Open'}
+                    </div>
+                  );
+                })}
+                <p className="text-[10.5px] text-amber-800">
+                  Tip: Purchasing a new package creates an additional plan; use &ldquo;Open Active Plan to Schedule&rdquo; if this visit should consume an existing included credit.
+                </p>
+              </div>
             </div>
           ) : null}
 

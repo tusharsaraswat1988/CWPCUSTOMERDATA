@@ -22,6 +22,7 @@ import {
   extractIstDate,
 } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
+import { formatBusinessStatus } from '../lib/businessLanguage';
 import { useAuth } from '../lib/authContext';
 
 function makeIdempotencyKey() {
@@ -650,7 +651,8 @@ export default function RecordPaymentPage() {
                   ? 'Cash is confirmed immediately with receipt and ledger entry.'
                   : form.paymentMode !== 'cash'
                   ? 'Bank and UPI payments wait in the Verify Queue for finance confirmation.'
-                  : 'Saved to Verify Queue until confirmed by Finance.'}
+                  : 'Saved to Verify Queue until confirmed by Finance.'}{' '}
+                (Recorded = receipt logged; Verified = money settled; Allocated = applied to bill.)
               </span>
             </div>
           </div>
@@ -727,7 +729,7 @@ export default function RecordPaymentPage() {
                     </div>
                     <div className="text-right shrink-0 space-y-1">
                       <div className="font-semibold text-slate-900 tabular-nums">{formatCurrency(p.amount)}</div>
-                      <StatusBadge label={vs.replace(/_/g, ' ')} tone={verificationTone(vs)} />
+                      <StatusBadge label={formatBusinessStatus(vs)} tone={verificationTone(vs)} />
                     </div>
                   </div>
                 );

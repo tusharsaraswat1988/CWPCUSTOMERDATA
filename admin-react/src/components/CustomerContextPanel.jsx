@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'wouter';
-import { AppIcon, Button, StatusBadge, statusToneFor, useToast } from './ui';
+import { AppIcon, Button, ConfirmDialog, IssueCountIndicator, StatusBadge, statusToneFor, useToast } from './ui';
 import { invalidatePaymentQueries } from '../lib/paymentFormHelpers';
 import { restRequest, formatCurrency, extractIstDate } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
+import { getDomainStatusMeta } from '../lib/businessLanguage';
 import { useAuth } from '../lib/authContext';
 import { RecordCashPaymentDialog } from './RecordCashPaymentDialog';
 
@@ -13,25 +14,8 @@ function safeDate(val) {
   return formatIstDateDisplay(val, { compact: true });
 }
 
-function normalizeStatusText(raw) {
-  const s = String(raw || '').toLowerCase().trim();
-  if (s === 'car_not_available' || s === 'car_not_present') return { label: 'Customer Unavailable', tone: 'warning' };
-  if (s === 'missed') return { label: 'Company Missed', tone: 'danger' };
-  if (s === 'auto_generated') return { label: 'Pending Cleaning', tone: 'warning' };
-  if (s === 'customer_skipped' || s === 'skipped') return { label: 'Customer Skipped', tone: 'info' };
-  if (s === 'completed') return { label: 'Completed', tone: 'success' };
-  if (s === 'verified') return { label: 'Verified', tone: 'success' };
-  if (s === 'in_progress') return { label: 'In Progress', tone: 'info' };
-  if (s === 'scheduled') return { label: 'Scheduled', tone: 'info' };
-  if (s === 'assigned') return { label: 'Staff Assigned', tone: 'info' };
-  if (s === 'enrolled') return { label: 'Accepted', tone: 'info' };
-  if (s === 'cancelled') return { label: 'Cancelled', tone: 'neutral' };
-  if (s === 'expired') return { label: 'Expired', tone: 'neutral' };
-  if (s === 'active') return { label: 'Active', tone: 'success' };
-  if (s === 'pending_verification') return { label: 'Pending Verification', tone: 'warning' };
-  if (s === 'confirmed') return { label: 'Confirmed', tone: 'success' };
-  if (s === 'rejected') return { label: 'Rejected', tone: 'danger' };
-  return { label: s ? s.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase()) : '—', tone: statusToneFor(s) };
+function normalizeStatusText(raw, domain = 'generic') {
+  return getDomainStatusMeta(raw, domain);
 }
 
 /**
@@ -74,6 +58,7 @@ export function CustomerContextPanel({
   const canAssignWork = hasPermission('workforce.operations.assign') || canManageBookings;
 
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
+  const [confirmReconcilePaymentId, setConfirmReconcilePaymentId] = useState(null);
 
   const profileQuery = useQuery({
     queryKey: ['customer-profile', customerId],
@@ -581,7 +566,7 @@ export function CustomerContextPanel({
                   {(financeSummary?.payments || []).filter(p => p.verification_status === 'confirmed' && Number(p.unallocated_balance) > 0 && p.booking_id).map(p => (
                     <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-2">
                       <div className="min-w-0"><p className="font-medium">{formatCurrency(p.unallocated_balance)} available</p><p className="text-slate-500">{p.receipt_number || 'Receipt'} · {safeDate(p.payment_date)}</p></div>
-                      <Button size="sm" variant="secondary" disabled={reconcileMutation.isPending} onClick={() => { if (window.confirm('Apply this existing receipt to its original linked bill or booking?')) reconcileMutation.mutate(p.id); }}>Apply Existing Payment</Button>
+                      <Button size="sm" variant="secondary" disabled={reconcileMutation.isPending} onClick={() => setConfirmReconcilePaymentId(p.id)}>Apply Existing Payment</Button>
                     </div>
                   ))}
                   <p className="text-slate-500">Receipts without an original booking link require manual matching in Finance.</p>
@@ -633,9 +618,18 @@ export function CustomerContextPanel({
       {canReadCustomers && (historicalBookings.length > 0 || allJobs.length > 0 || contracts.length > 0) ? (
         <section className="py-3">
           <details>
-            <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900 select-none">
+            <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900 select-none flex flex-wrap items-center gap-x-2 gap-y-1">
               Service History — Past Packages ({historicalBookings.length}) · Jobs ({allJobs.length})
-              {missedOrUnavailableJobs.length > 0 ? ` · Exceptions (${missedOrUnavailableJobs.length})` : ''}
+              {missedOrUnavailableJobs.length > 0 ? (
+                <IssueCountIndicator
+                  count={missedOrUnavailableJobs.length}
+                  singular="exception"
+                  plural="exceptions"
+                  tone="warning"
+                  size="sm"
+                  className="normal-case tracking-normal"
+                />
+              ) : null}
             </summary>
             <div className="mt-2.5 space-y-2.5">
               {historicalBookings.length > 0 ? (
@@ -686,6 +680,21 @@ export function CustomerContextPanel({
           </details>
         </section>
       ) : null}
+
+      <ConfirmDialog
+        open={Boolean(confirmReconcilePaymentId)}
+        title="Apply existing payment?"
+        description="This will apply the confirmed receipt balance to its original linked bill or booking."
+        confirmLabel="Apply Payment"
+        tone="primary"
+        loading={reconcileMutation.isPending}
+        onClose={() => setConfirmReconcilePaymentId(null)}
+        onConfirm={() => {
+          const id = confirmReconcilePaymentId;
+          setConfirmReconcilePaymentId(null);
+          if (id) reconcileMutation.mutate(id);
+        }}
+      />
 
       <RecordCashPaymentDialog
         open={paymentDialogOpen}

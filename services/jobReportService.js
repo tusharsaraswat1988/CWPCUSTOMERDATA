@@ -28,6 +28,38 @@ function reviewFlags(job){
   if(complete && job.complete_gps_verified!==true) flags.push('Completion GPS not verified');
   return {elapsedSeconds:elapsed,flags};
 }
+function buildEntitlementBreakdown(accounts, events, completed, linkedAccountId) {
+  const sameId = (a, b) => a != null && b != null && String(a) === String(b);
+  return (accounts || []).map((a) => {
+    const purchased = Number(a.purchased_qty || 0);
+    const totalConsumed = Number(a.consumed_qty || 0);
+    const reserved = Number(a.reserved_qty || 0);
+    const remaining = Number(a.remaining_qty || 0);
+    const jobEvents = (events || []).filter((e) => sameId(e.entitlement_account_id, a.id));
+    const isLinked = sameId(a.id, linkedAccountId) || (a.entitlement_kind === 'addon_credit' && jobEvents.length > 0);
+    const consumedByThisJob = isLinked && completed
+      ? Math.max(0, jobEvents.reduce((n, e) => n + (e.event_type === 'consume' ? Number(e.quantity) : e.event_type === 'reverse' ? -Number(e.quantity) : 0), 0))
+      : 0;
+    const previouslyConsumed = Math.max(0, totalConsumed - consumedByThisJob);
+    return {
+      accountId: a.id,
+      serviceId: a.service_id || null,
+      addonId: a.addon_id || null,
+      serviceName: a.service_name || a.entitlement_kind || 'Service',
+      entitlementKind: a.entitlement_kind,
+      isLinkedToThisJob: isLinked,
+      totalPurchased: purchased,
+      previouslyConsumed,
+      consumedByThisJob,
+      reserved,
+      remaining,
+      validFrom: a.valid_from || null,
+      validTo: a.valid_to || null,
+      status: a.status || 'active',
+    };
+  });
+}
+
 async function getJobReport(id,scope,{database=db,repository=jobs}={}){
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw error('Invalid job ID',400,'INVALID_JOB_ID');
   org.assertPermission(scope,'ops.work.verify');
@@ -47,17 +79,93 @@ async function getJobReport(id,scope,{database=db,repository=jobs}={}){
       if(decision.boundary==='zone_team_route' && (!effZoneId || !scope.zoneIds.has(String(effZoneId)))) throw error('Job zone scope unavailable',403,'ORG_SCOPE_DENIED');
     }
     const canRead=org.evaluatePermission(scope,'crm.customers.read',{businessUnitId:effBuId,cityId:effCityId,zoneId:effZoneId}).allowed;
+    const canReadFinance=org.evaluatePermission(scope,'finance.ar.view',{businessUnitId:effBuId,cityId:effCityId,zoneId:effZoneId}).allowed;
     const audit=(await client.query("SELECT id,action,changed_by,created_at,after_state->>'overrideReason' AS override_reason,after_state->>'reason' AS reason,after_state->>'customerConfirmed' AS customer_confirmed,after_state->>'notes' AS notes FROM public.audit_logs WHERE entity_type='service_job' AND entity_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100",[id])).rows;
     const review=reviewFlags(job);
     const addonRows=(await client.query(`SELECT id,addon_id,addon_name_snapshot,execution_mode,status,completed_at
       FROM public.service_job_addons WHERE job_id=$1 ORDER BY created_at,id LIMIT 101`,[id])).rows;
+    const scheduledService = {
+      bookingId: job.booking_id || null,
+      scheduledDate: job.scheduled_date || null,
+      scheduledTime: job.scheduled_time || null,
+      plannedDurationMinutes: job.duration_minutes != null ? Number(job.duration_minutes) : null,
+      assignedStaffId: job.assigned_staff_id || null,
+      assignedStaffName: job.assigned_staff_name || null,
+      assetType: job.asset_type || null,
+      vehicleReg: job.registration_no || null,
+      panelCount: job.panel_count != null ? Number(job.panel_count) : null,
+      locationLabel: job.location_label || null,
+      addressText: (job.address_snapshot && job.address_snapshot.addressText) || job.address_text || null,
+    };
+    const actualExecution = {
+      serviceName: job.service_name_snapshot || job.service_name || job.service_category || null,
+      status: job.status,
+      startedAt: job.started_at || null,
+      completedAt: job.completed_at || null,
+      elapsedSeconds: review.elapsedSeconds,
+      activeWorkingSeconds: review.elapsedSeconds,
+      staffId: job.assigned_staff_id || null,
+      staffName: job.assigned_staff_name || null,
+      beforePhotos: Array.isArray(job.before_photos) ? job.before_photos : [],
+      afterPhotos: Array.isArray(job.after_photos) ? job.after_photos : [],
+      startGps: { lat: job.start_gps_lat ?? null, lng: job.start_gps_lng ?? null, verified: job.start_gps_verified ?? null, distanceMeters: job.start_gps_distance_meters ?? null },
+      completeGps: { lat: job.complete_gps_lat ?? null, lng: job.complete_gps_lng ?? null, verified: job.complete_gps_verified ?? null, distanceMeters: job.complete_gps_distance_meters ?? null },
+      notes: job.completion_notes || job.notes || null,
+    };
     const response={job, audit, review, addons:addonRows.slice(0,100), addonsHasMore:addonRows.length>100,
-      packageRestricted:!canRead, booking:null, accounts:[], linkage:'unlinked', ledger:null};
+      packageRestricted:!canRead, financialRestricted:!canReadFinance,
+      purchasedService:null, scheduledService, actualExecution, entitlementSummary:[], financialPosition:null,
+      booking:null, accounts:[], linkage:'unlinked', ledger:null};
     if(!canRead)return response;
-    const booking=job.booking_id?(await client.query('SELECT b.id,b.purchase_snapshot_id,b.total_count,b.remaining_count,b.service_id,b.vehicle_id,b.solar_id,b.location_id,p.name AS package_name,s.name AS service_name FROM public.bookings b LEFT JOIN public.packages p ON p.id=b.package_id LEFT JOIN public.services s ON s.id=b.service_id WHERE b.id=$1 AND b.customer_id=$2',[job.booking_id,job.customer_id])).rows[0]:null;
+    const booking=job.booking_id?(await client.query('SELECT b.id,b.contract_id,b.purchase_snapshot_id,b.total_count,b.remaining_count,b.total_amount,b.paid_amount,b.due_amount,b.payment_status,b.service_id,b.vehicle_id,b.solar_id,b.location_id,p.name AS package_name,s.name AS service_name FROM public.bookings b LEFT JOIN public.packages p ON p.id=b.package_id LEFT JOIN public.services s ON s.id=b.service_id WHERE b.id=$1 AND b.customer_id=$2',[job.booking_id,job.customer_id])).rows[0]:null;
     response.booking=booking||null;
-    const events=(await client.query("SELECT e.id,e.entitlement_account_id,e.event_type,e.quantity,e.balance_after,e.created_at FROM public.entitlement_ledger e JOIN public.entitlement_accounts a ON a.id=e.entitlement_account_id WHERE a.customer_id=$2 AND (e.work_occurrence_id=$1::uuid OR (e.reference_type='service_job' AND e.reference_id=$1::text)) ORDER BY e.created_at,e.id",[id,job.customer_id])).rows;
-    const eventIds=[...new Set(events.map(e=>e.entitlement_account_id))];
+    if (canReadFinance && booking) {
+      let invRows = [];
+      const bdReady = (await client.query("SELECT to_regclass('public.billing_documents') IS NOT NULL AS ready")).rows[0]?.ready;
+      if (bdReady) {
+        invRows = (await client.query(
+          `SELECT id, document_number, doc_type, document_status, total_amount, allocated_amount, credited_amount, written_off_amount, outstanding_balance, settlement_status, issue_date
+           FROM public.billing_documents
+           WHERE customer_id = $1
+             AND document_status = 'issued'
+             AND doc_type IN ('standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note')
+             AND (booking_id = $2 OR ($3::uuid IS NOT NULL AND contract_id = $3::uuid))
+           ORDER BY created_at DESC, id DESC`,
+          [job.customer_id, booking.id, booking.contract_id || null]
+        )).rows;
+      }
+      if (invRows.length > 0) {
+        const round2 = (n) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+        const amountBilled = round2(invRows.reduce((s, r) => s + Number(r.total_amount || 0), 0));
+        const outstandingBalance = round2(invRows.reduce((s, r) => s + Number(r.outstanding_balance || 0), 0));
+        const amountPaid = round2(invRows.reduce((s, r) => s + Number(r.allocated_amount || 0), 0));
+        response.financialPosition = {
+          source: 'billing_documents',
+          invoiceNumbers: invRows.map((r) => r.document_number).filter(Boolean),
+          documents: invRows,
+          amountBilled,
+          amountPaid,
+          outstandingBalance,
+          settlementStatus: outstandingBalance <= 0.001 ? 'paid' : (amountPaid > 0 ? 'partially_paid' : 'unpaid'),
+        };
+      } else {
+        const totalAmt = Number(booking.total_amount || 0);
+        const paidAmt = Number(booking.paid_amount || 0);
+        const dueAmt = Math.max(0, Number(booking.due_amount != null ? booking.due_amount : (totalAmt - paidAmt)));
+        response.financialPosition = {
+          source: 'booking_balance',
+          invoiceNumbers: [],
+          documents: [],
+          amountBilled: totalAmt,
+          amountPaid: paidAmt,
+          outstandingBalance: dueAmt,
+          settlementStatus: booking.payment_status || (dueAmt <= 0 ? 'paid' : (paidAmt > 0 ? 'partial' : 'unpaid')),
+        };
+      }
+    }
+    const events=(await client.query("SELECT e.id,e.entitlement_account_id,e.event_type,e.quantity,e.balance_after,e.created_at,a.entitlement_kind FROM public.entitlement_ledger e JOIN public.entitlement_accounts a ON a.id=e.entitlement_account_id WHERE a.customer_id=$2 AND (e.work_occurrence_id=$1::uuid OR (e.reference_type='service_job' AND e.reference_id=$1::text)) ORDER BY e.created_at,e.id",[id,job.customer_id])).rows;
+    const serviceEvents=events.filter(e=>e.entitlement_kind!=='addon_credit');
+    const eventIds=[...new Set(serviceEvents.map(e=>e.entitlement_account_id))];
     const explicit=job.entitlement_account_id;
     const candidate=explicit || (eventIds.length===1?eventIds[0]:null);
     if(eventIds.length>1 || (explicit && eventIds.some(x=>!same(x,explicit)))){response.linkage='conflicting';return response;}
@@ -68,13 +176,26 @@ async function getJobReport(id,scope,{database=db,repository=jobs}={}){
     if(!snapshot && booking) snapshot=(await client.query('SELECT id FROM public.purchase_snapshots WHERE sale_reference=$1 AND customer_id=$2',['BOOKING:'+booking.id,job.customer_id])).rows[0]?.id;
     if(!snapshot){response.linkage=job.booking_id?'legacy_unresolved':'unlinked';return response;}
     if(booking?.purchase_snapshot_id && !same(booking.purchase_snapshot_id,snapshot)){response.linkage='conflicting';return response;}
-    const accounts=(await client.query('SELECT a.*,p.package_name AS snapshot_package_name,p.sale_reference,s.name AS service_name FROM public.entitlement_accounts a JOIN public.purchase_snapshots p ON p.id=a.purchase_snapshot_id AND p.customer_id=a.customer_id LEFT JOIN public.services s ON s.id=a.service_id WHERE a.purchase_snapshot_id=$1 AND a.customer_id=$2 ORDER BY a.created_at,a.id',[snapshot,job.customer_id])).rows;
+    const accounts=(await client.query('SELECT a.*,p.package_name AS snapshot_package_name,p.sale_reference,COALESCE(s.name,ad.name) AS service_name FROM public.entitlement_accounts a JOIN public.purchase_snapshots p ON p.id=a.purchase_snapshot_id AND p.customer_id=a.customer_id LEFT JOIN public.services s ON s.id=a.service_id LEFT JOIN public.addons ad ON ad.id=a.addon_id WHERE a.purchase_snapshot_id=$1 AND a.customer_id=$2 ORDER BY a.created_at,a.id',[snapshot,job.customer_id])).rows;
     if(!accounts.length){response.linkage='legacy_unresolved';return response;}
     response.accounts=accounts;
     response.linkage=explicit?'explicit':account?'ledger_resolved':'snapshot_only';
     response.accountId=account?.id||null;
-    if(account) response.ledger=summarizeLedger(events,account.id,['completed','verified'].includes(job.status));
-    if(['completed','verified'].includes(job.status) && (!response.ledger||response.ledger.netConsumed!==1)) review.flags.push('Job consumption requires ledger reconciliation');
+    const isCompleted = ['completed', 'verified'].includes(job.status);
+    response.entitlementSummary = buildEntitlementBreakdown(accounts, events, isCompleted, account?.id || null);
+    response.purchasedService = {
+      packageName: accounts[0].snapshot_package_name || booking?.package_name || booking?.service_name || actualExecution.serviceName,
+      saleReference: accounts[0].sale_reference || null,
+      includedServices: response.entitlementSummary.map((es) => ({
+        serviceName: es.serviceName,
+        entitlementKind: es.entitlementKind,
+        totalPurchased: es.totalPurchased,
+        validFrom: es.validFrom,
+        validTo: es.validTo,
+      })),
+    };
+    if(account) response.ledger=summarizeLedger(serviceEvents,account.id,isCompleted);
+    if(isCompleted && (!response.ledger||response.ledger.netConsumed!==1)) review.flags.push('Job consumption requires ledger reconciliation');
     return response;
   });
 }

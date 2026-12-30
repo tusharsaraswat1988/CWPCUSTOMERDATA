@@ -77,8 +77,8 @@ export function LoginGate() {
   }
 
   return (
-    <div className="min-h-dvh bg-[#0E141B] flex items-center justify-center p-4">
-      <main className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 p-7">
+    <div className="cwp-login-gate min-h-dvh bg-[#0E141B] flex items-center justify-center p-4">
+      <main className="cwp-login-card w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 p-6 sm:p-7">
         <div className="text-center mb-6">
           <BrandLogo
             slot="loginLogo"
@@ -154,9 +154,9 @@ export function LoginGate() {
                 onClick={() => setShowPassword((v) => !v)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
                 aria-pressed={showPassword}
-                className="flex items-center justify-center p-1 rounded-lg text-slate-400 hover:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/40 cursor-pointer"
+                className="cwp-input-adornment inline-flex items-center justify-center w-9 h-full min-h-[28px] rounded-md text-slate-500 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-blue-600 cursor-pointer"
               >
-                <AppIcon name={showPassword ? 'visibility_off' : 'visibility'} size={18} />
+                <AppIcon name={showPassword ? 'visibility_off' : 'visibility'} size={17} />
               </button>
             )}
           />
@@ -190,10 +190,14 @@ export function LoginGate() {
           </Button>
         </form>
 
-        <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-          <span>CWP Detailers &amp; Motors</span>
-          <a href="/" className="text-slate-600 hover:text-slate-900 hover:underline font-medium">
-            Public Website
+        <div className="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+          <span>Need access or PIN/password reset? Ask your admin.</span>
+          <a
+            href="/"
+            className="min-h-11 sm:min-h-0 inline-flex items-center gap-1 text-blue-700 hover:text-blue-800 underline underline-offset-2 font-medium"
+          >
+            <span>Public Website</span>
+            <AppIcon name="open_in_new" size={13} />
           </a>
         </div>
       </main>

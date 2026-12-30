@@ -385,7 +385,7 @@ export default function CustomersPage() {
           <a
             href={href}
             onClick={(e) => e.stopPropagation()}
-            className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap tabular-nums"
+            className="inline-flex items-center min-h-[26px] text-xs font-medium text-blue-700 hover:underline whitespace-nowrap tabular-nums"
           >
             {formatIndianPhone(raw)}
           </a>
@@ -496,7 +496,7 @@ export default function CustomersPage() {
                 title="View customer details"
                 aria-label={`View details for ${custName}`}
                 onClick={() => { setPanelInitialTab('overview'); setSelectedCustomer(c); }}
-                className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-blue-700 cursor-pointer"
+                className="cwp-icon-action h-8 w-8 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-blue-700 cursor-pointer"
               >
                 <AppIcon name="visibility" size={16} />
               </button>
@@ -514,7 +514,7 @@ export default function CustomersPage() {
                   title="Edit customer profile"
                   aria-label={`Edit ${custName}`}
                   onClick={() => setFormDialog({ open: true, mode: 'edit', customer: c })}
-                  className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                  className="cwp-icon-action h-8 w-8 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
                 >
                   <AppIcon name="edit" size={16} />
                 </button>
@@ -533,7 +533,7 @@ export default function CustomersPage() {
                   title="Assign booking or schedule service"
                   aria-label={`Assign booking for ${custName}`}
                   onClick={() => openAssignJob(c)}
-                  className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+                  className="cwp-icon-action h-8 w-8 rounded inline-flex items-center justify-center text-slate-600 hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
                 >
                   <AppIcon name="event_available" size={16} />
                 </button>
@@ -570,15 +570,13 @@ export default function CustomersPage() {
 
   return (
     <div className="space-y-3">
-      {/* Compact Workstation Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Customers</h1>
-          <p className="text-xs text-slate-500">
-            Manage customer profiles, vehicles, service locations, and schedules ·{' '}
-            <span className="font-semibold text-slate-700 tabular-nums">{pagination.total}</span> customer(s)
-          </p>
-        </div>
+      {/* Compact Workstation Action Bar (Page title is rendered in AdminShell) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <p className="text-xs text-slate-500">
+          Directory showing{' '}
+          <span className="font-semibold text-[var(--cwp-ink)] tabular-nums">{pagination.total}</span> customer(s)
+          {hasActiveFilters ? ' matching current filters' : ''}
+        </p>
         <div className="flex items-center gap-2">
           <Button
             variant="secondary"

@@ -42,8 +42,8 @@ const ROUTES = [
   { path: '/admin/operations', title: 'Operations & Execution' },
   { path: '/admin/staff', title: 'Staff & Workforce' },
   { path: '/admin/finance', title: 'Finance & Billing' },
-  { path: '/admin/payroll', title: 'Payroll' },
-  { path: '/admin/security', title: 'Security & Settings' },
+  { path: '/admin/payroll', title: 'Monthly Salaries' },
+  { path: '/admin/security', title: 'System Administration' },
 ];
 
 const FORBIDDEN_RAW_ICON_TEXTS = [

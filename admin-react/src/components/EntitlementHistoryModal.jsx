@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { restRequest, formatIstDateTime } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
-import { AppIcon, Button, DatePicker, Dialog, Input, Select, StatusBadge } from './ui';
+import { AppIcon, Button, DatePicker, Dialog, Input, Select, StatusBadge, statusToneFor } from './ui';
 
 const EVENT_TYPE_OPTIONS = [
   { value: 'all', label: 'All Events' },
@@ -155,7 +155,11 @@ export function EntitlementHistoryModal({ open, bookingId, consumable, onClose }
                   <DetailField label="Schedule Type" value={[summary.frequency, summary.cadenceMode].filter(Boolean).map((v) => String(v).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())).join(' · ') || '—'} />
                   <div className="space-y-0.5">
                     <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Status</p>
-                    <StatusBadge status={summary.status} />
+                    <StatusBadge
+                      label={summary.status ? String(summary.status).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Unknown'}
+                      tone={statusToneFor(summary.status)}
+                      dot
+                    />
                   </div>
                 </div>
               </div>

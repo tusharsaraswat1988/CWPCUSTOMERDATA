@@ -8,6 +8,8 @@ import {
   Card,
   DataTable,
   Drawer,
+  IssueFilterControl,
+  SeverityIndicator,
   StatusBadge,
   useToast,
 } from '../../components/ui';
@@ -196,8 +198,10 @@ function ApprovalDetailDrawer({ item, onClose }) {
               <div className="font-semibold text-slate-900">
                 Status: <StatusBadge label={statusMeta.label} tone={statusMeta.tone} dot />
               </div>
-              <div className="text-slate-500">
-                Requested {formatIst(item.occurred_at)} · Risk: {humanize(item.risk_level, 'Medium')}
+              <div className="text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>Requested {formatIst(item.occurred_at)}</span>
+                <span aria-hidden="true">·</span>
+                <SeverityIndicator level={item.risk_level || 'medium'} prefix="Risk" size="sm" />
               </div>
             </div>
             {review?.targetRecordLabel && (
@@ -526,7 +530,9 @@ export function AiApprovalsPanel({ initialStatus = 'all', onStatusChange }) {
         <div className="min-w-0">
           <div className="font-medium text-slate-900 cwp-ai-wrap-text">{r.business_summary || 'AI proposal'}</div>
           {r.risk_level && (
-            <div className="text-[11px] text-slate-500">Risk: {humanize(r.risk_level)}</div>
+            <div className="mt-0.5">
+              <SeverityIndicator level={r.risk_level} prefix="Risk" size="sm" />
+            </div>
           )}
         </div>
       ),
@@ -584,24 +590,25 @@ export function AiApprovalsPanel({ initialStatus = 'all', onStatusChange }) {
         title="Approval Queue"
         subtitle="Two-step owner verification: Step 1 verifies and approves exact changes; Step 2 executes the canonical CRM transaction."
       >
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Approval status filters">
-          {FILTER_TABS.map((tab) => {
-            const count = rows.filter((r) => matchesFilter(r, tab.key)).length;
-            const active = filter === tab.key;
-            return (
-              <Button
-                key={tab.key}
-                size="xs"
-                variant={active ? 'primary' : 'secondary'}
-                aria-pressed={active}
-                onClick={() => selectFilter(tab.key)}
-              >
-                <span>{tab.label}</span>
-                <span className="tabular-nums opacity-85">({count})</span>
-              </Button>
-            );
-          })}
-        </div>
+        <IssueFilterControl
+          ariaLabel="Approval status filters"
+          value={filter}
+          onChange={selectFilter}
+          size="sm"
+          options={FILTER_TABS.map((tab) => ({
+            value: tab.key,
+            label: tab.label,
+            count: rows.filter((r) => matchesFilter(r, tab.key)).length,
+            tone:
+              tab.key === 'pending_approval'
+                ? 'warning'
+                : tab.key === 'expired' || tab.key === 'rejected'
+                  ? 'danger'
+                  : tab.key === 'completed'
+                    ? 'success'
+                    : undefined,
+          }))}
+        />
       </Card>
 
       <Card padding="p-0">

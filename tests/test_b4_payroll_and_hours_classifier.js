@@ -272,6 +272,30 @@ async function runPgTests() {
     await client.query('BEGIN');
     const repo = createWorkforcePayrollPgRepo({ db: txWrappedDb });
 
+    async function attachShift(buId, staffId, { code = 'B4_STD_DAY', start = '09:00', end = '17:00' } = {}) {
+      let shRes = await client.query(
+        `SELECT id FROM public.shift_definitions WHERE business_unit_id = $1 AND code = $2 LIMIT 1`,
+        [buId, code]
+      );
+      if (!shRes.rows[0]) {
+        shRes = await client.query(
+          `INSERT INTO public.shift_definitions (
+             business_unit_id, code, name, start_time, end_time,
+             break_duration_minutes, grace_late_minutes, early_departure_minutes,
+             half_day_hours, full_day_hours, is_overnight, timezone, is_active
+           ) VALUES ($1, $2, 'B4 Standard Day Shift', $3::time, $4::time, 0, 0, 0, 4.00, 8.00, FALSE, 'Asia/Kolkata', TRUE)
+           RETURNING id`,
+          [buId, code, start, end]
+        );
+      }
+      await client.query(
+        `INSERT INTO public.staff_shift_assignments (
+           staff_id, shift_id, assignment_type, effective_from, effective_to, is_active, created_by
+         ) VALUES ($1, $2, 'permanent', '2024-01-01', NULL, TRUE, 'b4_test')`,
+        [staffId, shRes.rows[0].id]
+      );
+    }
+
     await check('9. Hand-calculable PG payroll + advances + finalize/reverse + override + month-lock', async () => {
       // Create isolated test business unit, designation, staff, and compensation config inside ROLLBACK tx
       const buRes = await client.query(
@@ -282,12 +306,13 @@ async function runPgTests() {
       const buId = buRes.rows[0].id;
 
       const staffRes = await client.query(
-        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
-         VALUES ('B4-EMP-01', 'B4 Fixture Cleaner', '9999000001', $1, '09:00', '17:00', TRUE)
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, is_active)
+         VALUES ('B4-EMP-01', 'B4 Fixture Cleaner', '9999000001', $1, TRUE)
          RETURNING id`,
         [buId]
       );
       const staffId = staffRes.rows[0].id;
+      await attachShift(buId, staffId);
 
       // Monthly salary = 30,000 for 30-day November 2026 => 1,000/day
       await repo.createCompensationConfig({
@@ -346,7 +371,8 @@ async function runPgTests() {
         reason: 'Verified half day by supervisor',
         actor: 'superadmin',
       });
-      assert.strictEqual(ovr.day_status, 'half');
+      assert.strictEqual(ovr.status, 'half_day');
+      assert.strictEqual(ovr.verificationStatus, 'overridden');
 
       // Create & calculate payroll run for 2026-11
       const payrollRun = await repo.createPayrollRun({
@@ -429,12 +455,13 @@ async function runPgTests() {
       );
       const buId = buRes.rows[0].id;
       const stRes = await client.query(
-        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
-         VALUES ('B4-30D-01', 'B4 30d Staff', '9999000002', $1, '09:00', '17:00', TRUE)
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, is_active)
+         VALUES ('B4-30D-01', 'B4 30d Staff', '9999000002', $1, TRUE)
          RETURNING id`,
         [buId]
       );
       const staffId = stRes.rows[0].id;
+      await attachShift(buId, staffId);
       await repo.createCompensationConfig({
         businessUnitId: buId,
         designationCode: 'cleaner',
@@ -484,15 +511,15 @@ async function runPgTests() {
       );
       const buId = buRes.rows[0].id;
       const nullStaffRes = await client.query(
-        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
-         VALUES ('B4-NULL-BU', 'Secret Excluded Name', '9999000003', NULL, '09:00', '17:00', TRUE)
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, is_active)
+         VALUES ('B4-NULL-BU', 'Secret Excluded Name', '9999000003', NULL, TRUE)
          RETURNING id`
       );
       const nullStaffId = nullStaffRes.rows[0].id;
 
       const noShiftStaffRes = await client.query(
-        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
-         VALUES ('B4-NOSHIFT', 'No Shift Staff', '9999000004', $1, NULL, NULL, TRUE)
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, is_active)
+         VALUES ('B4-NOSHIFT', 'No Shift Staff', '9999000004', $1, TRUE)
          RETURNING id`,
         [buId]
       );
@@ -554,19 +581,21 @@ async function runPgTests() {
 
       // Staff A: fixed_monthly 15000
       const stA = (await client.query(
-        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
-         VALUES ('OWN-A', 'Owner Fixture Fixed', '9999000005', $1, '09:00', '17:00', TRUE)
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, is_active)
+         VALUES ('OWN-A', 'Owner Fixture Fixed', '9999000005', $1, TRUE)
          RETURNING id`,
         [buId]
       )).rows[0].id;
 
       // Staff B: hybrid_fixed_variable 15000 + 100/job
       const stB = (await client.query(
-        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
-         VALUES ('OWN-B', 'Owner Fixture Hybrid', '9999000006', $1, '09:00', '17:00', TRUE)
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, is_active)
+         VALUES ('OWN-B', 'Owner Fixture Hybrid', '9999000006', $1, TRUE)
          RETURNING id`,
         [buId]
       )).rows[0].id;
+      await attachShift(buId, stA);
+      await attachShift(buId, stB);
 
       await repo.createCompensationConfig({
         businessUnitId: buId,
@@ -699,11 +728,12 @@ async function runPgTests() {
       );
       const buId = buRes.rows[0].id;
       const stId = (await client.query(
-        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
-         VALUES ('B4-CAP-01', 'B4 Cap Staff', '9999000007', $1, '09:00', '17:00', TRUE)
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, is_active)
+         VALUES ('B4-CAP-01', 'B4 Cap Staff', '9999000007', $1, TRUE)
          RETURNING id`,
         [buId]
       )).rows[0].id;
+      await attachShift(buId, stId);
       await repo.createCompensationConfig({
         businessUnitId: buId,
         staffId: stId,

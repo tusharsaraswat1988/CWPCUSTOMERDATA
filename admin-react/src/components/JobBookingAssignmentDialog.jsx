@@ -1,11 +1,9 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import {
-  CheckCircle2, AlertTriangle, XCircle, MapPin, Car, Sun, Calendar, Clock, UserCheck, Package, ShieldAlert, Search, Loader2, X,
-} from 'lucide-react';
 import { restRequest, formatIstDate } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
+import { AppIcon, Button, IssueIndicator, StatusBadge, formatIssueCountLabel } from './ui';
+
 const getTodayIst = () => formatIstDate();
-import { Button, StatusBadge } from './ui';
 
 const MODE_META = {
   new_booking: { title: 'New Booking & Assignment', cta: 'Confirm Booking' },
@@ -416,8 +414,8 @@ export function JobBookingAssignmentDialog({
             <h2 id="jbad-title" className="text-base font-semibold">{meta.title}</h2>
             <p className="text-xs text-[var(--cwp-text-muted,#64748b)]">Verified customer, asset, package eligibility, serviceability & live staff availability</p>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close dialog" className="rounded-lg p-1.5 hover:bg-black/5">
-            <X className="w-5 h-5" />
+          <button type="button" onClick={onClose} aria-label="Close dialog" className="cwp-icon-action rounded-lg p-1.5 hover:bg-black/5">
+            <AppIcon name="close" size={18} />
           </button>
         </div>
 
@@ -431,17 +429,17 @@ export function JobBookingAssignmentDialog({
               {!isJobMode && !customerId ? (
                 <div className="space-y-2">
                   <div className="relative">
-                    <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                    <AppIcon name="search" size={16} className="absolute left-3 top-2.5 text-slate-400" />
                     <input
                       type="text"
                       value={customerSearch}
                       onChange={(e) => setCustomerSearch(e.target.value)}
                       placeholder="Search name, phone, customer ID, or vehicle registration..."
                       aria-label="Search customer"
-                      className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
+                      className="cwp-field w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
                     />
                   </div>
-                  {searchingCust && <div className="text-xs text-slate-500 flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" />Searching...</div>}
+                  {searchingCust && <div className="text-xs text-slate-500 flex items-center gap-1"><AppIcon name="progress_activity" size={13} className="animate-spin" />Searching...</div>}
                   {customerResults.length > 0 && (
                     <div className="border border-[var(--cwp-border,#e2e8f0)] rounded-lg divide-y max-h-48 overflow-y-auto">
                       {customerResults.map((c) => (
@@ -480,7 +478,7 @@ export function JobBookingAssignmentDialog({
                 </div>
               )}
               {ctxError && <div role="alert" className="text-xs text-red-600">{ctxError}</div>}
-              {loadingCtx && <div className="text-xs text-slate-500 flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" />Loading assets, packages & addresses...</div>}
+              {loadingCtx && <div className="text-xs text-slate-500 flex items-center gap-1"><AppIcon name="progress_activity" size={13} className="animate-spin" />Loading assets, packages & addresses...</div>}
             </section>
 
             {/* Section B: Asset */}
@@ -490,10 +488,10 @@ export function JobBookingAssignmentDialog({
                 {!isJobMode && (
                   <div className="flex gap-2">
                     <button type="button" onClick={() => { setAssetType('vehicle'); setSolarId(''); setConsumableId(''); }} className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${assetType === 'vehicle' ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-[var(--cwp-border,#e2e8f0)]'}`}>
-                      <Car className="w-3.5 h-3.5" /> Vehicle ({(context?.vehicles || []).length})
+                      <AppIcon name="directions_car" size={14} /> Vehicle ({(context?.vehicles || []).length})
                     </button>
                     <button type="button" onClick={() => { setAssetType('solar'); setVehicleId(''); setConsumableId(''); }} className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${assetType === 'solar' ? 'border-amber-600 bg-amber-50 text-amber-800' : 'border-[var(--cwp-border,#e2e8f0)]'}`}>
-                      <Sun className="w-3.5 h-3.5" /> Solar ({(context?.solarInstallations || []).length})
+                      <AppIcon name="solar_power" size={14} /> Solar ({(context?.solarInstallations || []).length})
                     </button>
                   </div>
                 )}
@@ -560,7 +558,7 @@ export function JobBookingAssignmentDialog({
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">C. Service & Commercial Basis</h3>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" onClick={() => setCommercialMode('existing_entitlement')} className={`px-3 py-1.5 rounded-lg text-xs font-medium border ${commercialMode === 'existing_entitlement' ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-[var(--cwp-border,#e2e8f0)]'}`}>
-                    <Package className="w-3.5 h-3.5 inline mr-1" />Use Existing Package ({activeAssetEntitlements.length})
+                    <AppIcon name="inventory_2" size={14} className="inline mr-1" />Use Existing Package ({activeAssetEntitlements.length})
                   </button>
                   <button type="button" onClick={() => { setCommercialMode('one_time_paid'); setConsumableId(''); }} className={`px-3 py-1.5 rounded-lg text-xs font-medium border ${commercialMode === 'one_time_paid' ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-[var(--cwp-border,#e2e8f0)]'}`}>
                     New One-Time Paid Service
@@ -637,7 +635,7 @@ export function JobBookingAssignmentDialog({
                         className={`w-full text-left rounded-xl border p-3 text-xs space-y-0.5 ${active ? 'border-blue-600 bg-blue-50/70' : 'border-[var(--cwp-border,#e2e8f0)] hover:border-blue-300'}`}
                       >
                         <div className="font-semibold text-sm flex items-center gap-1.5">
-                          <MapPin className="w-3.5 h-3.5 text-slate-500" />
+                          <AppIcon name="location_on" size={14} className="text-slate-500" />
                           <span>{l.label || l.location_name || 'Address'}</span>
                           {l.needsAddressReview && <StatusBadge label="Needs Review" tone="warning" />}
                           {l.latitude == null && <span className="text-[10px] text-amber-700 font-normal">(No GPS pin)</span>}
@@ -662,11 +660,11 @@ export function JobBookingAssignmentDialog({
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">E. Appointment Date & Time (IST)</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label htmlFor="jbad-date" className="text-xs font-medium flex items-center gap-1"><Calendar className="w-3.5 h-3.5" />Date</label>
-                    <input id="jbad-date" type="date" value={scheduledDate} onChange={(e) => { setScheduledDate(e.target.value); setScheduledTime(''); }} className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]" />
+                    <label htmlFor="jbad-date" className="text-xs font-medium flex items-center gap-1"><AppIcon name="calendar_today" size={14} />Date</label>
+                    <input id="jbad-date" type="date" value={scheduledDate} onChange={(e) => { setScheduledDate(e.target.value); setScheduledTime(''); }} className="cwp-field mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]" />
                   </div>
                   <div>
-                    <label htmlFor="jbad-time" className="text-xs font-medium flex items-center gap-1"><Clock className="w-3.5 h-3.5" />Time Slot</label>
+                    <label htmlFor="jbad-time" className="text-xs font-medium flex items-center gap-1"><AppIcon name="schedule" size={14} />Time Slot</label>
                     {loadingSlots ? (
                       <div className="mt-2 text-xs text-slate-500">Loading slots...</div>
                     ) : slotsData?.slots?.length > 0 ? (
@@ -695,7 +693,7 @@ export function JobBookingAssignmentDialog({
                   {staffData && <span className="text-[11px] text-slate-500">{staffData.availableCount} available · {staffData.unavailableCount} unavailable</span>}
                 </div>
                 {loadingStaff ? (
-                  <div className="text-xs text-slate-500 flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" />Checking live staff schedules, leave & DCC routes...</div>
+                  <div className="text-xs text-slate-500 flex items-center gap-1"><AppIcon name="progress_activity" size={13} className="animate-spin" />Checking live staff schedules, leave & DCC routes...</div>
                 ) : (
                   <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
                     {(staffData?.staff || []).map((st) => {
@@ -716,7 +714,7 @@ export function JobBookingAssignmentDialog({
                         >
                           <div className="min-w-0">
                             <div className="font-semibold text-sm flex items-center gap-1.5">
-                              <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                              <AppIcon name="assignment_ind" size={14} className="shrink-0" />
                               <span className="truncate">{st.name}</span>
                               {st.workloadCount > 0 && <span className="text-[10px] font-normal text-slate-500">({st.workloadCount} jobs today)</span>}
                             </div>
@@ -762,29 +760,42 @@ export function JobBookingAssignmentDialog({
             </dl>
 
             <div className="border-t border-[var(--cwp-border,#e2e8f0)] pt-3 space-y-1.5 text-xs">
-              {[
-                ['Customer verified', Boolean(customerId)],
-                ['Asset verified', Boolean(isJobMode || vehicleId || solarId)],
-                ['Service selected', Boolean(isJobMode || serviceId || consumableId)],
-                ['Address serviceable', Boolean(isJobMode || (locationId && serviceability && !serviceability.blocking))],
-                ['Staff available', Boolean(!staffId || selectedStaff?.available)],
-              ].map(([label, ok]) => (
+              {['Customer verified', 'Asset verified', 'Service selected', 'Address serviceable', 'Staff available'].map((label, idx) => {
+                const ok = [
+                  Boolean(customerId),
+                  Boolean(isJobMode || vehicleId || solarId),
+                  Boolean(isJobMode || serviceId || consumableId),
+                  Boolean(isJobMode || (locationId && serviceability && !serviceability.blocking)),
+                  Boolean(!staffId || selectedStaff?.available),
+                ][idx];
+                return (
                 <div key={label} className="flex items-center gap-2">
-                  {ok ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> : <XCircle className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
+                  {ok ? <AppIcon name="check_circle" size={14} className="text-emerald-600 shrink-0" /> : <AppIcon name="cancel" size={14} className="text-slate-400 shrink-0" />}
                   <span className={ok ? 'text-slate-800' : 'text-slate-500'}>{label}</span>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             {validation?.blockingErrors?.length > 0 && (
               <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800 space-y-1">
-                <div className="font-semibold flex items-center gap-1"><ShieldAlert className="w-3.5 h-3.5" />Blocking Issues</div>
+                <IssueIndicator
+                  label={formatIssueCountLabel(validation.blockingErrors.length, 'blocking issue')}
+                  tone="danger"
+                  icon="error"
+                  size="sm"
+                />
                 {validation.blockingErrors.map((e, i) => <div key={i}>{e.message}</div>)}
               </div>
             )}
             {validation?.warnings?.length > 0 && (
               <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900 space-y-1">
-                <div className="font-semibold flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5" />Warnings</div>
+                <IssueIndicator
+                  label={formatIssueCountLabel(validation.warnings.length, 'warning')}
+                  tone="warning"
+                  icon="warning"
+                  size="sm"
+                />
                 {validation.warnings.map((w, i) => <div key={i}>{w.message}</div>)}
               </div>
             )}
@@ -796,8 +807,8 @@ export function JobBookingAssignmentDialog({
           <div className="text-xs text-red-600 max-w-md">{submitError}</div>
           <div className="flex items-center gap-2 ml-auto">
             <Button variant="secondary" onClick={onClose} disabled={submitting}>Cancel</Button>
-            <Button variant="primary" onClick={handleSubmit} disabled={!canSubmit}>
-              {submitting ? <><Loader2 className="w-4 h-4 animate-spin mr-1" />Processing...</> : meta.cta}
+            <Button variant="primary" onClick={handleSubmit} disabled={!canSubmit} loading={submitting}>
+              {submitting ? 'Processing...' : meta.cta}
             </Button>
           </div>
         </div>

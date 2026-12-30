@@ -3,6 +3,24 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    (function () {
+      try {
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        var stored = localStorage.getItem('cwp-color-scheme');
+        if (stored !== 'light' && stored !== 'dark') stored = null;
+        if (meta && stored) meta.content = stored;
+        var darkQuery = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var resolved = stored || (darkQuery ? 'dark' : 'light');
+        document.documentElement.dataset.resolvedTheme = resolved;
+        document.documentElement.dataset.themeMode = stored || 'system';
+      } catch (e) {
+        document.documentElement.dataset.resolvedTheme = 'light';
+        document.documentElement.dataset.themeMode = 'system';
+      }
+    })();
+  </script>
   <meta name="theme-color" content="#0E141B">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -13,12 +31,12 @@
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32x32.png">
   <link rel="preload" href="/fonts/material-symbols-outlined.woff2" as="font" type="font/woff2" crossorigin>
-  <script type="module" crossorigin src="/staff-react/assets/index-D4naOwby.js"></script>
+  <script type="module" crossorigin src="/staff-react/assets/index-DcOcFWbB.js"></script>
   <link rel="modulepreload" crossorigin href="/staff-react/assets/query-vendor-CxzflZID.js">
   <link rel="modulepreload" crossorigin href="/staff-react/assets/react-vendor-OBY_FU2D.js">
-  <link rel="stylesheet" crossorigin href="/staff-react/assets/index-B7hjJ5WE.css">
+  <link rel="stylesheet" crossorigin href="/staff-react/assets/index-3-RmyGmI.css">
 </head>
-<body class="bg-[#F5F7FB] text-slate-900 antialiased">
+<body class="antialiased">
   <div id="root"></div>
 </body>
 </html>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AppIcon } from './AppIcon';
 import { Button } from './Button';
 import { EmptyState, ErrorState, LoadingState } from './AsyncStates';
@@ -51,6 +51,9 @@ export function DataTable({
   const effectivePageSize = hidePagination ? Math.max(1, sortedRows.length) : pageSize;
   const totalPages = hidePagination ? 1 : Math.max(1, Math.ceil(sortedRows.length / effectivePageSize));
   const safePage = Math.min(page, totalPages);
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
   const pageRows = useMemo(() => {
     if (hidePagination) return sortedRows;
     const start = (safePage - 1) * effectivePageSize;
@@ -131,7 +134,7 @@ export function DataTable({
                 <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11.5px]">
                   {detailCols.map((col) => (
                     <div key={col.key} className="min-w-0">
-                      <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 truncate">
+                      <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 truncate">
                         {col.label || col.key}
                       </dt>
                       <dd className="text-slate-700 break-words mt-0.5 leading-snug">
@@ -167,7 +170,7 @@ export function DataTable({
           <thead>
             <tr
               style={{ fontSize: 'var(--cwp-d-th-font)' }}
-              className="border-b border-slate-200 bg-slate-50 sticky top-0 z-10 font-semibold uppercase tracking-wide text-slate-500"
+              className="border-b border-slate-200 bg-slate-50 sticky top-0 z-10 font-semibold tracking-wide text-slate-600"
             >
               {columns.map((col) => {
                 const isSorted = sortKey === col.key;
@@ -183,7 +186,7 @@ export function DataTable({
                       <button
                         type="button"
                         onClick={() => toggleSort(col.key)}
-                        className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600 rounded"
+                        className="inline-flex items-center gap-1 min-h-[28px] py-1 -my-1 px-1 -mx-1 hover:text-[var(--cwp-ink)] cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600 rounded"
                       >
                         <span>{col.label}</span>
                         <AppIcon

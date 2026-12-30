@@ -3,11 +3,22 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#0E141B">
-  <title>CWP Admin — Operations Portal</title>
-  <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32x32.png">
+  <meta name="color-scheme" content="light dark">
   <script>
     (function () {
+      try {
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        var stored = localStorage.getItem('cwp-color-scheme');
+        if (stored !== 'light' && stored !== 'dark') stored = null;
+        if (meta && stored) meta.content = stored;
+        var darkQuery = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var resolved = stored || (darkQuery ? 'dark' : 'light');
+        document.documentElement.dataset.resolvedTheme = resolved;
+        document.documentElement.dataset.themeMode = stored || 'system';
+      } catch (e) {
+        document.documentElement.dataset.resolvedTheme = 'light';
+        document.documentElement.dataset.themeMode = 'system';
+      }
       try {
         var d = localStorage.getItem('cwp_admin_density');
         if (d !== 'compact' && d !== 'standard' && d !== 'comfortable') d = 'compact';
@@ -17,8 +28,11 @@
       }
     })();
   </script>
+  <meta name="theme-color" content="#0E141B">
+  <title>CWP Admin — Operations Portal</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32x32.png">
 </head>
-<body class="bg-[#F5F7FB] text-slate-900 antialiased">
+<body class="antialiased">
   <div id="root"></div>
   <script type="module" src="/src/main.jsx"></script>
 </body>

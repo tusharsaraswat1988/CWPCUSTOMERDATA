@@ -477,20 +477,10 @@ export default function RoutesPage() {
   );
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h2 className="text-xl font-bold tracking-tight text-slate-900">
-              DCC Route Planning &amp; Sequencing
-            </h2>
-            <PersistenceStatusPill persistenceMode={routesPersistence} sourceLabel="routes" />
-          </div>
-          <p className="text-sm text-slate-600 mt-1">
-            Configure recurring Daily Car Cleaning (DCC) routes, assign primary DCC staff, sequence vehicle stops, and clear the unassigned DCC vehicle queue.
-          </p>
-        </div>
+    <div className="space-y-4">
+      {/* Compact Operations Bar (Route title rendered in AdminShell) */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <PersistenceStatusPill persistenceMode={routesPersistence} sourceLabel="routes" />
 
         <div className="flex items-center gap-2 flex-wrap">
           <Link href="/operations">

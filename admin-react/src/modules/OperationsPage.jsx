@@ -9,6 +9,7 @@ import {
   formatIstDateTime,
 } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
+import { getDomainStatusMeta } from '../lib/businessLanguage';
 import { isStaffActive, staffMatchesCategory as staffMatchesJobCategory } from '../lib/staffFilters';
 import { useAuth } from '../lib/authContext';
 import { useOpsRoutesQueries } from '../lib/useOpsRoutesQueries';
@@ -26,6 +27,7 @@ import {
   Dialog,
   Drawer,
   Input,
+  IssueCountIndicator,
   Select,
   StatusBadge,
   Tabs,
@@ -43,67 +45,32 @@ import {
 import { CompactKpiStrip } from '../components/CompactKpiStrip';
 import { ServiceJobReport } from '../components/ServiceJobReport';
 import { DCCJobDetailDrawer } from '../components/DCCJobDetailDrawer';
+import { CustomerContextPanel } from '../components/CustomerContextPanel';
 
 export function classifyDccStatus(record) {
   const raw = String(record?.status || '').toLowerCase().trim();
   const note = String(record?.notes || record?.tag || '').toLowerCase();
-  if (raw === 'missed') {
-    return { code: 'missed', label: 'Company Missed', tone: 'danger' };
-  }
-  if (raw === 'customer_skipped' || raw === 'skipped') {
-    return { code: 'customer_skipped', label: 'Customer Skipped', tone: 'info' };
-  }
-  if (
-    raw === 'car_not_available' ||
-    raw === 'car_not_present' ||
-    record?.car_not_present === true ||
-    /(car_not_present|car\s*nhi\s*hai|car\s*nahi\s*hai|not\s*available)/i.test(note)
-  ) {
-    return { code: 'car_not_available', label: 'Customer Unavailable', tone: 'warning' };
-  }
-  if (raw === 'cancelled') {
-    return { code: 'cancelled', label: 'Cancelled', tone: 'neutral' };
-  }
-  if (raw === 'completed') {
-    return { code: 'completed', label: 'Completed', tone: 'success' };
-  }
-  return { code: 'auto_generated', label: 'Pending Cleaning', tone: 'warning' };
+  let code = 'auto_generated';
+  if (raw === 'missed') code = 'missed';
+  else if (raw === 'customer_skipped' || raw === 'skipped') code = 'customer_skipped';
+  else if (raw === 'car_not_available' || raw === 'car_not_present' || record?.car_not_present === true || /(car_not_present|car\s*nhi\s*hai|car\s*nahi\s*hai|not\s*available)/i.test(note)) code = 'car_not_available';
+  else if (raw === 'cancelled') code = 'cancelled';
+  else if (raw === 'completed') code = 'completed';
+  const meta = getDomainStatusMeta(code, 'dcc');
+  return { code, label: meta.label, tone: meta.tone };
 }
 
 export function classifyServiceJobStatus(job, todayIst = formatIstDate()) {
   const raw = String(job?.status || 'scheduled').toLowerCase().trim();
   const schedDate = extractIstDate(job?.scheduled_date);
-  const isOverdue = Boolean(
-    schedDate &&
-      schedDate < todayIst &&
-      ['scheduled', 'assigned', 'enrolled', 'in_progress'].includes(raw)
-  );
-
-  let label = raw.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
-  let tone = statusToneFor(raw);
+  const isOverdue = Boolean(schedDate && schedDate < todayIst && ['scheduled', 'assigned', 'enrolled', 'in_progress'].includes(raw));
   if (raw === 'cancelled') {
-    return { code: 'cancelled', label: 'Cancelled', tone: 'neutral', isOverdue: false };
+    const meta = getDomainStatusMeta('cancelled', 'job');
+    return { code: 'cancelled', label: meta.label, tone: meta.tone, isOverdue: false };
   }
-  if (raw === 'completed') {
-    label = 'Awaiting Verification';
-    tone = 'warning';
-  } else if (raw === 'verified') {
-    label = 'Verified';
-    tone = 'success';
-  } else if (raw === 'in_progress') {
-    label = 'In Progress';
-    tone = 'info';
-  } else if (raw === 'enrolled') {
-    label = 'Accepted';
-    tone = 'info';
-  } else if (raw === 'assigned') {
-    label = 'Assigned';
-    tone = 'info';
-  } else if (raw === 'scheduled') {
-    label = job?.assigned_staff_id ? 'Scheduled' : 'Awaiting Assignment';
-    tone = job?.assigned_staff_id ? 'info' : 'warning';
-  }
-  return { code: raw, label, tone, isOverdue };
+  const effectiveKey = raw === 'scheduled' && !job?.assigned_staff_id ? 'unassigned' : raw;
+  const meta = getDomainStatusMeta(effectiveKey, 'job');
+  return { code: raw, label: meta.label, tone: meta.tone, isOverdue };
 }
 
 function isClosedDate(dateStr, operatingHours, closures = []) {
@@ -313,6 +280,27 @@ export default function OperationsPage() {
   const [manualReason, setManualReason] = useState('');
   const [manualNotes, setManualNotes] = useState('');
   const [manualCustConfirmed, setManualCustConfirmed] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+
+  const opsFilterCount = useMemo(() => {
+    if (activeTab === 'dcc') {
+      let c = 0;
+      if (dccRouteFilter !== 'all') c += 1;
+      if (dccStaffFilter !== 'all') c += 1;
+      if (dccStatusFilter !== 'all') c += 1;
+      if (dccWindowMode !== 'day') c += 1;
+      return c;
+    }
+    if (activeTab === 'jobs') {
+      let c = 0;
+      if (jobScopeMode !== 'all') c += 1;
+      if (jobCategoryFilter !== 'all') c += 1;
+      if (jobStatusFilter !== 'all') c += 1;
+      if (jobAssignedFilter !== 'all') c += 1;
+      return c;
+    }
+    return 0;
+  }, [activeTab, dccRouteFilter, dccStaffFilter, dccStatusFilter, dccWindowMode, jobScopeMode, jobCategoryFilter, jobStatusFilter, jobAssignedFilter]);
   const [reopenModalJob, setReopenModalJob] = useState(null);
   const [reopenReason, setReopenReason] = useState('');
   const [cancelModalJob, setCancelModalJob] = useState(null);
@@ -911,8 +899,30 @@ export default function OperationsPage() {
       {/* TAB 1: DAILY CLEANING (DCC) */}
       {activeTab === 'dcc' ? (
         <div className="space-y-3">
-          {/* Single authoritative compact filter bar */}
-          <div className="rounded-md border border-slate-200 bg-white px-3 py-2.5 flex flex-wrap items-end gap-2.5">
+          {/* Mobile Search + Filters Trigger */}
+          <div className="sm:hidden rounded-md border border-[var(--cwp-border)] bg-[var(--cwp-surface-card)] px-2.5 py-2 flex items-end gap-2">
+            <Input
+              label="Search"
+              placeholder="Vehicle, customer, route…"
+              leadingIcon="search"
+              value={dccSearch}
+              onChange={(e) => setDccSearch(e.target.value)}
+              className="flex-1 min-w-0"
+            />
+            <Button
+              type="button"
+              variant={opsFilterCount > 0 ? 'primary' : 'secondary'}
+              size="md"
+              icon="tune"
+              onClick={() => setMobileFiltersOpen(true)}
+              className="min-h-[44px] shrink-0"
+            >
+              {opsFilterCount > 0 ? `Filters (${opsFilterCount})` : 'Filters'}
+            </Button>
+          </div>
+
+          {/* Desktop compact filter bar */}
+          <div className="hidden sm:flex rounded-md border border-[var(--cwp-border)] bg-[var(--cwp-surface-card)] px-3 py-2.5 flex-wrap items-end gap-2.5">
             <Input
               label="Search"
               placeholder="Vehicle, customer, route…"
@@ -1114,7 +1124,27 @@ export default function OperationsPage() {
       {/* TAB 2: OTHER SERVICES (Non-DCC Jobs Exclusively) */}
       {activeTab === 'jobs' ? (
         <div className="space-y-3">
-          <div className="rounded-md border border-slate-200 bg-white px-3 py-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
+          <div className="sm:hidden rounded-md border border-[var(--cwp-border)] bg-[var(--cwp-surface-card)] px-2.5 py-2 flex items-end gap-2">
+            <Input
+              label="Search"
+              placeholder="Customer, phone, reg, staff…"
+              leadingIcon="search"
+              value={jobSearch}
+              onChange={(e) => setJobSearch(e.target.value)}
+              className="flex-1 min-w-0"
+            />
+            <Button
+              type="button"
+              variant={opsFilterCount > 0 ? 'primary' : 'secondary'}
+              size="md"
+              icon="tune"
+              onClick={() => setMobileFiltersOpen(true)}
+              className="min-h-[44px] shrink-0"
+            >
+              {opsFilterCount > 0 ? `Filters (${opsFilterCount})` : 'Filters'}
+            </Button>
+          </div>
+          <div className="hidden sm:grid rounded-md border border-[var(--cwp-border)] bg-[var(--cwp-surface-card)] px-3 py-2.5 grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
             <Input
               label="Search"
               placeholder="Customer, phone, reg, staff…"
@@ -1315,9 +1345,16 @@ export default function OperationsPage() {
 
           {unassignedCount > 0 ? (
             <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
-              <span className="inline-flex items-center gap-2">
-                <AppIcon name="alt_route" size={18} />
-                <strong>{unassignedCount} Unassigned Active DCC Vehicle{unassignedCount === 1 ? '' : 's'}</strong> — not mapped to any permanent route.
+              <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                <IssueCountIndicator
+                  count={unassignedCount}
+                  singular="unassigned active DCC vehicle"
+                  plural="unassigned active DCC vehicles"
+                  tone="warning"
+                  icon="alt_route"
+                  size="sm"
+                />
+                <span className="text-amber-900">— not mapped to any permanent route.</span>
               </span>
               <Link href="/routes">
                 <Button size="xs" variant="secondary" icon="open_in_new">
@@ -1339,6 +1376,7 @@ export default function OperationsPage() {
                 loading={dccQuery.isLoading}
                 onRowClick={(r) => setSelectedDcc(r)}
                 emptyTitle="Zero company-missed DCC jobs"
+                emptyDescription="All scheduled DCC cleanings are completed or pending normally."
               />
             </Card>
 
@@ -1353,6 +1391,7 @@ export default function OperationsPage() {
                 loading={dccQuery.isLoading}
                 onRowClick={(r) => setSelectedDcc(r)}
                 emptyTitle="Zero customer-unavailable records"
+                emptyDescription="No customer-unavailable DCC vehicles recorded for the selected date."
               />
             </Card>
           </div>
@@ -1369,6 +1408,7 @@ export default function OperationsPage() {
                 loading={dccQuery.isLoading}
                 onRowClick={(r) => setSelectedDcc(r)}
                 emptyTitle="Zero customer-skipped records"
+                emptyDescription="No customer-skipped DCC visits recorded for the selected date."
               />
             </Card>
           ) : null}
@@ -1410,6 +1450,7 @@ export default function OperationsPage() {
                 rows={stats.allUnassignedJobs}
                 onRowClick={(j) => setSelectedJob(j)}
                 emptyTitle="All one-time jobs have staff assigned"
+                emptyDescription="Every open non-DCC service visit currently has an assigned staff member."
               />
             </Card>
 
@@ -1430,6 +1471,7 @@ export default function OperationsPage() {
                 rows={[...stats.allOverdue, ...stats.allAwaitingVerify]}
                 onRowClick={(j) => setSelectedJob(j)}
                 emptyTitle="Zero overdue or unverified jobs"
+                emptyDescription="All past-date service visits are closed and no completed jobs await sign-off."
               />
             </Card>
           </div>
@@ -1508,6 +1550,32 @@ export default function OperationsPage() {
         {selectedJob ? (
           <div className="space-y-3">
             <ServiceJobReport job={selectedJob} status={classifyServiceJobStatus(selectedJob, todayIst)} overdue={classifyServiceJobStatus(selectedJob, todayIst).isOverdue}/>
+            {selectedJob.customer_id ? (
+              <details className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                <summary className="cursor-pointer px-3 py-2 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 flex items-center justify-between select-none">
+                  <span className="inline-flex items-center gap-1.5">
+                    <AppIcon name="folder_shared" size={14} />
+                    <span>Customer Context, Assets, Plans &amp; Payment Summary</span>
+                  </span>
+                  <AppIcon name="expand_more" size={15} className="text-slate-500" />
+                </summary>
+                <div className="px-3 py-2.5 border-t border-slate-200">
+                  <CustomerContextPanel
+                    customerId={selectedJob.customer_id}
+                    customerNameFallback={selectedJob.customer_name}
+                    customerPhoneFallback={selectedJob.customer_phone}
+                    activeJob={selectedJob}
+                    onAssignStaff={(job) => {
+                      setAssignModalJob(job);
+                      setAssignStaffId(job?.assigned_staff_id || '');
+                    }}
+                    onPaymentRecorded={() => {
+                      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+                    }}
+                  />
+                </div>
+              </details>
+            ) : null}
             {canVerifyWork && selectedJob.status === 'completed' ? (
               <Textarea label="Verification Remarks (Optional)" rows={2} value={verifyNotes} onChange={(e) => setVerifyNotes(e.target.value)} />
             ) : null}
@@ -1696,6 +1764,127 @@ export default function OperationsPage() {
       >
         <Textarea label="Mandatory Reason" required rows={2} value={reopenReason} onChange={(e) => setReopenReason(e.target.value)} />
       </Dialog>
+      {/* Mobile Operations Filter Drawer */}
+      <Drawer
+        open={mobileFiltersOpen}
+        onClose={() => setMobileFiltersOpen(false)}
+        title={activeTab === 'dcc' ? 'Filter Daily Cleaning (DCC)' : 'Filter Service Jobs'}
+        subtitle="Filter operational jobs by service line, route, staff, or status"
+        footer={
+          <div className="flex items-center justify-between gap-2 w-full">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              icon="filter_alt_off"
+              onClick={() => {
+                clearFilters();
+                setMobileFiltersOpen(false);
+              }}
+            >
+              Reset All
+            </Button>
+            <Button type="button" variant="primary" size="sm" onClick={() => setMobileFiltersOpen(false)}>
+              Apply Filters
+            </Button>
+          </div>
+        }
+      >
+        {activeTab === 'dcc' ? (
+          <div className="space-y-3">
+            <Select
+              label="Route"
+              value={dccRouteFilter}
+              options={[{ value: 'all', label: 'All Routes' }, ...routes.map((r) => ({ value: r.id, label: r.name }))]}
+              onChange={(e) => setDccRouteFilter(e.target.value)}
+            />
+            <Select
+              label="Staff"
+              value={dccStaffFilter}
+              options={[
+                { value: 'all', label: 'All Staff' },
+                ...staffList.filter(isStaffActive).map((s) => ({ value: s.id, label: s.name || s.staff_name || 'Staff' })),
+              ]}
+              onChange={(e) => setDccStaffFilter(e.target.value)}
+            />
+            <Select
+              label="Status"
+              value={dccStatusFilter}
+              options={[
+                { value: 'all', label: 'All Statuses' },
+                { value: 'attention', label: 'Attention Required' },
+                { value: 'auto_generated', label: 'Pending Cleaning' },
+                { value: 'completed', label: 'Completed' },
+                { value: 'car_not_available', label: 'Customer Unavailable' },
+                { value: 'missed', label: 'Company Missed' },
+                { value: 'customer_skipped', label: 'Customer Skipped' },
+                { value: 'cancelled', label: 'Cancelled' },
+              ]}
+              onChange={(e) => setDccStatusFilter(e.target.value)}
+            />
+            <Select
+              label="Date Window"
+              value={dccWindowMode}
+              options={[
+                { value: 'day', label: 'Selected Day' },
+                { value: 'range', label: 'Last 14 Days' },
+              ]}
+              onChange={(e) => setDccWindowMode(e.target.value)}
+            />
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <Select
+              label="Date Scope"
+              value={jobScopeMode}
+              options={[
+                { value: 'day', label: `Only ${formatIstDateDisplay(selectedDate, { compact: true })}` },
+                { value: 'all', label: 'All Scheduled & Recent' },
+              ]}
+              onChange={(e) => setJobScopeMode(e.target.value)}
+            />
+            <Select
+              label="Service Category"
+              value={jobCategoryFilter}
+              options={[
+                { value: 'all', label: 'All Services' },
+                { value: 'car_wash', label: 'Car Wash' },
+                { value: 'detailing', label: 'Detailing' },
+                { value: 'solar', label: 'Solar Cleaning' },
+              ]}
+              onChange={(e) => setJobCategoryFilter(e.target.value)}
+            />
+            <Select
+              label="Status"
+              value={jobStatusFilter}
+              options={[
+                { value: 'all', label: 'All Statuses' },
+                { value: 'pending', label: 'Pending Jobs' },
+                { value: 'done', label: 'Completed & Verified' },
+                { value: 'attention', label: 'Attention Required' },
+                { value: 'scheduled', label: 'Scheduled / Awaiting Assign' },
+                { value: 'assigned', label: 'Assigned' },
+                { value: 'in_progress', label: 'In Progress' },
+                { value: 'completed', label: 'Awaiting Verification' },
+                { value: 'verified', label: 'Verified' },
+                { value: 'overdue', label: 'Overdue Only' },
+                { value: 'cancelled', label: 'Cancelled' },
+              ]}
+              onChange={(e) => setJobStatusFilter(e.target.value)}
+            />
+            <Select
+              label="Assignment"
+              value={jobAssignedFilter}
+              options={[
+                { value: 'all', label: 'All' },
+                { value: 'assigned', label: 'Staff Assigned' },
+                { value: 'unassigned', label: 'Awaiting Assignment' },
+              ]}
+              onChange={(e) => setJobAssignedFilter(e.target.value)}
+            />
+          </div>
+        )}
+      </Drawer>
     </div>
   );
 }

@@ -348,6 +348,8 @@ export default function JobsPage() {
   const [specialPhotoProcessing, setSpecialPhotoProcessing] = useState(false);
   const [specialPhoto2Processing, setSpecialPhoto2Processing] = useState(false);
   const [specialNotes, setSpecialNotes] = useState('');
+  /** @type {[string[], Function]} */
+  const [selectedAddonIds, setSelectedAddonIds] = useState([]);
   const [specialFormError, setSpecialFormError] = useState('');
 
   // Exception / Customer Unavailable / Reschedule request modal state
@@ -487,6 +489,13 @@ export default function JobsPage() {
     setSpecialPhotoProcessing(false);
     setSpecialPhoto2Processing(false);
     setSpecialNotes('');
+    const jobAddons = Array.isArray(job?.addons) ? job.addons : [];
+    setSelectedAddonIds(
+      jobAddons
+        .filter((a) => a.status === 'completed' || a.isRequired)
+        .map((a) => String(a.addonId || a.addon_id))
+        .filter(Boolean)
+    );
     setSpecialFormError('');
   }
 
@@ -800,6 +809,7 @@ export default function JobsPage() {
         photos: photosList,
         requirePhoto: true,
         notes,
+        performedAddonIds: selectedAddonIds,
         completedAtDevice,
         latitude: gps.latitude,
         longitude: gps.longitude,
@@ -834,6 +844,7 @@ export default function JobsPage() {
               outcome: 'completed',
               afterPhotoUrls: uploadedUrls,
               notes,
+              performedAddonIds: selectedAddonIds,
               completedAtDevice,
               clientMutationId,
               latitude: gps.latitude,
@@ -980,6 +991,7 @@ export default function JobsPage() {
 
   return (
     <div className="space-y-4">
+      <h1 className="sr-only">{t('nav.jobs')}</h1>
       {/* Segment Tabs — dynamic eligible tabs + Completed History */}
       <div
         className={`grid p-1 rounded-2xl bg-slate-200/80 gap-1 ${
@@ -1158,8 +1170,9 @@ export default function JobsPage() {
             {filteredDcc.map((job, idx) => {
               const vehKey = String(job.vehicleId || job.id || idx);
               const queued = queueByVehicle.get(vehKey);
+              const syncConflict = queued?.syncStatus === 'sync_conflict';
               const syncFailed = queued?.syncStatus === 'sync_failed';
-              const syncWaiting = Boolean(queued && !syncFailed);
+              const syncWaiting = Boolean(queued && !syncFailed && !syncConflict);
               const st = String(job.status || '').toLowerCase();
               const isStopped = Boolean(job.isStopped || String(job.serviceStatus || '').toLowerCase() === 'stopped');
               const localProof = localProofByVehicle.get(vehKey);
@@ -1168,7 +1181,9 @@ export default function JobsPage() {
               const isCarMissing = st === 'car_not_available' || job.carNotAvailable || Boolean(localProof?.isNotPresent);
               const telHref = safeTelHref(job.customerPhone || job.customerNumber || job.phone);
 
-              const badgeLabel = syncFailed
+              const badgeLabel = syncConflict
+                ? (lang === 'hi' ? 'टकराव — रीफ़्रेश करें' : 'Conflict (Refresh)')
+                : syncFailed
                 ? t('jobs.statusSyncFailed')
                 : syncWaiting
                 ? t('jobs.statusWaitingSync')
@@ -1180,7 +1195,9 @@ export default function JobsPage() {
                 ? t('jobs.statusSaved')
                 : t('jobs.statusPending');
 
-              const badgeTone = syncFailed
+              const badgeTone = syncConflict
+                ? 'warning'
+                : syncFailed
                 ? 'danger'
                 : syncWaiting
                 ? 'warning'
@@ -1227,7 +1244,33 @@ export default function JobsPage() {
 
                   {renderJobChecklist(job)}
 
-                  {syncFailed && (
+                  {syncConflict ? (
+                    <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-2">
+                      <div className="font-semibold">
+                        {lang === 'hi'
+                          ? 'ऑफिस सर्वर पर यह रिकॉर्ड बदल चुका है। नई स्थिति देखें या यह ड्राफ़्ट हटाएं।'
+                          : 'This stop was updated on the server while you were offline. Refresh to verify status, or discard this phone draft.'}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          icon="refresh"
+                          disabled={!isOnline}
+                          onClick={() => queryClient.invalidateQueries({ queryKey: ['staff-data'] })}
+                        >
+                          {lang === 'hi' ? 'डेटा रीफ़्रेश करें' : 'Refresh Status'}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => dismissFailedItem(queued.clientMutationId)}
+                        >
+                          {t('att.remove')}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : syncFailed ? (
                     <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
                       <div className="font-semibold">
                         {t('jobs.updateSaveError', { msg: t('shell.syncErrorSimple') })}
@@ -1252,7 +1295,7 @@ export default function JobsPage() {
                         </Button>
                       </div>
                     </div>
-                  )}
+                  ) : null}
 
                   <div className="mt-3 flex flex-wrap gap-2">
                     <Button
@@ -1367,8 +1410,9 @@ export default function JobsPage() {
           ) : filteredOther.map((job) => {
             const jId = String(job.jobId || job.id);
             const queued = queueByJob.get(jId);
+            const syncConflict = queued?.syncStatus === 'sync_conflict';
             const syncFailed = queued?.syncStatus === 'sync_failed';
-            const syncWaiting = Boolean(queued && !syncFailed);
+            const syncWaiting = Boolean(queued && !syncFailed && !syncConflict);
             const st = String(job.status || 'assigned').toLowerCase();
             const isFinal = st === 'completed' || st === 'verified' || st === 'cancelled' || st === 'failed';
             const telHref = safeTelHref(job.customerPhone || job.customerNumber || job.phone);
@@ -1404,7 +1448,9 @@ export default function JobsPage() {
                   </div>
                   <StatusBadge
                     label={
-                      syncFailed
+                      syncConflict
+                        ? (lang === 'hi' ? 'टकराव — रीफ़्रेश करें' : 'Conflict (Refresh)')
+                        : syncFailed
                         ? t('jobs.statusSyncFailed')
                         : syncWaiting
                         ? t('jobs.statusWaitingSync')
@@ -1423,7 +1469,9 @@ export default function JobsPage() {
                         : st.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())
                     }
                     tone={
-                      syncFailed
+                      syncConflict
+                        ? 'warning'
+                        : syncFailed
                         ? 'danger'
                         : syncWaiting
                         ? 'warning'
@@ -1475,7 +1523,33 @@ export default function JobsPage() {
 
                 {renderJobChecklist(job)}
 
-                {syncFailed && (
+                {syncConflict ? (
+                  <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-2">
+                    <div className="font-semibold">
+                      {lang === 'hi'
+                        ? 'ऑफिस सर्वर पर यह कार्य बदल चुका है। नई स्थिति देखने के लिए रीफ़्रेश करें या यह ड्राफ़्ट हटाएं।'
+                        : 'This job was updated on the office server while you were offline. Refresh to check the latest status, or discard this phone draft.'}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon="refresh"
+                        disabled={!isOnline}
+                        onClick={() => queryClient.invalidateQueries({ queryKey: ['staff-data'] })}
+                      >
+                        {lang === 'hi' ? 'डेटा रीफ़्रेश करें' : 'Refresh Status'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => dismissFailedItem(queued.clientMutationId)}
+                      >
+                        {t('att.remove')}
+                      </Button>
+                    </div>
+                  </div>
+                ) : syncFailed ? (
                   <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
                     <div className="font-semibold">
                       {t('jobs.updateSaveError', { msg: t('shell.syncErrorSimple') })}
@@ -1500,7 +1574,7 @@ export default function JobsPage() {
                       </Button>
                     </div>
                   </div>
-                )}
+                ) : null}
 
                 {!isFinal && !syncWaiting && (
                   <div className="mt-3 flex flex-wrap gap-2">
@@ -1815,6 +1889,45 @@ export default function JobsPage() {
             onChange={(e) => setSpecialNotes(e.target.value)}
             placeholder={t('jobs.serviceRemarksPlaceholder')}
           />
+
+          {Array.isArray(specialCompleteTarget?.addons) && specialCompleteTarget.addons.length > 0 && (
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="text-xs font-bold text-slate-800">
+                {lang === 'hi' ? 'अतिरिक्त सेवाएँ (Add-ons)' : 'Add-on Services Performed'}
+              </div>
+              <div className="space-y-1.5">
+                {specialCompleteTarget.addons.map((addon) => {
+                  const aId = String(addon.addonId || addon.addon_id || '');
+                  const checked = selectedAddonIds.includes(aId);
+                  return (
+                    <label
+                      key={addon.id || aId}
+                      className="flex items-center gap-3 min-h-[44px] px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        className="w-5 h-5 accent-[#008C99]"
+                        checked={checked}
+                        disabled={Boolean(addon.isRequired)}
+                        onChange={(e) => {
+                          if (!aId) return;
+                          setSelectedAddonIds((prev) =>
+                            e.target.checked
+                              ? [...new Set([...prev, aId])]
+                              : prev.filter((id) => id !== aId)
+                          );
+                        }}
+                      />
+                      <span className="text-sm font-medium text-slate-800 flex-1">{addon.name}</span>
+                      {addon.isRequired ? (
+                        <span className="text-[11px] text-slate-500">{lang === 'hi' ? 'अनिवार्य' : 'Included'}</span>
+                      ) : null}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </form>
       </Dialog>
 

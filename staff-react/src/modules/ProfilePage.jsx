@@ -5,6 +5,7 @@ import { restStaffRequest, getTodayIst } from '../lib/apiClient';
 import { formatStaffDateDisplay, localizeWeekday } from '../lib/dateTime';
 import { DatePicker } from '../components/DateTimeControls';
 import { useStaffAuth } from '../lib/staffAuthContext';
+import { useTheme } from '../lib/themeContext';
 import { useI18n } from '../lib/i18n';
 import { useStaffNotifications } from '../lib/staffNotifications';
 import { usePwa } from '../lib/pwa';
@@ -16,6 +17,7 @@ import { AttendanceAssistantPanel } from '../components/AttendanceAssistantPanel
 export default function ProfilePage() {
   const { staff, isAuthenticated } = useStaffAuth();
   const { lang, setLang, t } = useI18n();
+  const { mode: themeMode, systemTheme, setMode: setThemeMode } = useTheme();
   const { bookingSound, setBookingSound } = useStaffNotifications();
   const {
     canInstall,
@@ -98,7 +100,15 @@ export default function ProfilePage() {
         <div className="divide-y divide-slate-100 text-sm">
           <div className="flex items-center justify-between gap-2 min-h-12 py-2">
             <span className="font-semibold">{t('prof.languageLabel')}</span>
-            <select aria-label={t('prof.languageLabel')} value={lang} onChange={e=>setLang(e.target.value)} className="min-h-12 rounded-xl bg-slate-50 border border-slate-300 px-2 text-sm font-medium"><option value="en">English</option><option value="hi">हिन्दी</option></select>
+            <select aria-label={t('prof.languageLabel')} value={lang} onChange={e=>setLang(e.target.value)} className="h-11 py-1.5 leading-snug rounded-xl bg-slate-50 border border-slate-300 px-3 text-sm font-medium"><option value="en">English</option><option value="hi">हिन्दी</option></select>
+          </div>
+          <div className="flex items-center justify-between gap-2 min-h-12 py-2">
+            <span className="font-semibold">{lang === 'hi' ? 'थीम' : 'Theme'}</span>
+            <select aria-label={lang === 'hi' ? 'थीम चुनें' : 'Color theme'} value={themeMode} onChange={e=>setThemeMode(e.target.value)} className="h-11 py-1.5 leading-snug rounded-xl bg-slate-50 border border-slate-300 px-3 text-sm font-medium">
+              <option value="system">{lang === 'hi' ? `सिस्टम (${systemTheme === 'dark' ? 'डार्क' : 'लाइट'})` : `System (${systemTheme === 'dark' ? 'Dark' : 'Light'})`}</option>
+              <option value="light">{lang === 'hi' ? 'लाइट' : 'Light'}</option>
+              <option value="dark">{lang === 'hi' ? 'डार्क' : 'Dark'}</option>
+            </select>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 min-h-12 py-2">
             <span className="font-semibold">{t('prof.pwaNotifLabel')}</span>

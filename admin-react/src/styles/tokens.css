@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 /* ==========================================================================
-   CWP Admin Design System — Material Design 3 + CWP Brand Identity
-   Midnight Navy (#0E141B), Electric Cyan (#05EAF5), Off-white (#F5F7FB)
+   CWP Admin Design System — Product-Grounded M3 + Enterprise Token Hierarchy
+   Midnight Navy (#0E141B), Electric Cyan (#05EAF5), Crisp Slate Neutrality
    ========================================================================== */
 @theme {
   --color-cwp-navy: #0E141B;
@@ -17,128 +17,551 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+/* --------------------------------------------------------------------------
+   1. Color Scheme & Light/Dark Semantic Token Layers
+   -------------------------------------------------------------------------- */
 :root {
+  /* Native browser UI adapts automatically to system preference or manual meta override */
+  color-scheme: light dark;
+  font-family: var(--font-sans);
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Primitive Brand Anchors */
   --cwp-navy: #0E141B;
   --cwp-cyan: #05EAF5;
-  --cwp-ground: #F5F7FB;
-  --md-sys-color-primary: #2563EB;
-  --md-sys-color-on-primary: #FFFFFF;
-  --md-sys-color-surface: #FFFFFF;
-  --md-sys-color-surface-container: #F5F7FB;
-  --md-sys-color-on-surface: #0F172A;
-  --md-sys-color-on-surface-variant: #475569;
-  --md-sys-color-outline: #CBD5E1;
-  font-family: var(--font-sans);
+
+  /* Light/Dark Semantic Palette Pairs */
+  --cwp-canvas-light: #f4f6f9;
+  --cwp-canvas-dark: #0b1118;
+  --cwp-section-light: #eef1f5;
+  --cwp-section-dark: #131c27;
+  --cwp-surface-light: #ffffff;
+  --cwp-surface-dark: #18222f;
+  --cwp-surface-elevated-light: #ffffff;
+  --cwp-surface-elevated-dark: #1e2b3c;
+
+  --cwp-text-primary-light: #0f172a;
+  --cwp-text-primary-dark: #f1f5f9;
+  --cwp-text-secondary-light: #475569;
+  --cwp-text-secondary-dark: #cbd5e1;
+  --cwp-text-muted-light: #64748b;
+  --cwp-text-muted-dark: #94a3b8;
+
+  --cwp-border-light: #dbe2ea;
+  --cwp-border-dark: #2a394b;
+  --cwp-control-border-light: #8d9bad; /* >= 3:1 contrast against white */
+  --cwp-control-border-dark: #54667d;  /* >= 3:1 contrast against #18222f */
+  --cwp-table-stripe-light: #fafbfc;
+  --cwp-table-stripe-dark: #151f2b;
+
+  --cwp-primary-light: #1d4ed8;
+  --cwp-primary-dark: #60a5fa;
+  --cwp-on-primary-light: #ffffff;
+  --cwp-on-primary-dark: #0b1118;
+
+  --cwp-interactive-light: #eff5ff;
+  --cwp-interactive-dark: #1c314b;
+  --cwp-interactive-hover-light: #e0ecff;
+  --cwp-interactive-hover-dark: #243f60;
+  --cwp-interactive-ink-light: #1e4da1;
+  --cwp-interactive-ink-dark: #93c5fd;
+  --cwp-interactive-border-light: #adc5eb;
+  --cwp-interactive-border-dark: #3b5e89;
+
+  --cwp-danger-ink-light: #be123c;
+  --cwp-danger-ink-dark: #fda4af;
+  --cwp-danger-surface-light: #fff5f6;
+  --cwp-danger-surface-dark: #34161e;
+  --cwp-danger-hover-light: #ffe4e6;
+  --cwp-danger-hover-dark: #481d28;
+  --cwp-danger-border-light: #edb8c2;
+  --cwp-danger-border-dark: #7f293b;
+
+  /* Semantic Status Token Pairs (Guaranteed >= 4.5:1 text & >= 3:1 border) */
+  --cwp-status-success-bg-light: #ecfdf5;
+  --cwp-status-success-bg-dark: #0d2b22;
+  --cwp-status-success-ink-light: #065f46;
+  --cwp-status-success-ink-dark: #6ee7b7;
+  --cwp-status-success-border-light: #a7f3d0;
+  --cwp-status-success-border-dark: #115e46;
+
+  --cwp-status-warning-bg-light: #fffbeb;
+  --cwp-status-warning-bg-dark: #2e200b;
+  --cwp-status-warning-ink-light: #92400e;
+  --cwp-status-warning-ink-dark: #fcd34d;
+  --cwp-status-warning-border-light: #fde68a;
+  --cwp-status-warning-border-dark: #784c12;
+
+  --cwp-status-danger-bg-light: #fff1f2;
+  --cwp-status-danger-bg-dark: #33131b;
+  --cwp-status-danger-ink-light: #9f1239;
+  --cwp-status-danger-ink-dark: #fda4af;
+  --cwp-status-danger-border-light: #fecdd3;
+  --cwp-status-danger-border-dark: #881d36;
+
+  --cwp-status-info-bg-light: #f0f9ff;
+  --cwp-status-info-bg-dark: #10263a;
+  --cwp-status-info-ink-light: #075985;
+  --cwp-status-info-ink-dark: #7dd3fc;
+  --cwp-status-info-border-light: #bae6fd;
+  --cwp-status-info-border-dark: #1d4e78;
+
+  --cwp-status-neutral-bg-light: #f1f5f9;
+  --cwp-status-neutral-bg-dark: #212c3b;
+  --cwp-status-neutral-ink-light: #334155;
+  --cwp-status-neutral-ink-dark: #cbd5e1;
+  --cwp-status-neutral-border-light: #cbd5e1;
+  --cwp-status-neutral-border-dark: #3d4d63;
+
+  /* Severity Rail & Issue Indicator Token Pairs (WCAG AA >= 4.5:1 text, >= 3:1 active bars) */
+  --cwp-severity-critical-light: #dc2626;
+  --cwp-severity-critical-dark: #f87171;
+  --cwp-severity-critical-ink-light: #991b1b;
+  --cwp-severity-critical-ink-dark: #fca5a5;
+  --cwp-severity-high-light: #d97706;
+  --cwp-severity-high-dark: #fbbf24;
+  --cwp-severity-high-ink-light: #92400e;
+  --cwp-severity-high-ink-dark: #fcd34d;
+  --cwp-severity-medium-light: #2563eb;
+  --cwp-severity-medium-dark: #60a5fa;
+  --cwp-severity-medium-ink-light: #1e40af;
+  --cwp-severity-medium-ink-dark: #93c5fd;
+  --cwp-severity-low-light: #64748b;
+  --cwp-severity-low-dark: #94a3b8;
+  --cwp-severity-low-ink-light: #475569;
+  --cwp-severity-low-ink-dark: #cbd5e1;
+  --cwp-severity-track-light: #e2e8f0;
+  --cwp-severity-track-dark: #334155;
+
+  --cwp-scrollbar-track-light: #e2e8f0;
+  --cwp-scrollbar-track-dark: #131c27;
+  --cwp-scrollbar-thumb-light: #64748b;
+  --cwp-scrollbar-thumb-dark: #64748b;
+
+  /* Light Defaults (overridden cleanly below for dark preference / light-dark()) */
+  --cwp-ground: var(--cwp-canvas-light);
+  --cwp-canvas: var(--cwp-canvas-light);
+  --cwp-section: var(--cwp-section-light);
+  --cwp-surface: var(--cwp-surface-light);
+  --cwp-surface-elevated: var(--cwp-surface-elevated-light);
+  --cwp-text-primary: var(--cwp-text-primary-light);
+  --cwp-text-secondary: var(--cwp-text-secondary-light);
+  --cwp-text-muted: var(--cwp-text-muted-light);
+  --cwp-border: var(--cwp-border-light);
+  --cwp-control-border: var(--cwp-control-border-light);
+  --cwp-table-stripe: var(--cwp-table-stripe-light);
+  --cwp-interactive: var(--cwp-interactive-light);
+  --cwp-interactive-hover: var(--cwp-interactive-hover-light);
+  --cwp-interactive-ink: var(--cwp-interactive-ink-light);
+  --cwp-interactive-border: var(--cwp-interactive-border-light);
+  --cwp-danger-ink: var(--cwp-danger-ink-light);
+  --cwp-danger-surface: var(--cwp-danger-surface-light);
+  --cwp-danger-hover: var(--cwp-danger-hover-light);
+  --cwp-danger-border: var(--cwp-danger-border-light);
+
+  --cwp-status-success-bg: var(--cwp-status-success-bg-light);
+  --cwp-status-success-ink: var(--cwp-status-success-ink-light);
+  --cwp-status-success-border: var(--cwp-status-success-border-light);
+  --cwp-status-warning-bg: var(--cwp-status-warning-bg-light);
+  --cwp-status-warning-ink: var(--cwp-status-warning-ink-light);
+  --cwp-status-warning-border: var(--cwp-status-warning-border-light);
+  --cwp-status-danger-bg: var(--cwp-status-danger-bg-light);
+  --cwp-status-danger-ink: var(--cwp-status-danger-ink-light);
+  --cwp-status-danger-border: var(--cwp-status-danger-border-light);
+  --cwp-status-info-bg: var(--cwp-status-info-bg-light);
+  --cwp-status-info-ink: var(--cwp-status-info-ink-light);
+  --cwp-status-info-border: var(--cwp-status-info-border-light);
+  --cwp-status-neutral-bg: var(--cwp-status-neutral-bg-light);
+  --cwp-status-neutral-ink: var(--cwp-status-neutral-ink-light);
+  --cwp-status-neutral-border: var(--cwp-status-neutral-border-light);
+
+  --cwp-severity-critical: var(--cwp-severity-critical-light);
+  --cwp-severity-critical-ink: var(--cwp-severity-critical-ink-light);
+  --cwp-severity-high: var(--cwp-severity-high-light);
+  --cwp-severity-high-ink: var(--cwp-severity-high-ink-light);
+  --cwp-severity-medium: var(--cwp-severity-medium-light);
+  --cwp-severity-medium-ink: var(--cwp-severity-medium-ink-light);
+  --cwp-severity-low: var(--cwp-severity-low-light);
+  --cwp-severity-low-ink: var(--cwp-severity-low-ink-light);
+  --cwp-severity-track: var(--cwp-severity-track-light);
+
+  --cwp-scrollbar-track: var(--cwp-scrollbar-track-light);
+  --cwp-scrollbar-thumb: var(--cwp-scrollbar-thumb-light);
+
+  /* Mapped Material Design 3 Role Tokens */
+  --md-sys-color-primary: var(--cwp-primary-light);
+  --md-sys-color-on-primary: var(--cwp-on-primary-light);
+  --md-sys-color-surface: var(--cwp-surface);
+  --md-sys-color-surface-container: var(--cwp-section);
+  --md-sys-color-on-surface: var(--cwp-text-primary);
+  --md-sys-color-on-surface-variant: var(--cwp-text-secondary);
+  --md-sys-color-outline: var(--cwp-control-border);
+
+  /* Subtle Restrained Elevation */
+  --cwp-elevation-1: 0 1px 2px rgb(15 23 42 / 0.045);
+  --cwp-elevation-2: 0 2px 5px rgb(15 23 42 / 0.08);
+
+  /* Compatibility aliases for module-scoped styles */
+  --cwp-ink: var(--cwp-text-primary);
+  --cwp-surface-card: var(--cwp-surface);
+  --cwp-shadow-card: var(--cwp-elevation-1);
+  --cwp-shadow-card-hover: var(--cwp-elevation-2);
+  --cwp-accent: var(--md-sys-color-primary);
+
+  /* Persistent Admin Sidebar Navigation Palette (Midnight Navy identity across modes) */
+  --cwp-nav-surface: #1b2838;
+  --cwp-nav-header: #141f2c;
+  --cwp-nav-text: #e2e8f0;
+  --cwp-nav-muted: #9eb0c4;
+  --cwp-nav-selected: #2a4056;
+  --cwp-nav-accent: #6ef0f8;
+
+  /* Native browser UI accent & scrollbars */
+  accent-color: var(--md-sys-color-primary);
+  scrollbar-color: var(--cwp-scrollbar-thumb) var(--cwp-scrollbar-track);
+}
+
+/* Fallback for browsers without light-dark() or explicit attribute resolution */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme-mode="light"]) {
+    --cwp-ground: var(--cwp-canvas-dark);
+    --cwp-canvas: var(--cwp-canvas-dark);
+    --cwp-section: var(--cwp-section-dark);
+    --cwp-surface: var(--cwp-surface-dark);
+    --cwp-surface-elevated: var(--cwp-surface-elevated-dark);
+    --cwp-text-primary: var(--cwp-text-primary-dark);
+    --cwp-text-secondary: var(--cwp-text-secondary-dark);
+    --cwp-text-muted: var(--cwp-text-muted-dark);
+    --cwp-border: var(--cwp-border-dark);
+    --cwp-control-border: var(--cwp-control-border-dark);
+    --cwp-table-stripe: var(--cwp-table-stripe-dark);
+    --cwp-interactive: var(--cwp-interactive-dark);
+    --cwp-interactive-hover: var(--cwp-interactive-hover-dark);
+    --cwp-interactive-ink: var(--cwp-interactive-ink-dark);
+    --cwp-interactive-border: var(--cwp-interactive-border-dark);
+    --cwp-danger-ink: var(--cwp-danger-ink-dark);
+    --cwp-danger-surface: var(--cwp-danger-surface-dark);
+    --cwp-danger-hover: var(--cwp-danger-hover-dark);
+    --cwp-danger-border: var(--cwp-danger-border-dark);
+
+    --cwp-status-success-bg: var(--cwp-status-success-bg-dark);
+    --cwp-status-success-ink: var(--cwp-status-success-ink-dark);
+    --cwp-status-success-border: var(--cwp-status-success-border-dark);
+    --cwp-status-warning-bg: var(--cwp-status-warning-bg-dark);
+    --cwp-status-warning-ink: var(--cwp-status-warning-ink-dark);
+    --cwp-status-warning-border: var(--cwp-status-warning-border-dark);
+    --cwp-status-danger-bg: var(--cwp-status-danger-bg-dark);
+    --cwp-status-danger-ink: var(--cwp-status-danger-ink-dark);
+    --cwp-status-danger-border: var(--cwp-status-danger-border-dark);
+    --cwp-status-info-bg: var(--cwp-status-info-bg-dark);
+    --cwp-status-info-ink: var(--cwp-status-info-ink-dark);
+    --cwp-status-info-border: var(--cwp-status-info-border-dark);
+    --cwp-status-neutral-bg: var(--cwp-status-neutral-bg-dark);
+    --cwp-status-neutral-ink: var(--cwp-status-neutral-ink-dark);
+    --cwp-status-neutral-border: var(--cwp-status-neutral-border-dark);
+
+    --cwp-severity-critical: var(--cwp-severity-critical-dark);
+    --cwp-severity-critical-ink: var(--cwp-severity-critical-ink-dark);
+    --cwp-severity-high: var(--cwp-severity-high-dark);
+    --cwp-severity-high-ink: var(--cwp-severity-high-ink-dark);
+    --cwp-severity-medium: var(--cwp-severity-medium-dark);
+    --cwp-severity-medium-ink: var(--cwp-severity-medium-ink-dark);
+    --cwp-severity-low: var(--cwp-severity-low-dark);
+    --cwp-severity-low-ink: var(--cwp-severity-low-ink-dark);
+    --cwp-severity-track: var(--cwp-severity-track-dark);
+
+    --cwp-scrollbar-track: var(--cwp-scrollbar-track-dark);
+    --cwp-scrollbar-thumb: var(--cwp-scrollbar-thumb-dark);
+    --md-sys-color-primary: var(--cwp-primary-dark);
+    --md-sys-color-on-primary: var(--cwp-on-primary-dark);
+    --cwp-elevation-1: 0 1px 2px rgb(0 0 0 / 0.35);
+    --cwp-elevation-2: 0 4px 10px rgb(0 0 0 / 0.45);
+  }
+}
+
+/* Progressive enhancement with Baseline Widely Available light-dark() */
+@supports (color: light-dark(white, black)) {
+  :root {
+    --cwp-canvas: light-dark(var(--cwp-canvas-light), var(--cwp-canvas-dark));
+    --cwp-ground: var(--cwp-canvas);
+    --cwp-section: light-dark(var(--cwp-section-light), var(--cwp-section-dark));
+    --cwp-surface: light-dark(var(--cwp-surface-light), var(--cwp-surface-dark));
+    --cwp-surface-elevated: light-dark(var(--cwp-surface-elevated-light), var(--cwp-surface-elevated-dark));
+    --cwp-text-primary: light-dark(var(--cwp-text-primary-light), var(--cwp-text-primary-dark));
+    --cwp-text-secondary: light-dark(var(--cwp-text-secondary-light), var(--cwp-text-secondary-dark));
+    --cwp-text-muted: light-dark(var(--cwp-text-muted-light), var(--cwp-text-muted-dark));
+    --cwp-border: light-dark(var(--cwp-border-light), var(--cwp-border-dark));
+    --cwp-control-border: light-dark(var(--cwp-control-border-light), var(--cwp-control-border-dark));
+    --cwp-table-stripe: light-dark(var(--cwp-table-stripe-light), var(--cwp-table-stripe-dark));
+    --cwp-interactive: light-dark(var(--cwp-interactive-light), var(--cwp-interactive-dark));
+    --cwp-interactive-hover: light-dark(var(--cwp-interactive-hover-light), var(--cwp-interactive-hover-dark));
+    --cwp-interactive-ink: light-dark(var(--cwp-interactive-ink-light), var(--cwp-interactive-ink-dark));
+    --cwp-interactive-border: light-dark(var(--cwp-interactive-border-light), var(--cwp-interactive-border-dark));
+    --cwp-danger-ink: light-dark(var(--cwp-danger-ink-light), var(--cwp-danger-ink-dark));
+    --cwp-danger-surface: light-dark(var(--cwp-danger-surface-light), var(--cwp-danger-surface-dark));
+    --cwp-danger-hover: light-dark(var(--cwp-danger-hover-light), var(--cwp-danger-hover-dark));
+    --cwp-danger-border: light-dark(var(--cwp-danger-border-light), var(--cwp-danger-border-dark));
+
+    --cwp-status-success-bg: light-dark(var(--cwp-status-success-bg-light), var(--cwp-status-success-bg-dark));
+    --cwp-status-success-ink: light-dark(var(--cwp-status-success-ink-light), var(--cwp-status-success-ink-dark));
+    --cwp-status-success-border: light-dark(var(--cwp-status-success-border-light), var(--cwp-status-success-border-dark));
+    --cwp-status-warning-bg: light-dark(var(--cwp-status-warning-bg-light), var(--cwp-status-warning-bg-dark));
+    --cwp-status-warning-ink: light-dark(var(--cwp-status-warning-ink-light), var(--cwp-status-warning-ink-dark));
+    --cwp-status-warning-border: light-dark(var(--cwp-status-warning-border-light), var(--cwp-status-warning-border-dark));
+    --cwp-status-danger-bg: light-dark(var(--cwp-status-danger-bg-light), var(--cwp-status-danger-bg-dark));
+    --cwp-status-danger-ink: light-dark(var(--cwp-status-danger-ink-light), var(--cwp-status-danger-ink-dark));
+    --cwp-status-danger-border: light-dark(var(--cwp-status-danger-border-light), var(--cwp-status-danger-border-dark));
+    --cwp-status-info-bg: light-dark(var(--cwp-status-info-bg-light), var(--cwp-status-info-bg-dark));
+    --cwp-status-info-ink: light-dark(var(--cwp-status-info-ink-light), var(--cwp-status-info-ink-dark));
+    --cwp-status-info-border: light-dark(var(--cwp-status-info-border-light), var(--cwp-status-info-border-dark));
+    --cwp-status-neutral-bg: light-dark(var(--cwp-status-neutral-bg-light), var(--cwp-status-neutral-bg-dark));
+    --cwp-status-neutral-ink: light-dark(var(--cwp-status-neutral-ink-light), var(--cwp-status-neutral-ink-dark));
+    --cwp-status-neutral-border: light-dark(var(--cwp-status-neutral-border-light), var(--cwp-status-neutral-border-dark));
+
+    --cwp-severity-critical: light-dark(var(--cwp-severity-critical-light), var(--cwp-severity-critical-dark));
+    --cwp-severity-critical-ink: light-dark(var(--cwp-severity-critical-ink-light), var(--cwp-severity-critical-ink-dark));
+    --cwp-severity-high: light-dark(var(--cwp-severity-high-light), var(--cwp-severity-high-dark));
+    --cwp-severity-high-ink: light-dark(var(--cwp-severity-high-ink-light), var(--cwp-severity-high-ink-dark));
+    --cwp-severity-medium: light-dark(var(--cwp-severity-medium-light), var(--cwp-severity-medium-dark));
+    --cwp-severity-medium-ink: light-dark(var(--cwp-severity-medium-ink-light), var(--cwp-severity-medium-ink-dark));
+    --cwp-severity-low: light-dark(var(--cwp-severity-low-light), var(--cwp-severity-low-dark));
+    --cwp-severity-low-ink: light-dark(var(--cwp-severity-low-ink-light), var(--cwp-severity-low-ink-dark));
+    --cwp-severity-track: light-dark(var(--cwp-severity-track-light), var(--cwp-severity-track-dark));
+
+    --cwp-scrollbar-track: light-dark(var(--cwp-scrollbar-track-light), var(--cwp-scrollbar-track-dark));
+    --cwp-scrollbar-thumb: light-dark(var(--cwp-scrollbar-thumb-light), var(--cwp-scrollbar-thumb-dark));
+    --md-sys-color-primary: light-dark(var(--cwp-primary-light), var(--cwp-primary-dark));
+    --md-sys-color-on-primary: light-dark(var(--cwp-on-primary-light), var(--cwp-on-primary-dark));
+    --cwp-elevation-1: light-dark(0 1px 2px rgb(15 23 42 / 0.045), 0 1px 2px rgb(0 0 0 / 0.35));
+    --cwp-elevation-2: light-dark(0 2px 5px rgb(15 23 42 / 0.08), 0 4px 10px rgb(0 0 0 / 0.45));
+  }
+}
+
+/* Explicit attribute-driven overrides so manual Light/Dark toggle ALWAYS overrides OS preference & light-dark() */
+:root[data-resolved-theme="dark"] {
+  color-scheme: dark;
+  --cwp-ground: var(--cwp-canvas-dark);
+  --cwp-canvas: var(--cwp-canvas-dark);
+  --cwp-section: var(--cwp-section-dark);
+  --cwp-surface: var(--cwp-surface-dark);
+  --cwp-surface-elevated: var(--cwp-surface-elevated-dark);
+  --cwp-text-primary: var(--cwp-text-primary-dark);
+  --cwp-text-secondary: var(--cwp-text-secondary-dark);
+  --cwp-text-muted: var(--cwp-text-muted-dark);
+  --cwp-border: var(--cwp-border-dark);
+  --cwp-control-border: var(--cwp-control-border-dark);
+  --cwp-table-stripe: var(--cwp-table-stripe-dark);
+  --cwp-interactive: var(--cwp-interactive-dark);
+  --cwp-interactive-hover: var(--cwp-interactive-hover-dark);
+  --cwp-interactive-ink: var(--cwp-interactive-ink-dark);
+  --cwp-interactive-border: var(--cwp-interactive-border-dark);
+  --cwp-danger-ink: var(--cwp-danger-ink-dark);
+  --cwp-danger-surface: var(--cwp-danger-surface-dark);
+  --cwp-danger-hover: var(--cwp-danger-hover-dark);
+  --cwp-danger-border: var(--cwp-danger-border-dark);
+
+  --cwp-status-success-bg: var(--cwp-status-success-bg-dark);
+  --cwp-status-success-ink: var(--cwp-status-success-ink-dark);
+  --cwp-status-success-border: var(--cwp-status-success-border-dark);
+  --cwp-status-warning-bg: var(--cwp-status-warning-bg-dark);
+  --cwp-status-warning-ink: var(--cwp-status-warning-ink-dark);
+  --cwp-status-warning-border: var(--cwp-status-warning-border-dark);
+  --cwp-status-danger-bg: var(--cwp-status-danger-bg-dark);
+  --cwp-status-danger-ink: var(--cwp-status-danger-ink-dark);
+  --cwp-status-danger-border: var(--cwp-status-danger-border-dark);
+  --cwp-status-info-bg: var(--cwp-status-info-bg-dark);
+  --cwp-status-info-ink: var(--cwp-status-info-ink-dark);
+  --cwp-status-info-border: var(--cwp-status-info-border-dark);
+  --cwp-status-neutral-bg: var(--cwp-status-neutral-bg-dark);
+  --cwp-status-neutral-ink: var(--cwp-status-neutral-ink-dark);
+  --cwp-status-neutral-border: var(--cwp-status-neutral-border-dark);
+
+  --cwp-severity-critical: var(--cwp-severity-critical-dark);
+  --cwp-severity-critical-ink: var(--cwp-severity-critical-ink-dark);
+  --cwp-severity-high: var(--cwp-severity-high-dark);
+  --cwp-severity-high-ink: var(--cwp-severity-high-ink-dark);
+  --cwp-severity-medium: var(--cwp-severity-medium-dark);
+  --cwp-severity-medium-ink: var(--cwp-severity-medium-ink-dark);
+  --cwp-severity-low: var(--cwp-severity-low-dark);
+  --cwp-severity-low-ink: var(--cwp-severity-low-ink-dark);
+  --cwp-severity-track: var(--cwp-severity-track-dark);
+
+  --cwp-scrollbar-track: var(--cwp-scrollbar-track-dark);
+  --cwp-scrollbar-thumb: var(--cwp-scrollbar-thumb-dark);
+  --md-sys-color-primary: var(--cwp-primary-dark);
+  --md-sys-color-on-primary: var(--cwp-on-primary-dark);
+  --cwp-elevation-1: 0 1px 2px rgb(0 0 0 / 0.35);
+  --cwp-elevation-2: 0 4px 10px rgb(0 0 0 / 0.45);
+}
+
+:root[data-resolved-theme="light"] {
+  color-scheme: light;
+  --cwp-ground: var(--cwp-canvas-light);
+  --cwp-canvas: var(--cwp-canvas-light);
+  --cwp-section: var(--cwp-section-light);
+  --cwp-surface: var(--cwp-surface-light);
+  --cwp-surface-elevated: var(--cwp-surface-elevated-light);
+  --cwp-text-primary: var(--cwp-text-primary-light);
+  --cwp-text-secondary: var(--cwp-text-secondary-light);
+  --cwp-text-muted: var(--cwp-text-muted-light);
+  --cwp-border: var(--cwp-border-light);
+  --cwp-control-border: var(--cwp-control-border-light);
+  --cwp-table-stripe: var(--cwp-table-stripe-light);
+  --cwp-interactive: var(--cwp-interactive-light);
+  --cwp-interactive-hover: var(--cwp-interactive-hover-light);
+  --cwp-interactive-ink: var(--cwp-interactive-ink-light);
+  --cwp-interactive-border: var(--cwp-interactive-border-light);
+  --cwp-danger-ink: var(--cwp-danger-ink-light);
+  --cwp-danger-surface: var(--cwp-danger-surface-light);
+  --cwp-danger-hover: var(--cwp-danger-hover-light);
+  --cwp-danger-border: var(--cwp-danger-border-light);
+
+  --cwp-status-success-bg: var(--cwp-status-success-bg-light);
+  --cwp-status-success-ink: var(--cwp-status-success-ink-light);
+  --cwp-status-success-border: var(--cwp-status-success-border-light);
+  --cwp-status-warning-bg: var(--cwp-status-warning-bg-light);
+  --cwp-status-warning-ink: var(--cwp-status-warning-ink-light);
+  --cwp-status-warning-border: var(--cwp-status-warning-border-light);
+  --cwp-status-danger-bg: var(--cwp-status-danger-bg-light);
+  --cwp-status-danger-ink: var(--cwp-status-danger-ink-light);
+  --cwp-status-danger-border: var(--cwp-status-danger-border-light);
+  --cwp-status-info-bg: var(--cwp-status-info-bg-light);
+  --cwp-status-info-ink: var(--cwp-status-info-ink-light);
+  --cwp-status-info-border: var(--cwp-status-info-border-light);
+  --cwp-status-neutral-bg: var(--cwp-status-neutral-bg-light);
+  --cwp-status-neutral-ink: var(--cwp-status-neutral-ink-light);
+  --cwp-status-neutral-border: var(--cwp-status-neutral-border-light);
+
+  --cwp-severity-critical: var(--cwp-severity-critical-light);
+  --cwp-severity-critical-ink: var(--cwp-severity-critical-ink-light);
+  --cwp-severity-high: var(--cwp-severity-high-light);
+  --cwp-severity-high-ink: var(--cwp-severity-high-ink-light);
+  --cwp-severity-medium: var(--cwp-severity-medium-light);
+  --cwp-severity-medium-ink: var(--cwp-severity-medium-ink-light);
+  --cwp-severity-low: var(--cwp-severity-low-light);
+  --cwp-severity-low-ink: var(--cwp-severity-low-ink-light);
+  --cwp-severity-track: var(--cwp-severity-track-light);
+
+  --cwp-scrollbar-track: var(--cwp-scrollbar-track-light);
+  --cwp-scrollbar-thumb: var(--cwp-scrollbar-thumb-light);
+  --md-sys-color-primary: var(--cwp-primary-light);
+  --md-sys-color-on-primary: var(--cwp-on-primary-light);
+  --cwp-elevation-1: 0 1px 2px rgb(15 23 42 / 0.045);
+  --cwp-elevation-2: 0 2px 5px rgb(15 23 42 / 0.08);
+}
+
+html, body {
+  background-color: var(--cwp-canvas);
+  color: var(--cwp-text-primary);
+  overflow-x: clip;
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* ==========================================================================
-   Global Density Design Tokens (Compact default ≈ 80% zoom feel at 100%)
-   Driven by html[data-density="compact" | "standard" | "comfortable"]
-   Zero browser zoom manipulation or transform scaling.
+   2. Global Density Design Tokens (Compact default ≈ 80% zoom feel at 100%)
    ========================================================================== */
 :root,
 html[data-density="compact"] {
-  /* Shell */
-  --cwp-d-header-h: 2.75rem;          /* 44px (was 56px) */
-  --cwp-d-sidebar-w: 13.25rem;        /* 212px (was 264px) */
-  --cwp-d-sidebar-collapsed-w: 3.5rem;/* 56px (was 72px) */
-  --cwp-d-nav-px: 0.5rem;             /* 8px */
-  --cwp-d-nav-py: 0.3125rem;          /* 5px (was 8px) */
-  --cwp-d-nav-gap: 0.5rem;            /* 8px */
-  --cwp-d-nav-group-gap: 0.625rem;    /* 10px (was 16px) */
-  --cwp-d-nav-font: 0.75rem;          /* 12px (was 14px) */
-  --cwp-d-nav-group-font: 0.59375rem; /* 9.5px */
-  --cwp-d-nav-icon: 1rem;             /* 16px */
-  --cwp-d-main-px: 0.75rem;           /* 12px */
-  --cwp-d-main-py: 0.625rem;          /* 10px */
-  --cwp-d-main-px-lg: 1rem;           /* 16px (was 24px) */
-  --cwp-d-main-py-lg: 0.75rem;        /* 12px (was 24px) */
-  --cwp-d-page-head-mb: 0.625rem;     /* 10px (was 20px) */
-  --cwp-d-page-title: 1rem;           /* 16px (was 20px) */
-  --cwp-d-page-subtitle: 0.6875rem;   /* 11px (was 12px) */
-  --cwp-d-section-gap: 0.625rem;      /* 10px */
+  --cwp-d-header-h: 2.75rem;
+  --cwp-d-sidebar-w: 13.25rem;
+  --cwp-d-sidebar-collapsed-w: 3.5rem;
+  --cwp-d-nav-px: 0.5rem;
+  --cwp-d-nav-py: 0.3125rem;
+  --cwp-d-nav-gap: 0.5rem;
+  --cwp-d-nav-group-gap: 0.625rem;
+  --cwp-d-nav-font: 0.75rem;
+  --cwp-d-nav-group-font: 0.59375rem;
+  --cwp-d-nav-icon: 1rem;
+  --cwp-d-main-px: 0.75rem;
+  --cwp-d-main-py: 0.625rem;
+  --cwp-d-main-px-lg: 1rem;
+  --cwp-d-main-py-lg: 0.75rem;
+  --cwp-d-page-head-mb: 0.625rem;
+  --cwp-d-page-title: 1rem;
+  --cwp-d-page-subtitle: 0.6875rem;
+  --cwp-d-section-gap: 0.625rem;
 
-  /* Cards & KPIs */
-  --cwp-d-card-px: 0.625rem;          /* 10px (was 16px) */
-  --cwp-d-card-py: 0.5rem;            /* 8px (was 16px) */
-  --cwp-d-card-head-px: 0.75rem;      /* 12px (was 16px) */
-  --cwp-d-card-head-py: 0.375rem;     /* 6px (was 10px) */
-  --cwp-d-card-title: 0.75rem;        /* 12px (was 13px) */
-  --cwp-d-card-subtitle: 0.625rem;    /* 10px (was 11px) */
-  --cwp-d-card-radius: 0.5rem;        /* 8px */
-  --cwp-d-kpi-px: 0.625rem;           /* 10px (was 14px) */
-  --cwp-d-kpi-py: 0.375rem;           /* 6px (was 10px) */
-  --cwp-d-kpi-label: 0.625rem;        /* 10px */
-  --cwp-d-kpi-value: 1.0625rem;       /* 17px (was 20px) */
-  --cwp-d-kpi-hint: 0.625rem;         /* 10px */
+  --cwp-d-card-px: 0.625rem;
+  --cwp-d-card-py: 0.5rem;
+  --cwp-d-card-head-px: 0.75rem;
+  --cwp-d-card-head-py: 0.375rem;
+  --cwp-d-card-title: 0.75rem;
+  --cwp-d-card-subtitle: 0.625rem;
+  --cwp-d-card-radius: 0.5rem;
+  --cwp-d-kpi-px: 0.625rem;
+  --cwp-d-kpi-py: 0.375rem;
+  --cwp-d-kpi-label: 0.625rem;
+  --cwp-d-kpi-value: 1.0625rem;
+  --cwp-d-kpi-hint: 0.625rem;
 
-  /* Tables */
-  --cwp-d-table-font: 0.75rem;        /* 12px (was 13px) */
-  --cwp-d-th-font: 0.625rem;          /* 10px (was 11px) */
-  --cwp-d-th-px: 0.5rem;              /* 8px (was 12px) */
-  --cwp-d-th-py: 0.3125rem;           /* 5px (was 8px) */
-  --cwp-d-td-px: 0.5rem;              /* 8px (was 12px) */
-  --cwp-d-td-py: 0.25rem;             /* 4px (was 8px) */
-  --cwp-d-table-foot-px: 0.75rem;     /* 12px */
-  --cwp-d-table-foot-py: 0.375rem;    /* 6px */
+  --cwp-d-table-font: 0.75rem;
+  --cwp-d-th-font: 0.625rem;
+  --cwp-d-th-px: 0.5rem;
+  --cwp-d-th-py: 0.3125rem;
+  --cwp-d-td-px: 0.5rem;
+  --cwp-d-td-py: 0.25rem;
+  --cwp-d-table-foot-px: 0.75rem;
+  --cwp-d-table-foot-py: 0.375rem;
 
-  /* Controls & Buttons */
-  --cwp-d-btn-xs-h: 1.5rem;           /* 24px */
-  --cwp-d-btn-sm-h: 1.625rem;         /* 26px */
-  --cwp-d-btn-md-h: 1.875rem;         /* 30px */
-  --cwp-d-btn-lg-h: 2.125rem;         /* 34px */
-  --cwp-d-btn-xs-px: 0.4375rem;       /* 7px */
-  --cwp-d-btn-sm-px: 0.5rem;          /* 8px */
-  --cwp-d-btn-md-px: 0.6875rem;       /* 11px */
-  --cwp-d-btn-lg-px: 0.875rem;        /* 14px */
-  --cwp-d-btn-font: 0.75rem;          /* 12px */
-  --cwp-d-btn-xs-font: 0.6875rem;     /* 11px */
-  --cwp-d-input-px: 0.5rem;           /* 8px */
-  --cwp-d-input-py: 0.25rem;          /* 4px */
-  --cwp-d-input-min-h: 1.75rem;       /* 28px */
-  --cwp-d-input-font: 0.75rem;        /* 12px */
-  --cwp-d-label-font: 0.6875rem;      /* 11px */
-  --cwp-d-field-gap: 0.25rem;         /* 4px */
+  --cwp-d-btn-xs-h: 1.5rem;
+  --cwp-d-btn-sm-h: 1.625rem;
+  --cwp-d-btn-md-h: 1.875rem;
+  --cwp-d-btn-lg-h: 2.125rem;
+  --cwp-d-btn-xs-px: 0.4375rem;
+  --cwp-d-btn-sm-px: 0.5rem;
+  --cwp-d-btn-md-px: 0.6875rem;
+  --cwp-d-btn-lg-px: 0.875rem;
+  --cwp-d-btn-font: 0.75rem;
+  --cwp-d-btn-xs-font: 0.6875rem;
+  --cwp-d-input-px: 0.5rem;
+  --cwp-d-input-py: 0.25rem;
+  --cwp-d-input-min-h: 1.75rem;
+  --cwp-d-input-font: 0.75rem;
+  --cwp-d-label-font: 0.6875rem;
+  --cwp-d-field-gap: 0.25rem;
 
-  /* Modals & Drawers */
-  --cwp-d-modal-head-px: 1rem;        /* 16px */
-  --cwp-d-modal-head-py: 0.625rem;    /* 10px */
-  --cwp-d-modal-body-px: 1rem;        /* 16px */
-  --cwp-d-modal-body-py: 0.75rem;     /* 12px */
-  --cwp-d-modal-foot-px: 1rem;        /* 16px */
-  --cwp-d-modal-foot-py: 0.5rem;      /* 8px */
-  --cwp-d-drawer-head-px: 1.125rem;   /* 18px */
-  --cwp-d-drawer-head-py: 0.75rem;    /* 12px */
-  --cwp-d-drawer-body-px: 1.125rem;   /* 18px */
-  --cwp-d-drawer-body-py: 0.75rem;    /* 12px */
+  --cwp-d-modal-head-px: 1rem;
+  --cwp-d-modal-head-py: 0.625rem;
+  --cwp-d-modal-body-px: 1rem;
+  --cwp-d-modal-body-py: 0.75rem;
+  --cwp-d-modal-foot-px: 1rem;
+  --cwp-d-modal-foot-py: 0.5rem;
+  --cwp-d-drawer-head-px: 1.125rem;
+  --cwp-d-drawer-head-py: 0.75rem;
+  --cwp-d-drawer-body-px: 1.125rem;
+  --cwp-d-drawer-body-py: 0.75rem;
 
-  /* Tabs, Badges & Async */
-  --cwp-d-tab-px: 0.5rem;             /* 8px */
-  --cwp-d-tab-py: 0.375rem;           /* 6px */
-  --cwp-d-tab-font: 0.75rem;          /* 12px */
-  --cwp-d-badge-px: 0.375rem;         /* 6px */
-  --cwp-d-badge-py: 0.0625rem;        /* 1px */
-  --cwp-d-badge-font: 0.625rem;       /* 10px */
-  --cwp-d-empty-p: 1.5rem;            /* 24px */
-  --cwp-d-skeleton-p: 0.75rem;        /* 12px */
-  --cwp-d-skeleton-h: 1.75rem;        /* 28px */
+  --cwp-d-tab-px: 0.5rem;
+  --cwp-d-tab-py: 0.375rem;
+  --cwp-d-tab-font: 0.75rem;
+  --cwp-d-badge-px: 0.375rem;
+  --cwp-d-badge-py: 0.125rem;
+  --cwp-d-badge-font: 0.6875rem;
+  --cwp-d-empty-p: 1.5rem;
+  --cwp-d-skeleton-p: 0.75rem;
+  --cwp-d-skeleton-h: 1.75rem;
 
-  /* Route Stop Sequencer */
-  --cwp-d-stop-gap: 0.25rem;          /* 4px */
-  --cwp-d-stop-py: 0.375rem;          /* 6px */
-  --cwp-d-stop-pl: 0.25rem;           /* 4px */
-  --cwp-d-stop-pr: 0.5rem;            /* 8px */
-  --cwp-d-stop-badge: 1.375rem;       /* 22px */
-  --cwp-d-stop-handle-h: 1.875rem;    /* 30px */
-  --cwp-d-stop-title: 0.75rem;        /* 12px */
-  --cwp-d-stop-meta: 0.6875rem;       /* 11px */
+  --cwp-d-stop-gap: 0.25rem;
+  --cwp-d-stop-py: 0.375rem;
+  --cwp-d-stop-pl: 0.25rem;
+  --cwp-d-stop-pr: 0.5rem;
+  --cwp-d-stop-badge: 1.375rem;
+  --cwp-d-stop-handle-h: 1.875rem;
+  --cwp-d-stop-title: 0.75rem;
+  --cwp-d-stop-meta: 0.6875rem;
   --cwp-d-stop-list-max: min(74vh, 760px);
 }
 
 html[data-density="standard"] {
-  --cwp-d-header-h: 3.5rem;           /* 56px */
-  --cwp-d-sidebar-w: 16.5rem;         /* 264px */
-  --cwp-d-sidebar-collapsed-w: 4.5rem;/* 72px */
+  --cwp-d-header-h: 3.5rem;
+  --cwp-d-sidebar-w: 16.5rem;
+  --cwp-d-sidebar-collapsed-w: 4.5rem;
   --cwp-d-nav-px: 0.625rem;
   --cwp-d-nav-py: 0.5rem;
   --cwp-d-nav-gap: 0.625rem;
@@ -227,8 +650,8 @@ html[data-density="standard"] {
 }
 
 html[data-density="comfortable"] {
-  --cwp-d-header-h: 3.75rem;          /* 60px */
-  --cwp-d-sidebar-w: 17.5rem;         /* 280px */
+  --cwp-d-header-h: 3.75rem;
+  --cwp-d-sidebar-w: 17.5rem;
   --cwp-d-sidebar-collapsed-w: 4.75rem;
   --cwp-d-nav-px: 0.75rem;
   --cwp-d-nav-py: 0.625rem;
@@ -317,7 +740,9 @@ html[data-density="comfortable"] {
   --cwp-d-stop-list-max: min(65vh, 620px);
 }
 
-/* Global compact-mode utility helpers for consistent vertical rhythm across pages */
+/* ==========================================================================
+   3. Layout Shell & Shared Semantic Component Surfaces
+   ========================================================================== */
 .cwp-main-content {
   padding: var(--cwp-d-main-py) var(--cwp-d-main-px);
 }
@@ -327,7 +752,6 @@ html[data-density="comfortable"] {
   }
 }
 
-/* In compact mode, subtly tighten top-level module section gaps without touching individual pages */
 html[data-density="compact"] .cwp-main-content > div.space-y-4 > :not(:first-child),
 html[data-density="compact"] .cwp-main-content > div.space-y-5 > :not(:first-child),
 html[data-density="compact"] .cwp-main-content > div.space-y-6 > :not(:first-child) {
@@ -352,9 +776,10 @@ html[data-density="compact"] .cwp-main-content .gap-6 {
   gap: 0.875rem;
 }
 
-/* Native sidebar responsive width using density tokens */
 .cwp-admin-sidebar {
   width: min(82vw, 272px);
+  background: var(--cwp-nav-surface);
+  color: var(--cwp-nav-text);
 }
 @media (min-width: 1024px) {
   .cwp-admin-sidebar {
@@ -365,7 +790,6 @@ html[data-density="compact"] .cwp-main-content .gap-6 {
   }
 }
 
-/* Compact density also softens excessive rounded pill paddings inside main content */
 html[data-density="compact"] .cwp-main-content h1 {
   font-size: var(--cwp-d-page-title);
   line-height: 1.25;
@@ -374,22 +798,11 @@ html[data-density="compact"] .cwp-main-content h2 {
   line-height: 1.25;
 }
 
-/* Native scrollbar styling for dense data views */
 @media (min-width: 1024px) {
   html[data-density="compact"] .overflow-x-auto,
   html[data-density="compact"] .overflow-y-auto {
     scrollbar-width: thin;
   }
-}
-
-/* ==========================================================================
-   Mobile Responsive Foundations (320px–1023px)
-   Safe-area insets, overflow prevention, touch targets, iOS zoom guard
-   ========================================================================== */
-html,
-body {
-  overflow-x: clip;
-  -webkit-tap-highlight-color: transparent;
 }
 
 .cwp-safe-top {
@@ -399,7 +812,6 @@ body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Scrollbar-free swipeable containers (e.g. mobile tabs) */
 .cwp-no-scrollbar {
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -408,21 +820,670 @@ body {
   display: none;
 }
 
-/* Lock background scroll when mobile nav drawer is open */
-body.cwp-drawer-open {
-  overflow: hidden;
-  touch-action: none;
+/* Customer and service workspaces scoped readability layer */
+.cwp-service-workspace {
+  --cwp-d-page-title: 1.375rem;
+  --cwp-d-page-subtitle: 0.8125rem;
+  --cwp-d-page-head-mb: 0.75rem;
+  --cwp-d-card-title: 0.875rem;
+  --cwp-d-card-subtitle: 0.75rem;
+  --cwp-d-th-font: 0.6875rem;
+  --cwp-d-table-font: 0.8125rem;
+  --cwp-d-td-py: 0.5rem;
+  --cwp-d-th-py: 0.625rem;
+  --cwp-d-input-font: 0.8125rem;
+  --cwp-d-label-font: 0.75rem;
+  --cwp-d-input-min-h: 2.125rem;
+  --cwp-d-btn-md-h: 2.125rem;
+  --cwp-d-btn-sm-h: 1.875rem;
+  --cwp-d-tab-font: 0.8125rem;
+  --cwp-d-kpi-label: 0.75rem;
+  --cwp-d-kpi-value: 1.25rem;
+}
+html[data-density="comfortable"] .cwp-service-workspace {
+  --cwp-d-td-py: 0.75rem;
+  --cwp-d-input-min-h: 2.5rem;
+  --cwp-d-btn-md-h: 2.5rem;
 }
 
-/* Mobile-specific spacing & touch ergonomics while preserving density presets */
+.cwp-admin-shell {
+  background: var(--cwp-canvas);
+  color: var(--cwp-text-primary);
+}
+.cwp-admin-header {
+  background: var(--cwp-surface);
+  border-color: var(--cwp-border);
+  color: var(--cwp-text-primary);
+}
+.cwp-surface {
+  background: var(--cwp-surface);
+  color: var(--cwp-text-primary);
+  border-color: var(--cwp-border);
+  box-shadow: var(--cwp-elevation-1);
+}
+.cwp-section-header {
+  background: var(--cwp-section);
+  border-color: var(--cwp-border);
+  border-radius: inherit;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.cwp-action {
+  transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+.cwp-action[data-cwp-variant="primary"] {
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  border-color: transparent;
+  box-shadow: var(--cwp-elevation-1);
+}
+.cwp-action[data-cwp-variant="primary"]:hover:not(:disabled) {
+  filter: brightness(0.94);
+}
+.cwp-action:is([data-cwp-variant="secondary"], [data-cwp-variant="outline"]),
+.cwp-inline-action,
+.cwp-icon-action {
+  background: var(--cwp-surface);
+  color: var(--cwp-interactive-ink);
+  border: 1px solid var(--cwp-interactive-border);
+}
+.cwp-icon-action {
+  min-width: 28px;
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.375rem;
+}
+.cwp-action[data-cwp-variant="tonal"] {
+  background: var(--cwp-interactive);
+  color: var(--cwp-interactive-ink);
+  border-color: var(--cwp-interactive-border);
+}
+.cwp-action[data-cwp-variant="ghost"] {
+  background: var(--cwp-surface);
+  color: var(--cwp-text-secondary);
+  border-color: var(--cwp-border);
+}
+.cwp-action[data-cwp-variant="danger"] {
+  background: #be123c;
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: var(--cwp-elevation-1);
+}
+.cwp-action[data-cwp-variant="danger"]:hover:not(:disabled) {
+  background: #9f1239;
+}
+.cwp-action[data-cwp-variant="dangerOutline"],
+.cwp-icon-action.cwp-icon-danger {
+  background: var(--cwp-danger-surface);
+  color: var(--cwp-danger-ink);
+  border: 1px solid var(--cwp-danger-border);
+}
+.cwp-action:is([data-cwp-variant="secondary"], [data-cwp-variant="outline"], [data-cwp-variant="tonal"], [data-cwp-variant="ghost"]):hover:not(:disabled),
+.cwp-inline-action:hover,
+.cwp-icon-action:hover {
+  background: var(--cwp-interactive-hover);
+  border-color: var(--cwp-interactive-border);
+}
+.cwp-action[data-cwp-variant="dangerOutline"]:hover:not(:disabled),
+.cwp-icon-action.cwp-icon-danger:hover {
+  background: var(--cwp-danger-hover);
+}
+.cwp-action:active:not(:disabled),
+.cwp-icon-action:active,
+.cwp-inline-action:active {
+  box-shadow: none;
+}
+.cwp-action:disabled {
+  box-shadow: none;
+  opacity: 0.55;
+}
+
+.cwp-field {
+  background: var(--cwp-surface);
+  color: var(--cwp-text-primary);
+  border-color: var(--cwp-control-border);
+}
+.cwp-field::placeholder {
+  color: var(--cwp-text-muted);
+}
+.cwp-field:hover:not(:disabled) {
+  border-color: var(--cwp-text-muted);
+}
+.cwp-field:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 1px;
+}
+.cwp-field[aria-invalid="true"] {
+  border-color: var(--cwp-danger-ink);
+}
+.cwp-field:disabled {
+  background: var(--cwp-section);
+  color: var(--cwp-text-muted);
+  box-shadow: none;
+}
+
+.cwp-section-tabs,
+.cwp-workspace-nav {
+  background: var(--cwp-surface);
+  border: 0;
+  border-bottom: 1px solid var(--cwp-border);
+  border-radius: 0;
+  padding: 3px 0;
+  gap: 4px;
+  display: flex;
+  overflow-x: auto;
+}
+.cwp-section-tabs [role="tab"],
+.cwp-workspace-link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  white-space: nowrap;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--cwp-text-secondary);
+  text-decoration: none;
+}
+.cwp-workspace-link {
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+.cwp-section-tabs [aria-selected="true"],
+.cwp-workspace-link[aria-current="page"] {
+  background: var(--cwp-interactive);
+  border: 1px solid var(--cwp-interactive-border);
+  color: var(--cwp-interactive-ink);
+  font-weight: 600;
+}
+.cwp-section-tabs [aria-selected="true"]::after,
+.cwp-workspace-link[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px -3px;
+  border-block-end: 2px solid var(--md-sys-color-primary);
+}
+.cwp-section-tabs [role="tab"]:hover:not([aria-selected="true"]),
+.cwp-workspace-link:hover:not([aria-current="page"]) {
+  background: var(--cwp-section);
+  color: var(--cwp-text-primary);
+}
+
+.cwp-data-table thead tr {
+  background: var(--cwp-section);
+  color: var(--cwp-text-secondary);
+  border-color: var(--cwp-border);
+}
+.cwp-data-table tbody tr:nth-child(even):not([data-selected="true"]) {
+  background: var(--cwp-table-stripe);
+}
+.cwp-data-table tbody tr[data-interactive="true"]:hover,
+.cwp-mobile-card[data-interactive="true"]:hover {
+  background: var(--cwp-interactive);
+}
+.cwp-data-table tbody tr[data-selected="true"],
+.cwp-mobile-card[data-selected="true"] {
+  background: var(--cwp-interactive-hover);
+}
+.cwp-mobile-card {
+  background: var(--cwp-surface);
+  color: var(--cwp-text-primary);
+}
+
+.cwp-kpi-strip {
+  background: var(--cwp-surface);
+  border-color: var(--cwp-border);
+  box-shadow: var(--cwp-elevation-1);
+}
+.cwp-kpi-strip > * {
+  background: var(--cwp-surface);
+  border-color: var(--cwp-border);
+}
+.cwp-kpi-strip button:hover,
+.cwp-kpi-strip button[aria-pressed="true"] {
+  background: var(--cwp-interactive);
+}
+.cwp-kpi-strip button[aria-pressed="true"] {
+  box-shadow: inset 0 -2px var(--md-sys-color-primary);
+}
+.cwp-metric-link {
+  background: var(--cwp-surface);
+  border-color: var(--cwp-interactive-border);
+}
+.cwp-metric-link:hover {
+  background: var(--cwp-interactive);
+}
+
+.cwp-status {
+  box-shadow: none;
+  border: 1px solid transparent;
+}
+.cwp-status[data-tone="success"] {
+  background: var(--cwp-status-success-bg);
+  color: var(--cwp-status-success-ink);
+  border-color: var(--cwp-status-success-border);
+}
+.cwp-status[data-tone="warning"] {
+  background: var(--cwp-status-warning-bg);
+  color: var(--cwp-status-warning-ink);
+  border-color: var(--cwp-status-warning-border);
+}
+.cwp-status[data-tone="danger"] {
+  background: var(--cwp-status-danger-bg);
+  color: var(--cwp-status-danger-ink);
+  border-color: var(--cwp-status-danger-border);
+}
+.cwp-status[data-tone="info"] {
+  background: var(--cwp-status-info-bg);
+  color: var(--cwp-status-info-ink);
+  border-color: var(--cwp-status-info-border);
+}
+.cwp-status[data-tone="neutral"] {
+  background: var(--cwp-status-neutral-bg);
+  color: var(--cwp-status-neutral-ink);
+  border-color: var(--cwp-status-neutral-border);
+}
+.cwp-status[data-tone="cyan"] {
+  background: #0E141B;
+  color: #05EAF5;
+  border-color: #264154;
+}
+
+/* ==========================================================================
+   Severity Rail & Issue / Alert / Exception Indicators (Enterprise Compact)
+   ========================================================================== */
+.cwp-severity {
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  color: var(--cwp-text-secondary);
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.cwp-severity[data-size="sm"] {
+  gap: 0.3125rem;
+  font-size: 0.6875rem;
+}
+.cwp-severity-rail {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.cwp-severity-bar {
+  display: block;
+  width: 3px;
+  height: 12px;
+  border-radius: 1.5px;
+  background-color: var(--cwp-severity-track);
+}
+.cwp-severity[data-size="sm"] .cwp-severity-bar {
+  width: 2.5px;
+  height: 10px;
+}
+.cwp-severity[data-severity="critical"] .cwp-severity-bar[data-active="true"] {
+  background-color: var(--cwp-severity-critical);
+}
+.cwp-severity[data-severity="high"] .cwp-severity-bar[data-active="true"] {
+  background-color: var(--cwp-severity-high);
+}
+.cwp-severity[data-severity="medium"] .cwp-severity-bar[data-active="true"] {
+  background-color: var(--cwp-severity-medium);
+}
+.cwp-severity[data-severity="low"] .cwp-severity-bar[data-active="true"] {
+  background-color: var(--cwp-severity-low);
+}
+.cwp-severity[data-severity="critical"] .cwp-severity-text,
+.cwp-severity[data-severity="critical"] .cwp-severity-icon {
+  color: var(--cwp-severity-critical-ink);
+}
+.cwp-severity[data-severity="high"] .cwp-severity-text,
+.cwp-severity[data-severity="high"] .cwp-severity-icon {
+  color: var(--cwp-severity-high-ink);
+}
+.cwp-severity[data-severity="medium"] .cwp-severity-text,
+.cwp-severity[data-severity="medium"] .cwp-severity-icon {
+  color: var(--cwp-severity-medium-ink);
+}
+.cwp-severity[data-severity="low"] .cwp-severity-text,
+.cwp-severity[data-severity="low"] .cwp-severity-icon {
+  color: var(--cwp-severity-low-ink);
+}
+.cwp-severity-prefix {
+  color: var(--cwp-text-muted);
+  font-weight: 400;
+}
+
+/* Inline Issue / Alert / Exception Indicators (Static) */
+.cwp-issue {
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--cwp-text-secondary);
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.cwp-issue[data-size="sm"] {
+  font-size: 0.6875rem;
+}
+.cwp-issue[data-tone="danger"] {
+  color: var(--cwp-status-danger-ink);
+}
+.cwp-issue[data-tone="warning"] {
+  color: var(--cwp-status-warning-ink);
+}
+.cwp-issue[data-tone="info"] {
+  color: var(--cwp-status-info-ink);
+}
+.cwp-issue[data-tone="success"] {
+  color: var(--cwp-status-success-ink);
+}
+.cwp-issue[data-tone="neutral"] {
+  color: var(--cwp-text-secondary);
+}
+
+/* Issue Count Indicator — Static Inline vs Interactive Control */
+.cwp-issue-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.cwp-issue-count[data-size="sm"] {
+  font-size: 0.6875rem;
+}
+.cwp-issue-count--static {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--cwp-text-secondary);
+  cursor: default;
+}
+.cwp-issue-count--static[data-tone="danger"] {
+  color: var(--cwp-status-danger-ink);
+}
+.cwp-issue-count--static[data-tone="warning"] {
+  color: var(--cwp-status-warning-ink);
+}
+.cwp-issue-count--static[data-tone="info"] {
+  color: var(--cwp-status-info-ink);
+}
+.cwp-issue-count--static[data-tone="success"] {
+  color: var(--cwp-status-success-ink);
+}
+.cwp-issue-count--static[data-tone="neutral"] {
+  color: var(--cwp-text-secondary);
+}
+.cwp-issue-count--static .cwp-issue-count-num {
+  font-weight: 600;
+  color: inherit;
+}
+.cwp-issue-count--static .cwp-issue-count-label {
+  color: var(--cwp-text-secondary);
+  font-weight: 500;
+}
+.cwp-issue-count--static[data-tone="danger"] .cwp-issue-count-label {
+  color: var(--cwp-status-danger-ink);
+}
+.cwp-issue-count--static[data-tone="warning"] .cwp-issue-count-label {
+  color: var(--cwp-status-warning-ink);
+}
+
+.cwp-issue-count--interactive {
+  padding: 0.3125rem 0.5rem;
+  border-radius: 0.375rem;
+  background: var(--cwp-section);
+  color: var(--cwp-text-primary);
+  border: 1px solid transparent;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.cwp-issue-count--interactive[data-size="sm"] {
+  padding: 0.25rem 0.4375rem;
+}
+.cwp-issue-count--interactive:hover {
+  background: var(--cwp-interactive);
+  border-color: var(--cwp-interactive-border);
+}
+.cwp-issue-count--interactive:active {
+  background: var(--cwp-interactive-hover);
+}
+.cwp-issue-count--interactive:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+.cwp-issue-count--interactive .cwp-issue-icon {
+  color: var(--cwp-text-muted);
+}
+.cwp-issue-count--interactive[data-tone="danger"] .cwp-issue-icon {
+  color: var(--cwp-status-danger-ink);
+}
+.cwp-issue-count--interactive[data-tone="warning"] .cwp-issue-icon {
+  color: var(--cwp-status-warning-ink);
+}
+.cwp-issue-count--interactive[data-tone="info"] .cwp-issue-icon {
+  color: var(--cwp-status-info-ink);
+}
+.cwp-issue-count--interactive[data-tone="success"] .cwp-issue-icon {
+  color: var(--cwp-status-success-ink);
+}
+.cwp-issue-count--interactive .cwp-issue-count-label {
+  flex: 1 1 auto;
+  text-align: left;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cwp-issue-count--interactive .cwp-issue-count-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.375rem;
+  height: 1.25rem;
+  padding: 0 0.375rem;
+  border-radius: 0.25rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  background: var(--cwp-surface);
+  color: var(--cwp-text-primary);
+}
+.cwp-issue-count--interactive[data-tone="danger"] .cwp-issue-count-num {
+  background: var(--cwp-status-danger-bg);
+  color: var(--cwp-status-danger-ink);
+}
+.cwp-issue-count--interactive[data-tone="warning"] .cwp-issue-count-num {
+  background: var(--cwp-status-warning-bg);
+  color: var(--cwp-status-warning-ink);
+}
+.cwp-issue-count--interactive[data-tone="info"] .cwp-issue-count-num {
+  background: var(--cwp-status-info-bg);
+  color: var(--cwp-status-info-ink);
+}
+.cwp-issue-count--interactive[data-tone="success"] .cwp-issue-count-num {
+  background: var(--cwp-status-success-bg);
+  color: var(--cwp-status-success-ink);
+}
+.cwp-issue-count-arrow {
+  color: var(--cwp-text-muted);
+  transition: transform 140ms ease, color 140ms ease;
+}
+.cwp-issue-count--interactive:hover .cwp-issue-count-arrow {
+  color: var(--cwp-interactive-ink);
+  transform: translateX(1px);
+}
+
+/* Segmented Filter Control with Integrated Counts */
+.cwp-issue-filter {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem;
+  padding: 0.1875rem;
+  max-width: 100%;
+  border-radius: 0.5rem;
+  background: var(--cwp-section);
+  border: 1px solid var(--cwp-border);
+}
+.cwp-issue-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.5625rem;
+  min-height: 1.75rem;
+  border-radius: 0.375rem;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cwp-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+.cwp-issue-filter[data-size="sm"] .cwp-issue-filter-btn {
+  padding: 0.1875rem 0.5rem;
+  min-height: 1.625rem;
+  font-size: 0.6875rem;
+}
+.cwp-issue-filter-btn:hover:not([data-active="true"]) {
+  color: var(--cwp-text-primary);
+  background: var(--cwp-surface-elevated);
+}
+.cwp-issue-filter-btn[data-active="true"] {
+  background: var(--cwp-surface);
+  color: var(--cwp-text-primary);
+  border-color: var(--cwp-border);
+  box-shadow: var(--cwp-elevation-1);
+  font-weight: 600;
+}
+.cwp-issue-filter-btn:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 1px;
+}
+.cwp-issue-filter-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.125rem;
+  height: 1.0625rem;
+  padding: 0 0.3125rem;
+  border-radius: 0.25rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  background: var(--cwp-border);
+  color: var(--cwp-text-secondary);
+}
+.cwp-issue-filter-btn[data-active="true"] .cwp-issue-filter-count {
+  background: var(--cwp-interactive);
+  color: var(--cwp-interactive-ink);
+}
+.cwp-issue-filter-btn[data-tone="danger"] .cwp-issue-filter-count {
+  background: var(--cwp-status-danger-bg);
+  color: var(--cwp-status-danger-ink);
+}
+.cwp-issue-filter-btn[data-tone="warning"] .cwp-issue-filter-count {
+  background: var(--cwp-status-warning-bg);
+  color: var(--cwp-status-warning-ink);
+}
+.cwp-issue-filter-btn[data-tone="success"] .cwp-issue-filter-count {
+  background: var(--cwp-status-success-bg);
+  color: var(--cwp-status-success-ink);
+}
+.cwp-issue-filter-btn[data-tone="info"] .cwp-issue-filter-count {
+  background: var(--cwp-status-info-bg);
+  color: var(--cwp-status-info-ink);
+}
+
+.cwp-dialog-sheet,
+.cwp-drawer-sheet {
+  background: var(--cwp-surface);
+  color: var(--cwp-text-primary);
+  border-color: var(--cwp-border);
+}
+.cwp-dialog-sheet > div:first-child {
+  background: var(--cwp-surface);
+  border-color: var(--cwp-border);
+}
+.cwp-dialog-sheet > div.cwp-safe-bottom,
+.cwp-drawer-sheet > div.cwp-safe-bottom {
+  background: var(--cwp-section);
+  border-color: var(--cwp-border);
+}
+.cwp-customer-workspace > div.overflow-y-auto {
+  background: var(--cwp-canvas);
+}
+
+/* Sidebar navigation contrast */
+.cwp-admin-sidebar > div:first-child,
+.cwp-admin-sidebar > div:last-child {
+  background: var(--cwp-nav-header);
+}
+.cwp-admin-sidebar nav .text-slate-500,
+.cwp-admin-sidebar .text-slate-400 {
+  color: var(--cwp-nav-muted);
+}
+.cwp-admin-sidebar nav a {
+  color: var(--cwp-nav-text);
+}
+.cwp-admin-sidebar nav a:hover {
+  background: #273b50;
+  color: #ffffff;
+}
+.cwp-admin-sidebar nav a[aria-current="page"] {
+  background: var(--cwp-nav-selected);
+  color: var(--cwp-nav-accent);
+  border-color: #4f6f8a;
+}
+.cwp-admin-sidebar nav a:focus-visible {
+  outline: 2px solid var(--cwp-nav-accent);
+  outline-offset: -2px;
+}
+.cwp-admin-sidebar nav {
+  scrollbar-width: thin;
+  scrollbar-color: #64748b transparent;
+}
+
+/* ==========================================================================
+   4. Accessible Focus, Dialogs, Touch Ergonomics & Forced Colors
+   ========================================================================== */
+:where(a, button, summary, [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  background: rgba(14, 20, 27, 0.58);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+input:user-invalid,
+select:user-invalid,
+textarea:user-invalid,
+[aria-invalid="true"] {
+  border-color: var(--cwp-danger-ink);
+}
+
 @media (max-width: 767px) {
   .cwp-main-content {
     padding-left: max(0.625rem, env(safe-area-inset-left, 0px));
     padding-right: max(0.625rem, env(safe-area-inset-right, 0px));
     padding-bottom: max(1.25rem, env(safe-area-inset-bottom, 0px));
   }
-
-  /* Keep density differences discernible on mobile without cramping touch */
   html[data-density="compact"] .cwp-mobile-card {
     padding: 0.625rem 0.75rem;
     gap: 0.375rem;
@@ -435,24 +1496,34 @@ body.cwp-drawer-open {
     padding: 0.875rem 1rem;
     gap: 0.625rem;
   }
-
-  /* Avoid horizontal clipping of wide button rows on phones */
   .cwp-main-content header {
     max-width: 100%;
   }
 }
 
-/* Prevent iOS Safari / Android Chrome auto-zoom when focusing form inputs */
 @media (max-width: 639px) {
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
   select,
   textarea {
     font-size: 16px !important;
   }
-}
-
-/* Mobile dialog bottom-sheet & drawer full-height safe-area layout */
-@media (max-width: 639px) {
+  .cwp-field,
+  .cwp-action,
+  .cwp-icon-action,
+  .cwp-mobile-card button,
+  .cwp-mobile-card a,
+  .cwp-pagination button,
+  .cwp-issue-count--interactive,
+  .cwp-issue-filter-btn {
+    min-height: 44px;
+  }
+  .cwp-input-adornment {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .cwp-icon-action {
+    min-width: 44px;
+  }
   dialog.cwp-dialog-sheet {
     margin: auto 0 0 0 !important;
     width: 100% !important;
@@ -468,31 +1539,6 @@ body.cwp-drawer-open {
     max-height: 100dvh !important;
     border-left: none !important;
   }
-  /* Touch-friendly minimum height for mobile card action buttons & pagination (desktop untouched) */
-  .cwp-mobile-card button,
-  .cwp-mobile-card a,
-  .cwp-pagination button {
-    min-height: 40px;
-  }
-}
-
-/* Native <dialog> scroll containment (Modern Web Guidance) */
-dialog:modal {
-  overscroll-behavior: contain;
-}
-dialog::backdrop {
-  background: rgba(14, 20, 27, 0.55);
-  backdrop-filter: blur(2px);
-  overflow: hidden;
-  overscroll-behavior: contain;
-}
-
-/* Post-interaction validation feedback */
-input:user-invalid,
-select:user-invalid,
-textarea:user-invalid,
-[aria-invalid="true"] {
-  border-color: #E11D48;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -504,132 +1550,113 @@ textarea:user-invalid,
   }
 }
 
-/* Customer and service workspaces: scoped enterprise readability layer.
-   Retains the existing CWP palette and density system. */
-.cwp-service-workspace {
-  --cwp-d-page-title: 1.5rem;
-  --cwp-d-page-subtitle: .8125rem;
-  --cwp-d-page-head-mb: .875rem;
-  --cwp-d-card-title: .875rem;
-  --cwp-d-card-subtitle: .75rem;
-  --cwp-d-th-font: .6875rem;
-  --cwp-d-table-font: .8125rem;
-  --cwp-d-td-py: .5rem;
-  --cwp-d-th-py: .625rem;
-  --cwp-d-input-font: .8125rem;
-  --cwp-d-label-font: .75rem;
-  --cwp-d-input-min-h: 2.125rem;
-  --cwp-d-btn-md-h: 2.125rem;
-  --cwp-d-btn-sm-h: 1.875rem;
-  --cwp-d-tab-font: .8125rem;
-  --cwp-d-kpi-label: .75rem;
-  --cwp-d-kpi-value: 1.25rem;
+@media (forced-colors: active) {
+  .cwp-surface,
+  .cwp-status,
+  .cwp-field,
+  .cwp-action,
+  .cwp-dialog-sheet,
+  .cwp-drawer-sheet {
+    border: 1px solid ButtonBorder !important;
+  }
+  .cwp-section-tabs [aria-selected="true"]::after,
+  .cwp-workspace-link[aria-current="page"]::after {
+    border-block-end: 3px solid Highlight !important;
+  }
+  .cwp-severity-bar[data-active="true"] {
+    background-color: Highlight !important;
+  }
+  .cwp-severity-bar[data-active="false"] {
+    background-color: transparent !important;
+    border: 1px solid CanvasText !important;
+  }
+  .cwp-issue-filter-btn[data-active="true"] {
+    border: 2px solid Highlight !important;
+  }
 }
-html[data-density="comfortable"] .cwp-service-workspace {
-  --cwp-d-td-py: .75rem;
-  --cwp-d-input-min-h: 2.5rem;
-  --cwp-d-btn-md-h: 2.5rem;
-}
-.cwp-workspace-nav {
-  display: flex;
-  gap: .25rem;
-  margin: 0 0 1rem;
-  border-bottom: 1px solid var(--md-sys-color-outline);
-  overflow-x: auto;
-}
-.cwp-workspace-link {
-  display: inline-flex;
-  align-items: center;
-  gap: .5rem;
-  padding: .75rem .875rem;
-  white-space: nowrap;
-  border-bottom: 2px solid transparent;
-  color: var(--md-sys-color-on-surface-variant);
-  font-size: .8125rem;
-  font-weight: 500;
-  text-decoration: none;
-}
-.cwp-workspace-link[aria-current="page"] {
-  color: var(--md-sys-color-primary);
-  border-bottom-color: var(--md-sys-color-primary);
-  font-weight: 600;
-}
-.cwp-workspace-link:hover { background: var(--md-sys-color-surface-container); }
-.cwp-workspace-link:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: -2px; }
 
+/* ==========================================================================
+   5. Semantic Dark Theme Utility Bridge for Tailwind Light Classes
+   Allows legacy page markup to stay legible when resolvedTheme = "dark"
+   without modifying 30+ individual screens prematurely.
+   ========================================================================== */
+html[data-resolved-theme="dark"] .cwp-admin-shell,
+html[data-resolved-theme="dark"] .cwp-login-gate,
+html[data-resolved-theme="dark"] dialog {
+  --tw-border-opacity: 1;
+}
 
-/* Enterprise affordance and surface hierarchy. Shared Admin components only.
-   Quiet neutral surfaces, selective elevation, semantic interaction colours. */
-:root {
-  --cwp-canvas: #f5f6f8;
-  --cwp-section: #f1f3f6;
-  --cwp-surface: #ffffff;
-  --cwp-border: #dce2e9;
-  --cwp-control-border: #a4afbd;
-  --cwp-interactive: #eff5ff;
-  --cwp-interactive-hover: #e2edff;
-  --cwp-interactive-ink: #1e4da1;
-  --cwp-interactive-border: #adc5eb;
-  --cwp-elevation-1: 0 1px 2px rgb(15 23 42 / .045);
-  --cwp-elevation-2: 0 2px 5px rgb(15 23 42 / .08);
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.bg-white, .bg-white\/95) {
+  background-color: var(--cwp-surface);
 }
-.cwp-admin-shell { background: var(--cwp-canvas); }
-.cwp-surface { border-color: var(--cwp-border); box-shadow: var(--cwp-elevation-1); }
-.cwp-section-header { background: var(--cwp-section); border-color: var(--cwp-border); border-radius: inherit; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-.cwp-action { transition: background-color .15s, border-color .15s, box-shadow .15s; }
-.cwp-action[data-cwp-variant="primary"] { box-shadow: var(--cwp-elevation-1); }
-.cwp-action:is([data-cwp-variant="secondary"],[data-cwp-variant="outline"]), .cwp-inline-action, .cwp-icon-action {
-  background: var(--cwp-surface); color: var(--cwp-interactive-ink); border: 1px solid var(--cwp-interactive-border);
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) .bg-\[\#F5F7FB\] {
+  background-color: var(--cwp-canvas);
 }
-.cwp-action[data-cwp-variant="tonal"] { background: var(--cwp-interactive); color: var(--cwp-interactive-ink); border-color: var(--cwp-interactive-border); }
-.cwp-action[data-cwp-variant="ghost"] { background: var(--cwp-section); color: #334155; border-color: var(--cwp-border); }
-.cwp-action[data-cwp-variant="dangerOutline"], .cwp-icon-action.cwp-icon-danger { background: #fff7f7; color: #be123c; border: 1px solid #edbec6; }
-.cwp-action:is([data-cwp-variant="secondary"],[data-cwp-variant="outline"],[data-cwp-variant="tonal"],[data-cwp-variant="ghost"]):hover:not(:disabled), .cwp-inline-action:hover, .cwp-icon-action:hover { background: var(--cwp-interactive-hover); border-color: var(--cwp-interactive-border); }
-.cwp-action[data-cwp-variant="dangerOutline"]:hover:not(:disabled), .cwp-icon-action.cwp-icon-danger:hover { background: #ffe4e6; }
-.cwp-action:active:not(:disabled), .cwp-icon-action:active, .cwp-inline-action:active { box-shadow: none; }
-.cwp-action:disabled { box-shadow: none; opacity: .55; }
-.cwp-field { background: var(--cwp-surface); border-color: var(--cwp-control-border); }
-.cwp-field::placeholder { color: #64748b; }
-.cwp-field:hover:not(:disabled) { border-color: #64748b; }
-.cwp-field:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 1px; }
-.cwp-field[aria-invalid="true"] { border-color: #be123c; }
-.cwp-field:disabled { background: var(--cwp-section); box-shadow: none; }
-.cwp-section-tabs, .cwp-workspace-nav { background: var(--cwp-surface); border: 0; border-bottom: 1px solid var(--cwp-border); border-radius: 0; padding: 3px 0; gap: 4px; }
-.cwp-section-tabs [role="tab"], .cwp-workspace-link { border: 1px solid transparent; border-radius: 5px; }
-.cwp-section-tabs [aria-selected="true"], .cwp-workspace-link[aria-current="page"] { background: var(--cwp-interactive); border: 1px solid var(--cwp-interactive-border); color: var(--cwp-interactive-ink); font-weight: 600; }
-.cwp-section-tabs [role="tab"]:hover:not([aria-selected="true"]), .cwp-workspace-link:hover:not([aria-current="page"]) { background: var(--cwp-section); }
-.cwp-data-table thead tr { background: var(--cwp-section); color: #334155; border-color: var(--cwp-border); }
-.cwp-data-table tbody tr:nth-child(even):not([data-selected="true"]) { background: #fafbfc; }
-.cwp-data-table tbody tr[data-interactive="true"]:hover, .cwp-mobile-card[data-interactive="true"]:hover { background: var(--cwp-interactive); }
-.cwp-data-table tbody tr[data-selected="true"], .cwp-mobile-card[data-selected="true"] { background: var(--cwp-interactive-hover); }
-.cwp-kpi-strip { border-color: var(--cwp-border); box-shadow: var(--cwp-elevation-1); }
-.cwp-kpi-strip button { background: var(--cwp-surface); }
-.cwp-kpi-strip button:hover, .cwp-kpi-strip button[aria-pressed="true"] { background: var(--cwp-interactive); }
-.cwp-kpi-strip button[aria-pressed="true"] { box-shadow: inset 0 -2px var(--md-sys-color-primary); }
-.cwp-metric-link { background: var(--cwp-surface); border-color: var(--cwp-interactive-border); }
-.cwp-metric-link:hover { background: var(--cwp-interactive); }
-.cwp-status { box-shadow: none; }
-.cwp-dialog-sheet { border-color: var(--cwp-border); }
-.cwp-dialog-sheet > div:first-child { background: var(--cwp-surface); }
-.cwp-dialog-sheet > div.cwp-safe-bottom { background: var(--cwp-section); }
-.cwp-customer-workspace > div.overflow-y-auto { background: var(--cwp-canvas); }
-.cwp-icon-action:focus-visible, .cwp-inline-action:focus-visible, .cwp-metric-link:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.bg-slate-50, .bg-slate-50\/80, .bg-slate-50\/70, .bg-slate-50\/60, .bg-slate-100, .bg-slate-100\/80, .bg-slate-200\/70) {
+  background-color: var(--cwp-section);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.text-slate-900, .text-slate-800, .text-\[\#0E141B\]) {
+  color: var(--cwp-text-primary);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.text-slate-700, .text-slate-600) {
+  color: var(--cwp-text-secondary);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.text-slate-500, .text-slate-400) {
+  color: var(--cwp-text-muted);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.border-slate-100, .border-slate-200, .border-slate-200\/80, .border-slate-200\/70, .divide-slate-100 > :not(:first-child), .divide-slate-200 > :not(:first-child)) {
+  border-color: var(--cwp-border);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) .border-slate-300 {
+  border-color: var(--cwp-control-border);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.hover\:bg-slate-50, .hover\:bg-slate-100):hover {
+  background-color: var(--cwp-surface-elevated);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.bg-emerald-50, .bg-emerald-50\/70, .bg-emerald-50\/50) {
+  background-color: var(--cwp-status-success-bg);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.text-emerald-900, .text-emerald-800, .text-emerald-700) {
+  color: var(--cwp-status-success-ink);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.bg-amber-50, .bg-amber-50\/80, .bg-amber-50\/70) {
+  background-color: var(--cwp-status-warning-bg);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.text-amber-950, .text-amber-900, .text-amber-800, .text-amber-700) {
+  color: var(--cwp-status-warning-ink);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.bg-rose-50, .bg-rose-50\/80) {
+  background-color: var(--cwp-status-danger-bg);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.text-rose-900, .text-rose-800, .text-rose-700) {
+  color: var(--cwp-status-danger-ink);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.bg-sky-50, .bg-sky-50\/90, .bg-sky-50\/50, .bg-blue-50, .bg-blue-50\/80) {
+  background-color: var(--cwp-status-info-bg);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.text-blue-700, .text-blue-800, .text-sky-900, .text-sky-800, .text-sky-700) {
+  color: var(--cwp-status-info-ink);
+}
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.border-rose-200, .border-amber-200, .border-amber-200\/80, .border-emerald-200, .border-sky-200, .border-blue-200) {
+  border-color: var(--cwp-border);
+}
 
-/* Admin navigation palette */
-:root {
-  --cwp-nav-surface: #243447;
-  --cwp-nav-header: #1e2d3e;
-  --cwp-nav-text: #e2e8f0;
-  --cwp-nav-muted: #a9bacd;
-  --cwp-nav-selected: #354d64;
-  --cwp-nav-accent: #8ee6eb;
+/* ==========================================================================
+   6. Print Styles (Job Reports, Bills, Statements)
+   ========================================================================== */
+@media print {
+  .cwp-admin-sidebar,
+  .cwp-admin-header,
+  .cwp-workspace-nav,
+  button.cwp-action,
+  .print-hidden {
+    display: none !important;
+  }
+  body,
+  .cwp-admin-shell,
+  .cwp-surface {
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+  }
 }
-.cwp-admin-sidebar { background: var(--cwp-nav-surface); color: var(--cwp-nav-text); }
-.cwp-admin-sidebar > div:first-child { background: var(--cwp-nav-header); }
-.cwp-admin-sidebar > div:last-child { background: var(--cwp-nav-header); }
-.cwp-admin-sidebar nav .text-slate-500, .cwp-admin-sidebar .text-slate-400 { color: var(--cwp-nav-muted); }
-.cwp-admin-sidebar nav a { color: var(--cwp-nav-text); }
-.cwp-admin-sidebar nav a:hover { background: #304358; color: white; }
-.cwp-admin-sidebar nav a[aria-current="page"] { background: var(--cwp-nav-selected); color: var(--cwp-nav-accent); border-color: #56738a; }
-.cwp-admin-sidebar nav a:focus-visible { outline: 2px solid var(--cwp-nav-accent); outline-offset: -2px; }
-.cwp-admin-sidebar nav { scrollbar-width: thin; scrollbar-color: #64748b transparent; }

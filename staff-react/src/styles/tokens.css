@@ -1,8 +1,9 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-resolved-theme="dark"], [data-resolved-theme="dark"] *));
 
 /* ==========================================================================
    CWP Staff PWA Design Tokens — Mobile-First Field Operations
-   Preserves Midnight Navy (#0E141B), Electric Cyan (#05EAF5), Off-white (#F5F7FB)
+   Midnight Navy (#0E141B), Electric Cyan (#05EAF5), Light & Dark Support
    ========================================================================== */
 @font-face {
   font-family: 'Material Symbols Outlined';
@@ -13,13 +14,78 @@
 }
 
 :root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
   --cwp-navy: #0E141B;
   --cwp-cyan: #05EAF5;
-  --cwp-ground: #F5F7FB;
+
+  --cwp-ground-light: #F1F5F7;
+  --cwp-ground-dark: #0B1118;
+  --cwp-surface-light: #FFFFFF;
+  --cwp-surface-dark: #16202C;
+  --cwp-section-light: #F8FAFC;
+  --cwp-section-dark: #111A24;
+  --cwp-text-light: #0F172A;
+  --cwp-text-dark: #F1F5F9;
+  --cwp-text-muted-light: #475569;
+  --cwp-text-muted-dark: #CBD5E1;
+  --cwp-border-light: #CBD5E1;
+  --cwp-border-dark: #2D3D50;
+
+  --cwp-ground: var(--cwp-ground-light);
+  --cwp-surface: var(--cwp-surface-light);
+  --cwp-section: var(--cwp-section-light);
+  --cwp-text-primary: var(--cwp-text-light);
+  --cwp-ink: var(--cwp-text-primary);
+  --cwp-text-muted: var(--cwp-text-muted-light);
+  --cwp-border: var(--cwp-border-light);
+
+  --cwp-success: #087C65;
+  --cwp-info: #1D65B7;
+  --cwp-warning: #B45309;
+  --cwp-danger: #C62828;
+
+  accent-color: #1D65B7;
 }
 
-body {
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme-mode="light"]) {
+    --cwp-ground: var(--cwp-ground-dark);
+    --cwp-surface: var(--cwp-surface-dark);
+    --cwp-section: var(--cwp-section-dark);
+    --cwp-text-primary: var(--cwp-text-dark);
+    --cwp-text-muted: var(--cwp-text-muted-dark);
+    --cwp-border: var(--cwp-border-dark);
+    accent-color: #60A5FA;
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --cwp-ground: light-dark(var(--cwp-ground-light), var(--cwp-ground-dark));
+    --cwp-surface: light-dark(var(--cwp-surface-light), var(--cwp-surface-dark));
+    --cwp-section: light-dark(var(--cwp-section-light), var(--cwp-section-dark));
+    --cwp-text-primary: light-dark(var(--cwp-text-light), var(--cwp-text-dark));
+    --cwp-text-muted: light-dark(var(--cwp-text-muted-light), var(--cwp-text-muted-dark));
+    --cwp-border: light-dark(var(--cwp-border-light), var(--cwp-border-dark));
+    accent-color: light-dark(#1D65B7, #60A5FA);
+  }
+}
+
+html, body {
+  background-color: var(--cwp-ground);
+  color: var(--cwp-text-primary);
   font-family: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  line-height: 1.5;
+  overflow-x: clip;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .material-symbols-outlined {
@@ -48,6 +114,11 @@ dialog::backdrop {
   overscroll-behavior: contain;
 }
 
+:where(button, a, summary, input, select, textarea):focus-visible {
+  outline: 3px solid #1D65B7;
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -57,6 +128,52 @@ dialog::backdrop {
   }
 }
 
-:root { --cwp-ground:#F1F5F7; --cwp-success:#087C65; --cwp-info:#1D65B7; --cwp-warning:#B45309; --cwp-danger:#C62828; }
-body { line-height:1.5; }
-button:focus-visible, a:focus-visible, summary:focus-visible { outline:3px solid #1D65B7; outline-offset:2px; }
+/* Semantic Dark Mode Adaptations for Staff PWA */
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) {
+  color: var(--cwp-text-primary);
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) .bg-white {
+  background-color: var(--cwp-surface);
+  color: var(--cwp-text-primary);
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) :is(.bg-slate-50, .bg-slate-100, .bg-slate-200, .bg-slate-200\/80) {
+  background-color: var(--cwp-section);
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) :is(.text-slate-900, .text-slate-800) {
+  color: var(--cwp-text-primary);
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) :is(.text-slate-700, .text-slate-600, .text-slate-500) {
+  color: var(--cwp-text-muted);
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) :is(.border-slate-100, .border-slate-200, .border-slate-300, .divide-slate-100 > :not(:first-child)) {
+  border-color: var(--cwp-border);
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) .bg-amber-50 {
+  background-color: #2e200b;
+  color: #fcd34d;
+  border-color: #784c12;
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) :is(.text-amber-950, .text-amber-900) {
+  color: #fcd34d;
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) :is(.bg-sky-50, .bg-sky-50\/70) {
+  background-color: #10263a;
+  border-color: #1d4e78;
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) :is(.text-sky-950, .text-sky-900, .text-blue-700) {
+  color: #7dd3fc;
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) :is(.bg-emerald-50, .bg-emerald-50\/70) {
+  background-color: #0d2b22;
+  border-color: #115e46;
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) :is(.text-emerald-950, .text-emerald-900, .text-emerald-800) {
+  color: #6ee7b7;
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) .bg-rose-50 {
+  background-color: #33131b;
+  border-color: #881d36;
+}
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) :is(.text-rose-900, .text-rose-700) {
+  color: #fda4af;
+}

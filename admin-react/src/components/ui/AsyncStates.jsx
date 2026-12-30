@@ -1,6 +1,7 @@
 import React from 'react';
 import { AppIcon } from './AppIcon';
 import { Button } from './Button';
+import { sanitizeBusinessError } from '../../lib/businessLanguage';
 
 /**
  * Shared layout-matched skeleton loader with screen-reader announcement.
@@ -28,7 +29,7 @@ export function EmptyState({
 }) {
   return (
     <div style={{ padding: 'var(--cwp-d-empty-p)' }} className="text-center">
-      <AppIcon name={icon} size={30} className="text-slate-300 mx-auto mb-1.5" />
+      <AppIcon name={icon} size={30} className="text-slate-400 mx-auto mb-1.5" />
       <p className="text-xs font-semibold text-slate-800">{title}</p>
       {description && <p className="text-[11px] text-slate-500 mt-0.5">{description}</p>}
       {actionLabel && onAction && (
@@ -46,14 +47,11 @@ export function EmptyState({
  * Shared error state with safe user-facing message and retry action.
  */
 export function ErrorState({
-  title = 'Failed to load data',
+  title = 'Records could not be loaded',
   error,
   onRetry,
 }) {
-  const rawMessage = error?.message || (typeof error === 'string' ? error : '');
-  const safeMessage = rawMessage && !/stack|sql|postgres|relation |syntax error/i.test(rawMessage)
-    ? rawMessage
-    : 'Unable to reach the service right now. Please try again.';
+  const safeMessage = sanitizeBusinessError(error, 'Unable to load records right now. Please try again.');
 
   return (
     <div style={{ padding: 'var(--cwp-d-empty-p)' }} className="text-center" role="alert">

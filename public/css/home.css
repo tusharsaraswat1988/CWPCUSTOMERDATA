@@ -271,6 +271,7 @@ svg {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 44px;
   padding: 8px 14px;
   border-radius: var(--radius-full);
   background-color: var(--md-sys-color-surface-container);
@@ -280,6 +281,11 @@ svg {
   font-weight: 600;
   cursor: pointer;
   transition: all 0.15s ease;
+}
+@media (min-width: 1025px) {
+  .menu-toggle-btn {
+    display: none;
+  }
 }
 .menu-toggle-btn:hover {
   background-color: var(--md-sys-color-surface-container-high);
@@ -453,7 +459,9 @@ svg {
 .toggle-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
+  min-height: 44px;
   padding: 10px 24px;
   border-radius: var(--radius-full);
   font-size: 0.9375rem;
@@ -516,7 +524,10 @@ svg {
 .btn-secondary {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  text-align: center;
   gap: 8px;
+  min-height: 44px;
   padding: 12px 26px;
   border-radius: var(--radius-full);
   background-color: var(--md-sys-color-surface);
@@ -690,6 +701,10 @@ svg {
   box-shadow: inset 0 1px 3px rgba(0,0,0,0.06);
 }
 .car-sub-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
   padding: 10px 24px;
   border-radius: var(--radius-full);
   font-size: 0.9375rem;
@@ -728,6 +743,10 @@ svg {
   border: 1px solid var(--md-sys-color-outline-variant);
 }
 .v-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
   padding: 8px 20px;
   border-radius: var(--radius-full);
   font-size: 0.875rem;
@@ -1686,31 +1705,51 @@ video::-webkit-media-controls-enclosure {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 12px;
+  gap: 6px;
+  min-height: 44px;
+  padding: 10px 10px;
   border-radius: var(--radius-full);
   background-color: var(--md-sys-color-surface-container);
   border: 1px solid var(--md-sys-color-outline);
   color: var(--md-sys-color-on-surface);
-  font-size: 0.9375rem;
+  font-size: 0.8125rem;
   font-weight: 700;
   text-decoration: none;
+  white-space: nowrap;
 }
-.sticky-action-book {
-  flex: 1.2;
+.sticky-action-wa {
+  flex: 0.95;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 12px;
+  min-height: 44px;
+  padding: 10px 10px;
+  border-radius: var(--radius-full);
+  background-color: #15803d;
+  color: #ffffff;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.sticky-action-book {
+  flex: 1.25;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 10px 12px;
   border-radius: var(--radius-full);
   background-color: var(--md-sys-color-primary);
   color: #ffffff;
-  font-size: 0.9375rem;
+  font-size: 0.8125rem;
   font-weight: 700;
   border: none;
   cursor: pointer;
   box-shadow: var(--elevation-1);
+  white-space: nowrap;
 }
 
 /* Floating WhatsApp FAB */
@@ -1752,37 +1791,91 @@ video::-webkit-media-controls-enclosure {
   left: 0;
   width: 100vw;
   height: 100vh;
-  background: rgba(15, 23, 42, 0.6);
+  background: rgba(15, 23, 42, 0.78);
   backdrop-filter: blur(4px);
-  z-index: 300;
+  z-index: 400;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  overscroll-behavior: contain;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.2s ease;
+  visibility: hidden;
+  transition: opacity 0.2s ease, visibility 0.2s ease;
 }
 .modal-backdrop.open {
   opacity: 1;
   pointer-events: auto;
+  visibility: visible;
 }
 .modal-box {
   background: #ffffff;
+  color: var(--md-sys-color-on-surface);
+  border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: var(--radius-xl);
   max-width: 540px;
-  width: 90%;
+  width: 100%;
   padding: 36px;
   box-shadow: var(--elevation-4);
   position: relative;
   max-height: 90vh;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  z-index: 401;
 }
 .modal-close {
   position: absolute;
-  top: 20px;
-  right: 20px;
-  font-size: 1.5rem;
+  top: 14px;
+  right: 14px;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-low);
+  font-size: 1.125rem;
   color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+}
+.modal-close:hover {
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+}
+.modal-close:focus-visible,
+.form-input:focus-visible,
+.cwp-pin-btn:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+.form-input[aria-invalid="true"] {
+  border-color: #dc2626;
+  background-color: #fef2f2;
+}
+.cwp-pin-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.cwp-pin-btn {
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: 0.8125rem;
+  border-radius: var(--radius-full);
+}
+.cwp-pin-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 10px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--md-sys-color-primary);
+  text-decoration: underline;
 }
 .form-group {
   margin-bottom: 18px;
@@ -1845,7 +1938,7 @@ video::-webkit-media-controls-enclosure {
 
 @media (max-width: 768px) {
   body {
-    padding-bottom: 74px;
+    padding-bottom: 84px;
     overflow-x: hidden;
   }
   .container {
@@ -1860,8 +1953,8 @@ video::-webkit-media-controls-enclosure {
     display: none;
   }
   .btn-phone {
-    width: 38px;
-    height: 38px;
+    width: 44px;
+    height: 44px;
     padding: 0;
     border-radius: 50%;
     display: inline-flex;
@@ -1873,8 +1966,8 @@ video::-webkit-media-controls-enclosure {
     flex-shrink: 0;
   }
   .btn-phone svg {
-    width: 18px;
-    height: 18px;
+    width: 20px;
+    height: 20px;
     stroke: var(--md-sys-color-primary);
     display: block;
   }
@@ -1907,17 +2000,11 @@ video::-webkit-media-controls-enclosure {
   }
   .mobile-sticky-bar {
     display: flex;
+    padding: 8px 12px;
+    gap: 8px;
   }
   .fab-whatsapp {
-    bottom: 84px;
-    right: 16px;
-    width: 48px;
-    height: 48px;
-    font-size: 0.875rem;
-  }
-  .fab-whatsapp svg {
-    width: 26px;
-    height: 26px;
+    display: none;
   }
   .hero-section {
     padding: 28px 0 36px 0;
@@ -1981,6 +2068,7 @@ video::-webkit-media-controls-enclosure {
   }
   .car-sub-tab {
     border-radius: 10px;
+    min-height: 44px;
     padding: 10px 14px;
     width: 100%;
     text-align: center;
@@ -2011,6 +2099,7 @@ video::-webkit-media-controls-enclosure {
   .v-pill {
     flex: 1;
     border-radius: 8px;
+    min-height: 44px;
     padding: 8px 10px;
     font-size: 0.8125rem;
     font-weight: 600;

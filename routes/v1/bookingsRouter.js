@@ -12,6 +12,7 @@ const entitlementService = require('../../services/entitlementService');
 const unifiedCalendarService = require('../../services/unifiedCalendarService');
 const defaultDb = require('../../db');
 const { createBookingCalendarPgRepo } = require('../../db/repositories/bookingCalendarPgRepo');
+const { BOOKING_RESOLVED_CATEGORY_SQL, normalizeBookingCategory } = require('../../db/repositories/bookingsRepo');
 
 const defaultCal = operationalCalendarService.createCalendarEngine();
 const defaultSlots = slotCapacityService.createSlotEngine(defaultCal);
@@ -68,43 +69,13 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         where.push(`b.customer_id = $${params.length}`);
       }
       const categoryFilter = query && query.get('category');
-      const resolvedCategoryExpr = `
-        CASE
-          WHEN b.asset_type = 'solar' THEN 'solar'
-          WHEN EXISTS (
-            SELECT 1 FROM public.package_items pi2
-            JOIN public.services s2 ON pi2.service_id = s2.id
-            WHERE pi2.package_id = b.package_id
-              AND LOWER(COALESCE(s2.category, '')) IN ('dcc', 'daily_car_cleaning')
-          ) THEN 'dcc'
-          WHEN EXISTS (
-            SELECT 1 FROM public.booking_consumables bc
-            LEFT JOIN public.services s3 ON bc.service_id = s3.id
-            WHERE bc.booking_id = b.id
-              AND (LOWER(COALESCE(bc.service_category, s3.category, '')) IN ('dcc', 'daily_car_cleaning') OR bc.cadence_mode = 'dcc_recurring')
-          ) THEN 'dcc'
-          WHEN LOWER(COALESCE(svc.category, '')) IN ('dcc', 'daily_car_cleaning') THEN 'dcc'
-          WHEN COALESCE(p.name, '') ILIKE '%Daily Car Cleaning%' OR COALESCE(p.name, '') ~* '\\mdcc\\M' OR COALESCE(svc.name, '') ILIKE '%Daily Car Cleaning%' THEN 'dcc'
-          WHEN b.frequency IN ('daily', 'alternate') THEN 'dcc'
-          WHEN LOWER(COALESCE(svc.category, '')) IN ('car_wash', 'car_washing') THEN 'car_wash'
-          WHEN LOWER(COALESCE(svc.category, '')) IN ('solar', 'solar_cleaning') THEN 'solar'
-          WHEN LOWER(COALESCE(svc.category, '')) IN ('detailing', 'interior_detailing', 'exterior_detailing') THEN 'detailing'
-          ELSE COALESCE(
-            (SELECT CASE LOWER(COALESCE(s2.category, ''))
-               WHEN 'daily_car_cleaning' THEN 'dcc' WHEN 'dcc' THEN 'dcc'
-               WHEN 'car_washing' THEN 'car_wash' WHEN 'car_wash' THEN 'car_wash'
-               WHEN 'solar_cleaning' THEN 'solar' WHEN 'solar' THEN 'solar'
-               WHEN 'interior_detailing' THEN 'detailing' WHEN 'exterior_detailing' THEN 'detailing' WHEN 'detailing' THEN 'detailing'
-               ELSE NULL END
-             FROM public.package_items pi2 JOIN public.services s2 ON pi2.service_id = s2.id
-             WHERE pi2.package_id = b.package_id ORDER BY s2.sort_order ASC, s2.name ASC LIMIT 1),
-            NULL
-          )
-        END`;
+      const resolvedCategoryExpr = BOOKING_RESOLVED_CATEGORY_SQL;
       if (categoryFilter && categoryFilter !== 'all') {
-        const normCat = String(categoryFilter).trim().toLowerCase();
-        params.push(normCat === 'daily_car_cleaning' ? 'dcc' : normCat);
-        where.push(`(${resolvedCategoryExpr}) = $${params.length}`);
+        const normCat = normalizeBookingCategory(categoryFilter);
+        if (normCat) {
+          params.push(normCat);
+          where.push(`(${resolvedCategoryExpr}) = ${params.length}`);
+        }
       }
       const typeFilter = query && query.get('type');
       if (typeFilter === 'package') {

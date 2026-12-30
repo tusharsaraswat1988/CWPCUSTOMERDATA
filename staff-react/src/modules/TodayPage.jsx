@@ -110,8 +110,8 @@ export default function TodayPage() {
     if (st === 'car_not_available' || st === 'car_not_present' || st === 'customer_skipped' || st === 'missed' || j.carNotAvailable) {
       return 'exception';
     }
-    if (qItem && qItem.syncStatus !== 'sync_failed') {
-      return qItem.payload?.carNotPresent ? 'exception' : 'completed';
+    if (qItem && qItem.syncStatus !== 'sync_failed' && qItem.syncStatus !== 'sync_conflict') {
+      return 'pending_sync';
     }
     if (st === 'completed' || st === 'verified' || Boolean(j.completedToday)) {
       return 'completed';
@@ -122,8 +122,8 @@ export default function TodayPage() {
   const classifySpecialOutcome = (j) => {
     const st = String(j.status || '').toLowerCase();
     const qItem = queuedByJob.get(String(j.jobId || j.id));
-    if (st === 'failed' || qItem?.kind === 'special_fail') return 'exception';
-    if (qItem && qItem.kind === 'special_complete' && qItem.syncStatus !== 'sync_failed') return 'completed';
+    if (st === 'failed') return 'exception';
+    if (qItem && qItem.syncStatus !== 'sync_failed' && qItem.syncStatus !== 'sync_conflict') return 'pending_sync';
     if (st === 'completed' || st === 'verified') return 'completed';
     return 'remaining';
   };
@@ -131,8 +131,8 @@ export default function TodayPage() {
   const classifySolarOutcome = (v) => {
     const st = String(v.work_status || '').toLowerCase();
     const qItem = queuedBySolar.get(String(v.id));
-    if (st === 'customer_unavailable' || st === 'company_missed' || qItem?.kind === 'solar_visit_outcome') return 'exception';
-    if (qItem && qItem.kind === 'solar_visit_complete' && qItem.syncStatus !== 'sync_failed') return 'completed';
+    if (st === 'customer_unavailable' || st === 'company_missed') return 'exception';
+    if (qItem && qItem.syncStatus !== 'sync_failed' && qItem.syncStatus !== 'sync_conflict') return 'pending_sync';
     if (st === 'completed') return 'completed';
     return 'remaining';
   };
@@ -142,24 +142,28 @@ export default function TodayPage() {
   const activeSolarVisits = solarVisits.filter((v) => String(v.work_status || '').toLowerCase() !== 'cancelled');
 
   let completedCount = 0;
+  let pendingSyncJobsCount = 0;
   let exceptionCount = 0;
   let remainingCount = 0;
 
   for (const j of activeDccJobs) {
     const out = classifyDccOutcome(j);
     if (out === 'completed') completedCount++;
+    else if (out === 'pending_sync') pendingSyncJobsCount++;
     else if (out === 'exception') exceptionCount++;
     else remainingCount++;
   }
   for (const j of activeSpecialJobs) {
     const out = classifySpecialOutcome(j);
     if (out === 'completed') completedCount++;
+    else if (out === 'pending_sync') pendingSyncJobsCount++;
     else if (out === 'exception') exceptionCount++;
     else remainingCount++;
   }
   for (const v of activeSolarVisits) {
     const out = classifySolarOutcome(v);
     if (out === 'completed') completedCount++;
+    else if (out === 'pending_sync') pendingSyncJobsCount++;
     else if (out === 'exception') exceptionCount++;
     else remainingCount++;
   }
@@ -214,6 +218,7 @@ export default function TodayPage() {
 
   return (
     <div className="space-y-4">
+      <h1 className="sr-only">{t('nav.today')}</h1>
       {/* Compact Read-Only Attendance Status Strip (no duplicate Attendance CTA) */}
       <Card
         title={t('today.dutyTitle')}
@@ -349,6 +354,12 @@ export default function TodayPage() {
             <div className="text-[11px] text-amber-800">{t('today.exceptions')}</div>
           </div>
         </div>
+        {pendingSyncJobsCount > 0 && (
+          <div role="status" className="mt-2.5 rounded-xl bg-sky-50 border border-sky-200 px-3 py-2 text-xs text-sky-900 font-medium flex items-center justify-between gap-2">
+            <span>{pendingSyncJobsCount} {lang === 'hi' ? 'कार्य फ़ोन में सहेजे गए — सिंक की प्रतीक्षा में' : 'job update(s) saved locally — waiting for server confirmation'}</span>
+            <StatusBadge label={t('jobs.statusWaitingSync')} tone="warning" />
+          </div>
+        )}
       </Card>
 
       {nextSpecialJob && nextDccStop && (

@@ -130,7 +130,7 @@ export function MonthlyAttendanceReportPanel({
       title="Monthly Individual Attendance Report"
       subtitle="Authoritative backend classification (reuses payroll calendar, weekly-off substitutions, leaves, holidays & training)."
       actions={
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
           <Select
             aria-label="Select staff member"
             value={effectiveStaffId}
@@ -142,7 +142,7 @@ export function MonthlyAttendanceReportPanel({
               value: s.dbId || s.staffCode || s.id,
               label: `${s.name} (${s.staffCode || s.id})`,
             }))}
-            className="w-56"
+            className="w-full sm:w-56 min-w-0 max-w-full"
           />
           <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden">
             <Button

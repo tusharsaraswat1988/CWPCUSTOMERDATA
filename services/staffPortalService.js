@@ -228,6 +228,31 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       staffCapabilityService.hasServiceCapability(staff, j.service_category || j.service_category_id)
     );
   }
+  const jobAddonsMap = new Map();
+  const dispatchedIds = dispatchedJobs.map((j) => j.id).filter(Boolean);
+  if (dispatchedIds.length > 0 && db && typeof db.isConfigured === 'function' && db.isConfigured()) {
+    try {
+      const addonRes = await db.query(
+        `SELECT id, job_id, addon_id, addon_name_snapshot, execution_mode, is_required, status
+         FROM public.service_job_addons
+         WHERE job_id = ANY($1::uuid[])
+         ORDER BY created_at ASC, id ASC`,
+        [dispatchedIds]
+      );
+      for (const row of addonRes.rows || []) {
+        const key = String(row.job_id);
+        if (!jobAddonsMap.has(key)) jobAddonsMap.set(key, []);
+        jobAddonsMap.get(key).push({
+          id: row.id,
+          addonId: row.addon_id,
+          name: row.addon_name_snapshot || 'Service add-on',
+          executionMode: row.execution_mode || 'per_main_service',
+          isRequired: Boolean(row.is_required),
+          status: row.status || 'pending',
+        });
+      }
+    } catch (_) {}
+  }
   const otherJobs = [];
   const carWashing = [];
   const solarCleaning = [];
@@ -320,6 +345,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       afterPhotos,
       startedAt: j.started_at,
       completedAt: j.completed_at,
+      addons: jobAddonsMap.get(String(j.id)) || [],
       staffId: staff.id,
       staffCode: staff.staff_code,
       staffName: staff.name

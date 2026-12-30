@@ -12,9 +12,17 @@ export {
   FormattedTime,
   FormattedDateTime,
 } from './DateTimeControls';
-export { Dialog, Drawer } from './Dialog';
+export { Dialog, Drawer, ConfirmDialog } from './Dialog';
 export { DataTable } from './DataTable';
 export { StatusBadge, statusToneFor } from './StatusBadge';
+export {
+  SeverityIndicator,
+  IssueIndicator,
+  IssueCountIndicator,
+  IssueFilterControl,
+  formatIssueCountLabel,
+  getSeverityMeta,
+} from './IssueIndicators';
 export { Tabs } from './Tabs';
 export { ToastProvider, useToast } from './Toast';
 export { ErrorBoundary } from './ErrorBoundary';

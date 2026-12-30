@@ -2017,13 +2017,22 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         buParams = [allowedBus];
       }
       const whereClause = buWhere ? `WHERE ${buWhere}` : '';
+      const invConds = [
+        `doc_type IN ('standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note')`,
+        `document_status = 'issued'`,
+      ];
+      if (buWhere) invConds.push(buWhere);
+      const invWhere = `WHERE ${invConds.join(' AND ')}`;
+      const bookingWhere = buWhere
+        ? `WHERE LOWER(COALESCE(status, '')) <> 'cancelled' AND ${buWhere}`
+        : `WHERE LOWER(COALESCE(status, '')) <> 'cancelled'`;
       const payWhere = buWhere
         ? `WHERE verification_status IN ('confirmed','verified','approved') AND ${buWhere}`
         : `WHERE verification_status IN ('confirmed','verified','approved')`;
 
       const [bRes, iRes, pRes, lRes] = await Promise.all([
-        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(paid_amount),0)::numeric AS paid_amount, COALESCE(SUM(due_amount),0)::numeric AS due_amount FROM public.bookings ${whereClause}`, buParams),
-        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding_balance FROM public.billing_documents ${whereClause}`, buParams),
+        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(paid_amount),0)::numeric AS paid_amount, COALESCE(SUM(due_amount),0)::numeric AS due_amount FROM public.bookings ${bookingWhere}`, buParams),
+        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding_balance FROM public.billing_documents ${invWhere}`, buParams),
         db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(amount),0)::numeric AS total_amount FROM public.payments ${payWhere}`, buParams),
         db.query(`SELECT COUNT(*)::int AS count FROM public.financial_ledger_entries ${whereClause}`, buParams)
       ]);

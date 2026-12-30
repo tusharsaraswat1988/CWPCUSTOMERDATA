@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Redirect, Route, Router, Switch, useLocation, Link } from 'wouter';
 import { AuthProvider, useAuth } from './lib/authContext';
 import { DensityProvider } from './lib/densityContext';
+import { ThemeProvider } from './lib/themeContext';
 import { ToastProvider, ErrorBoundary, Card, AppIcon, LoadingState } from './components/ui';
 import { AdminShell } from './shell/AdminShell';
 import { LoginGate } from './shell/LoginGate';
@@ -158,15 +159,17 @@ function AuthGate() {
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <DensityProvider>
-        <ToastProvider>
-          <AuthProvider>
-            <Router base="/admin">
-              <AuthGate />
-            </Router>
-          </AuthProvider>
-        </ToastProvider>
-      </DensityProvider>
+      <ThemeProvider>
+        <DensityProvider>
+          <ToastProvider>
+            <AuthProvider>
+              <Router base="/admin">
+                <AuthGate />
+              </Router>
+            </AuthProvider>
+          </ToastProvider>
+        </DensityProvider>
+      </ThemeProvider>
     </QueryClientProvider>
   );
 }

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'wouter';
+import { Link, useSearch } from 'wouter';
 import {
   Button,
   Card,
@@ -20,13 +20,26 @@ import SolarContractsVisitsTab from './SolarContractsVisitsTab';
 export default function SolarWorkspacePage() {
   const queryClient = useQueryClient();
   const toast = useToast();
-  const { hasPermission } = useAuth();
+  const { user, hasPermission } = useAuth();
 
   const canManageCatalogue = hasPermission('ops.bookings.manage');
-  const canPublishCatalogue = hasPermission('org.manage') || hasPermission('ops.contracts.manage');
+  const canPublishCatalogue =
+    hasPermission('*') ||
+    ['superadmin', 'business_unit_admin'].includes(String(user?.role || '').toLowerCase()) ||
+    hasPermission('ops.contracts.manage');
   const canManageContracts = hasPermission('ops.contracts.manage');
 
-  const [activeTab, setActiveTab] = useState('rate_card');
+  const wouterSearch = useSearch();
+  const validTabs = ['services', 'rate_card', 'amc_plans', 'contracts_visits'];
+  const [activeTab, setActiveTab] = useState(() => {
+    const raw = new URLSearchParams(wouterSearch || '').get('tab') || '';
+    return validTabs.includes(raw) ? raw : 'rate_card';
+  });
+
+  React.useEffect(() => {
+    const raw = new URLSearchParams(wouterSearch || '').get('tab') || '';
+    if (validTabs.includes(raw)) setActiveTab(raw);
+  }, [wouterSearch]);
 
   // Solar Service modal state
   const [svcModalOpen, setSvcModalOpen] = useState(false);
@@ -152,8 +165,8 @@ export default function SolarWorkspacePage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Solar Panel Cleaning</h1>
-          <p className="text-sm text-slate-500">
+          <h2 className="text-base font-semibold text-slate-900">Solar Panel Cleaning</h2>
+          <p className="text-xs text-slate-500">
             Unified workspace for Solar services, rate cards, AMC plans, customer quotations, contracts, and scheduled visits.
           </p>
         </div>
@@ -212,7 +225,17 @@ export default function SolarWorkspacePage() {
               { key: 'duration_minutes', label: 'Operational Duration', render: (r) => (r.duration_minutes ? `${r.duration_minutes} mins` : 'Not configured') },
               { key: 'required_team_size', label: 'Required Team Size', render: (r) => (r.required_team_size ? `${r.required_team_size} staff` : 'Default') },
               { key: 'description', label: 'Operational Requirements', render: (r) => <span className="text-xs text-slate-600">{r.description || 'Standard rooftop solar cleaning'}</span> },
-              { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.is_active === false ? 'inactive' : 'active'} /> },
+              {
+                key: 'status',
+                label: 'Status',
+                render: (r) => (
+                  <StatusBadge
+                    label={r.is_active === false ? 'Inactive' : 'Active'}
+                    tone={r.is_active === false ? 'neutral' : 'success'}
+                    dot
+                  />
+                ),
+              },
               {
                 key: 'actions',
                 label: 'Actions',
@@ -331,7 +354,20 @@ export default function SolarWorkspacePage() {
                   return pub ? `v${pub.version_number || 1} (Published)` : 'Draft / Unconfigured';
                 },
               },
-              { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.is_active === false || r.status === 'retired' ? 'inactive' : 'active'} /> },
+              {
+                key: 'status',
+                label: 'Status',
+                render: (r) => {
+                  const active = r.is_active !== false && r.status !== 'retired';
+                  return (
+                    <StatusBadge
+                      label={active ? 'Active' : r.status === 'retired' ? 'Retired' : 'Inactive'}
+                      tone={active ? 'success' : 'neutral'}
+                      dot
+                    />
+                  );
+                },
+              },
               {
                 key: 'actions',
                 label: 'Rate Card',

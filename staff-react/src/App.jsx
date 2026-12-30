@@ -2,6 +2,7 @@ import React, { Suspense, useEffect, useRef } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Route, Router, Switch, useLocation } from 'wouter';
 import { StaffAuthProvider, useStaffAuth } from './lib/staffAuthContext';
+import { ThemeProvider } from './lib/themeContext';
 import { I18nProvider, useI18n } from './lib/i18n';
 import { SyncProvider } from './lib/syncEngine';
 import { PwaProvider } from './lib/pwa';
@@ -76,8 +77,8 @@ function StaffAuthGate() {
 
   if (authState === 'initializing' || status === 'checking') {
     return (
-      <div className="min-h-dvh bg-[#0E141B] flex items-center justify-center text-slate-300 text-sm gap-2">
-        <span className="material-symbols-outlined animate-spin text-[#05EAF5]">progress_activity</span>
+      <div className="min-h-dvh bg-[var(--cwp-surface)] flex items-center justify-center text-slate-600 text-sm gap-2">
+        <span className="material-symbols-outlined animate-spin text-[#00A8B5]">progress_activity</span>
         <span>{t('app.checkingSession')}</span>
       </div>
     );
@@ -110,25 +111,27 @@ function StaffAuthGate() {
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <ToastProvider>
-        <StaffAuthProvider>
-          <I18nProvider>
-            <PwaProvider>
-              <SyncProvider>
-                <TrackingProvider>
-                  <StaffNotificationProvider>
-                    <AttendanceReminderProvider>
-                      <Router base="/staff">
-                        <StaffAuthGate />
-                      </Router>
-                    </AttendanceReminderProvider>
-                  </StaffNotificationProvider>
-                </TrackingProvider>
-              </SyncProvider>
-            </PwaProvider>
-          </I18nProvider>
-        </StaffAuthProvider>
-      </ToastProvider>
+      <ThemeProvider>
+        <ToastProvider>
+          <StaffAuthProvider>
+            <I18nProvider>
+              <PwaProvider>
+                <SyncProvider>
+                  <TrackingProvider>
+                    <StaffNotificationProvider>
+                      <AttendanceReminderProvider>
+                        <Router base="/staff">
+                          <StaffAuthGate />
+                        </Router>
+                      </AttendanceReminderProvider>
+                    </StaffNotificationProvider>
+                  </TrackingProvider>
+                </SyncProvider>
+              </PwaProvider>
+            </I18nProvider>
+          </StaffAuthProvider>
+        </ToastProvider>
+      </ThemeProvider>
     </QueryClientProvider>
   );
 }

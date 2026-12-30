@@ -72,7 +72,7 @@ export function StaffLoginGate() {
   }
 
   return (
-    <main className="min-h-dvh bg-white flex flex-col">
+    <main className="cwp-staff-login min-h-dvh bg-[var(--cwp-surface)] flex flex-col">
       <header className="bg-[#0E141B] text-white px-5 pt-3 pb-7">
         <div className="max-w-sm mx-auto">
           <div className="flex justify-end">

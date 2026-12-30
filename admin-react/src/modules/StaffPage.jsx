@@ -105,7 +105,7 @@ function StaffScheduleSummaryCard({ staffId }) {
       <div className="flex items-center justify-between gap-2">
         <div className="text-[11px] text-slate-500 uppercase font-semibold">Authoritative Shift &amp; Weekly Off</div>
         <StatusBadge
-          label={activeAssign ? (activeAssign.assignmentType === 'temporary' ? 'Temporary Shift' : 'Shift Assigned') : 'SHIFT_NOT_CONFIGURED'}
+          label={activeAssign ? (activeAssign.assignmentType === 'temporary' ? 'Temporary Shift' : 'Shift Assigned') : 'No Shift Assigned'}
           tone={activeAssign ? (activeAssign.assignmentType === 'temporary' ? 'warning' : 'success') : 'danger'}
         />
       </div>

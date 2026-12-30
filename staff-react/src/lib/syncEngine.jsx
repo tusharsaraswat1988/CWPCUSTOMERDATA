@@ -141,13 +141,21 @@ export function SyncProvider({ children }) {
           }
           const errCode = err?.code || err?.data?.error?.code || null;
           const errDetails = err?.data?.error?.details || null;
+          const httpStatus = Number(err?.status || err?.statusCode || 0);
+          const isConflict =
+            httpStatus === 409 ||
+            /CONFLICT|ALREADY_|INVALID_STATE|VERSION_MISMATCH|STALE_/i.test(String(errCode || err?.message || ''));
           failedCount++;
           await updateSyncItem(item.clientMutationId, {
-            syncStatus: 'sync_failed',
+            syncStatus: isConflict ? 'sync_conflict' : 'sync_failed',
+            isConflict,
+            httpStatus: httpStatus || (isConflict ? 409 : 0),
             attempts: (item.attempts || 0) + 1,
             errorCode: errCode,
             errorDetails: errDetails,
-            lastError: err.message || 'Update could not be saved.',
+            lastError: isConflict
+              ? 'This update conflicts with newer changes on the office server. Refresh to check the latest status.'
+              : (err.message || 'Update could not be saved.'),
           });
         }
       }
@@ -179,11 +187,20 @@ export function SyncProvider({ children }) {
                 ...prev.slice(0, 9),
               ]);
             } else {
+              const matchStatus = Number(match?.httpStatus || match?.statusCode || 0);
+              const isConflict =
+                matchStatus === 409 ||
+                /CONFLICT|ALREADY|INVALID STATE|NOT ASSIGNED/i.test(String(match?.code || match?.error || ''));
               failedCount++;
               await updateSyncItem(item.clientMutationId, {
-                syncStatus: 'sync_failed',
+                syncStatus: isConflict ? 'sync_conflict' : 'sync_failed',
+                isConflict,
+                httpStatus: matchStatus || (isConflict ? 409 : 0),
+                errorCode: match?.code || null,
                 attempts: (item.attempts || 0) + 1,
-                lastError: match?.error || 'Update could not be saved.',
+                lastError: isConflict
+                  ? 'Updated already on server. Refresh your job list or discard this outdated phone draft.'
+                  : (match?.error || 'Update could not be saved.'),
               });
             }
           }
@@ -206,12 +223,20 @@ export function SyncProvider({ children }) {
             }
             break;
           } else {
+            const batchStatus = Number(batchErr?.status || batchErr?.statusCode || 0);
+            const isConflict =
+              batchStatus === 409 ||
+              /CONFLICT|ALREADY|INVALID STATE/i.test(String(batchErr?.code || batchErr?.message || ''));
             for (const item of chunk) {
               failedCount++;
               await updateSyncItem(item.clientMutationId, {
-                syncStatus: 'sync_failed',
+                syncStatus: isConflict ? 'sync_conflict' : 'sync_failed',
+                isConflict,
+                httpStatus: batchStatus || (isConflict ? 409 : 0),
                 attempts: (item.attempts || 0) + 1,
-                lastError: batchErr.message || 'Update could not be saved.',
+                lastError: isConflict
+                  ? 'Updated already on server. Refresh your job list or discard this outdated phone draft.'
+                  : (batchErr.message || 'Update could not be saved.'),
               });
             }
           }
@@ -334,7 +359,8 @@ export function SyncProvider({ children }) {
       isOnline,
       queue,
       pendingCount: queue.filter((i) => i.syncStatus !== 'server_confirmed').length,
-      failedCount: queue.filter((i) => i.syncStatus === 'sync_failed').length,
+      failedCount: queue.filter((i) => i.syncStatus === 'sync_failed' || i.syncStatus === 'sync_conflict').length,
+      conflictCount: queue.filter((i) => i.syncStatus === 'sync_conflict').length,
       recentConfirmed,
       lastSyncedAt,
       syncing,

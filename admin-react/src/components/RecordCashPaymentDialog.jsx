@@ -237,7 +237,7 @@ export function RecordCashPaymentDialog({
             {noNonCashAccountsConfigured ? 'Close' : 'Cancel'}
           </Button>
           {noNonCashAccountsConfigured ? (
-            <Link href="/finance?tab=accounts_report" onClick={() => onClose?.()}>
+            <Link href="/settings?section=payments" onClick={() => onClose?.()}>
               <Button variant="primary" icon="open_in_new">
                 Open Receiving Accounts
               </Button>

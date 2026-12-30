@@ -2351,6 +2351,30 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         cur = operationalCalendarService.addDaysIst(cur, 1);
       }
 
+      await client.query(
+        `SELECT pg_advisory_xact_lock(hashtext($1))`,
+        [`leave_request:${staff.id}`]
+      );
+
+      const overlapRes = await client.query(
+        `SELECT id, start_date, end_date, status
+         FROM public.leave_requests
+         WHERE staff_id = $1::uuid
+           AND status IN ('pending', 'approved')
+           AND start_date <= $3::date
+           AND end_date >= $2::date
+         LIMIT 1
+         FOR UPDATE`,
+        [staff.id, startDate, endDate]
+      );
+      if (overlapRes.rows[0]) {
+        throw createWorkforceError(
+          `Overlapping ${overlapRes.rows[0].status} leave request already exists for ${startDate} to ${endDate}.`,
+          409,
+          'OVERLAPPING_LEAVE_REQUEST'
+        );
+      }
+
       const ins = await client.query(
         `INSERT INTO public.leave_requests (
            staff_id, business_unit_id, city_id, leave_type_code,
@@ -2400,6 +2424,25 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       }
       if (staff.businessUnitId) {
         await client.query(`SELECT id FROM public.business_units WHERE id = $1::uuid FOR SHARE`, [String(staff.businessUnitId)]);
+      }
+      if (decision === 'approved') {
+        await client.query(
+          `SELECT pg_advisory_xact_lock(hashtext($1))`,
+          [`leave_request:${staff.id}`]
+        );
+        const approvedOverlap = await client.query(
+          `SELECT id FROM public.leave_requests
+           WHERE staff_id = $1::uuid
+             AND id <> $4::uuid
+             AND status = 'approved'
+             AND start_date <= $3::date
+             AND end_date >= $2::date
+           LIMIT 1`,
+          [staff.id, formatPgDateOnly(lr.start_date), formatPgDateOnly(lr.end_date), leaveRequestId]
+        );
+        if (approvedOverlap.rows[0]) {
+          throw createWorkforceError('Cannot approve leave that overlaps an already approved leave request.', 409, 'OVERLAPPING_LEAVE_REQUEST');
+        }
       }
 
       const updRes = await client.query(

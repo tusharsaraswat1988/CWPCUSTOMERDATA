@@ -9,6 +9,7 @@ import {
   shiftIstDate,
 } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
+import { getDomainStatusMeta } from '../lib/businessLanguage';
 import { isStaffActive, staffMatchesCategory } from '../lib/staffFilters';
 import { useAuth } from '../lib/authContext';
 import {
@@ -48,6 +49,7 @@ import { CompactKpiStrip } from '../components/CompactKpiStrip';
 import { StaffCalendarView } from '../components/StaffCalendarView';
 import { NewBookingModal } from '../components/NewBookingModal';
 import { EmbeddedSlotPicker } from '../components/EmbeddedSlotPicker';
+import { CustomerContextPanel } from '../components/CustomerContextPanel';
 import { normalizeOpsRoutesResponse } from '../lib/useOpsRoutesQueries';
 
 const BOOKING_STATUS_OPTIONS = [
@@ -110,10 +112,8 @@ function getBookingCategory(b) {
   if (!b) return 'unknown';
   const explicit = normalizeCategory(b.resolved_category || b.service_category);
   if (['dcc', 'car_wash', 'solar', 'detailing'].includes(explicit)) return explicit;
-  if (/daily car cleaning|\bdcc\b/i.test(`${b.service_name || ''} ${b.package_name || ''}`)) return 'dcc';
-  if (b.frequency === 'daily' || b.frequency === 'alternate') return 'dcc';
   if (b.asset_type === 'solar') return 'solar';
-  return normalizeCategory(b.service_name || b.package_name);
+  return 'unknown';
 }
 
 function getBookingType(b) {
@@ -130,21 +130,11 @@ function isBookingAssigned(b, jobsByBookingId) {
 }
 
 function formatPaymentLabel(raw) {
-  const val = String(raw || 'unpaid').toLowerCase();
-  if (val === 'unpaid') return 'Due';
-  if (val === 'partial') return 'Partially Paid';
-  if (val === 'paid') return 'Paid';
-  if (val === 'overpaid') return 'Overpaid';
-  if (val === 'legacy_unverified') return 'Needs Review';
-  return val.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
+  return getDomainStatusMeta(raw || 'unpaid', 'payment').label;
 }
 
 function paymentTone(raw) {
-  const val = String(raw || 'unpaid').toLowerCase();
-  if (val === 'paid') return 'success';
-  if (val === 'partial') return 'warning';
-  if (val === 'legacy_unverified') return 'info';
-  return 'danger';
+  return getDomainStatusMeta(raw || 'unpaid', 'payment').tone;
 }
 
 function mapLegacyTab(tab) {
@@ -220,6 +210,17 @@ export default function BookingsPage() {
   const [routeTarget, setRouteTarget] = useState(null);
   const [routeChoice, setRouteChoice] = useState('');
   const [selectedSolarEvent, setSelectedSolarEvent] = useState(null);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+
+  const activeSecondaryFiltersCount = useMemo(() => {
+    let count = 0;
+    if (dateRange.startDate || dateRange.endDate) count += 1;
+    if (categoryFilter !== 'all') count += 1;
+    if (statusFilter !== 'all') count += 1;
+    if (paymentFilter !== 'all') count += 1;
+    if (assignedFilter !== 'all') count += 1;
+    return count;
+  }, [dateRange.startDate, dateRange.endDate, categoryFilter, statusFilter, paymentFilter, assignedFilter]);
   const [historyModalTarget, setHistoryModalTarget] = useState(null);
   const [editModalBooking, setEditModalBooking] = useState(null);
   const [editForm, setEditForm] = useState({ status: 'active', frequency: '', startDate: '', endDate: '', totalAmount: '', notes: '', reason: '' });
@@ -1198,76 +1199,103 @@ export default function BookingsPage() {
         ]}
       />
 
-      {/* Shared Filter Bar for Bookings & Plans Tabs */}
+      {/* Mobile Compact Filter Bar (< sm) + Desktop Full Filter Bar (>= sm) */}
       {activeTab === 'bookings' || activeTab === 'plans' ? (
-        <div className="rounded-md border border-slate-200 bg-white px-3 py-2.5 space-y-2">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
+        <>
+          <div className="sm:hidden rounded-md border border-[var(--cwp-border)] bg-[var(--cwp-surface-card)] px-2.5 py-2 flex items-end gap-2">
             <Input
               label="Search"
-              placeholder="Customer, phone, vehicle reg…"
+              placeholder="Customer, phone, vehicle..."
               leadingIcon="search"
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
                 syncUrl({ search: e.target.value });
               }}
-              className="lg:col-span-2"
+              className="flex-1 min-w-0"
             />
-            <DateRangePicker
-              label="Date Range (IST)"
-              startDate={dateRange.startDate}
-              endDate={dateRange.endDate}
-              compact
-              className="lg:col-span-2"
-              onChange={({ startDate, endDate }) => setDateRange({ startDate: startDate || '', endDate: endDate || '' })}
-            />
+            <Button
+              type="button"
+              variant={activeSecondaryFiltersCount > 0 ? 'primary' : 'secondary'}
+              size="md"
+              icon="tune"
+              aria-label={`Filters${activeSecondaryFiltersCount > 0 ? ` (${activeSecondaryFiltersCount} active)` : ''}`}
+              onClick={() => setMobileFiltersOpen(true)}
+              className="min-h-[44px] shrink-0"
+            >
+              {activeSecondaryFiltersCount > 0 ? `Filters (${activeSecondaryFiltersCount})` : 'Filters'}
+            </Button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
-            <Select
-              label={activeTab === 'plans' ? 'Category' : 'Service'}
-              value={categoryFilter}
-              options={activeTab === 'plans' ? CATEGORY_OPTIONS : ONE_TIME_CATEGORY_OPTIONS}
-              onChange={(e) => {
-                setCategoryFilter(e.target.value);
-                syncUrl({ category: e.target.value });
-              }}
-            />
-            <Select
-              label="Status"
-              value={statusFilter}
-              options={BOOKING_STATUS_OPTIONS}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                syncUrl({ status: e.target.value });
-              }}
-            />
-            <Select
-              label="Payment"
-              value={paymentFilter}
-              options={PAYMENT_STATUS_OPTIONS}
-              onChange={(e) => {
-                setPaymentFilter(e.target.value);
-                syncUrl({ paymentStatus: e.target.value });
-              }}
-            />
-            <Select
-              label="Assignment"
-              value={assignedFilter}
-              options={ASSIGNED_OPTIONS}
-              onChange={(e) => {
-                setAssignedFilter(e.target.value);
-                syncUrl({ assigned: e.target.value });
-              }}
-            />
-          </div>
-          {hasActiveFilters ? (
-            <div className="flex justify-end">
-              <Button size="xs" variant="ghost" icon="filter_alt_off" onClick={clearAllFilters}>
-                Clear Filters
-              </Button>
+
+          <div className="hidden sm:block rounded-md border border-[var(--cwp-border)] bg-[var(--cwp-surface-card)] px-3 py-2.5 space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
+              <Input
+                label="Search"
+                placeholder="Customer, phone, vehicle reg…"
+                leadingIcon="search"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  syncUrl({ search: e.target.value });
+                }}
+                className="lg:col-span-2"
+              />
+              <DateRangePicker
+                label="Date Range (IST)"
+                startDate={dateRange.startDate}
+                endDate={dateRange.endDate}
+                compact
+                className="lg:col-span-2"
+                onChange={({ startDate, endDate }) => setDateRange({ startDate: startDate || '', endDate: endDate || '' })}
+              />
             </div>
-          ) : null}
-        </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
+              <Select
+                label={activeTab === 'plans' ? 'Category' : 'Service'}
+                value={categoryFilter}
+                options={activeTab === 'plans' ? CATEGORY_OPTIONS : ONE_TIME_CATEGORY_OPTIONS}
+                onChange={(e) => {
+                  setCategoryFilter(e.target.value);
+                  syncUrl({ category: e.target.value });
+                }}
+              />
+              <Select
+                label="Status"
+                value={statusFilter}
+                options={BOOKING_STATUS_OPTIONS}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  syncUrl({ status: e.target.value });
+                }}
+              />
+              <Select
+                label="Payment"
+                value={paymentFilter}
+                options={PAYMENT_STATUS_OPTIONS}
+                onChange={(e) => {
+                  setPaymentFilter(e.target.value);
+                  syncUrl({ paymentStatus: e.target.value });
+                }}
+              />
+              <Select
+                label="Assignment"
+                value={assignedFilter}
+                options={ASSIGNED_OPTIONS}
+                onChange={(e) => {
+                  setAssignedFilter(e.target.value);
+                  syncUrl({ assigned: e.target.value });
+                }}
+              />
+            </div>
+            {hasActiveFilters ? (
+              <div className="flex justify-end">
+                <Button size="xs" variant="ghost" icon="filter_alt_off" onClick={clearAllFilters}>
+                  Clear Filters
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        </>
       ) : null}
 
       {/* Cross-Tab Match Banner & Existing Customer Lookup */}
@@ -1575,6 +1603,37 @@ export default function BookingsPage() {
                 ) : null}
               </div>
             </div>
+
+            {selectedBooking.customer_id ? (
+              <details className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                <summary className="cursor-pointer px-3 py-2 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 flex items-center justify-between select-none">
+                  <span className="inline-flex items-center gap-1.5">
+                    <AppIcon name="folder_shared" size={14} />
+                    <span>Customer Context, Assets, Plans &amp; Payment Summary</span>
+                  </span>
+                  <AppIcon name="expand_more" size={15} className="text-slate-500" />
+                </summary>
+                <div className="px-3 py-2.5 border-t border-slate-200">
+                  <CustomerContextPanel
+                    customerId={selectedBooking.customer_id}
+                    customerNameFallback={selectedBooking.customer_name}
+                    customerPhoneFallback={selectedBooking.customer_phone}
+                    activeBooking={selectedBooking}
+                    onNewPackage={(cid) => {
+                      setSelectedBooking(null);
+                      setNewBookingState({ open: true, flow: 'package', customerId: cid, date: '', time: '', staffId: '' });
+                    }}
+                    onBookOneTime={(cid) => {
+                      setSelectedBooking(null);
+                      setNewBookingState({ open: true, flow: 'one_time', customerId: cid, date: '', time: '', staffId: '' });
+                    }}
+                    onPaymentRecorded={() => {
+                      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+                    }}
+                  />
+                </div>
+              </details>
+            ) : null}
 
             {/* Package Entitlements Breakdown */}
             {selectedBookingConsumables.length > 0 ? (
@@ -2048,6 +2107,9 @@ export default function BookingsPage() {
         }
       >
         <div className="space-y-3">
+          <p className="rounded-lg bg-sky-50 border border-sky-200 px-3 py-2 text-xs text-sky-900">
+            Rescheduling updates the scheduled date, time slot, and assigned staff member. It does not change billed invoice totals or deduct an extra package credit.
+          </p>
           <div className="grid grid-cols-2 gap-3">
             <DatePicker label="New Date (IST)" value={rescheduleForm.scheduledDate} clearable={false} onChange={(val) => setRescheduleForm((f) => ({ ...f, scheduledDate: val }))} />
             <TimePicker label="Time (IST)" value={rescheduleForm.scheduledTime} onChange={(val) => setRescheduleForm((f) => ({ ...f, scheduledTime: val }))} />
@@ -2121,6 +2183,82 @@ export default function BookingsPage() {
           queryClient.invalidateQueries({ queryKey: ['customer-profile', assignEntModal.customerId] });
         }}
       />
+      {/* Mobile Bookings & Plans Filter Drawer */}
+      <Drawer
+        open={mobileFiltersOpen}
+        onClose={() => setMobileFiltersOpen(false)}
+        title={`Filter ${activeTab === 'plans' ? 'Plans' : 'Bookings'}`}
+        subtitle="Narrow down records by date, service, status, payment, or staff assignment"
+        footer={
+          <div className="flex items-center justify-between gap-2 w-full">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              icon="filter_alt_off"
+              onClick={() => {
+                clearAllFilters();
+                setMobileFiltersOpen(false);
+              }}
+            >
+              Reset All
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => setMobileFiltersOpen(false)}
+            >
+              Show Results ({activeTab === 'plans' ? filteredPlans.length : filteredOneTimeBookings.length})
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <DateRangePicker
+            label="Date Range (IST)"
+            startDate={dateRange.startDate}
+            endDate={dateRange.endDate}
+            onChange={({ startDate, endDate }) => setDateRange({ startDate: startDate || '', endDate: endDate || '' })}
+          />
+          <Select
+            label={activeTab === 'plans' ? 'Category' : 'Service'}
+            value={categoryFilter}
+            options={activeTab === 'plans' ? CATEGORY_OPTIONS : ONE_TIME_CATEGORY_OPTIONS}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              syncUrl({ category: e.target.value });
+            }}
+          />
+          <Select
+            label="Status"
+            value={statusFilter}
+            options={BOOKING_STATUS_OPTIONS}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              syncUrl({ status: e.target.value });
+            }}
+          />
+          <Select
+            label="Payment"
+            value={paymentFilter}
+            options={PAYMENT_STATUS_OPTIONS}
+            onChange={(e) => {
+              setPaymentFilter(e.target.value);
+              syncUrl({ paymentStatus: e.target.value });
+            }}
+          />
+          <Select
+            label="Assignment"
+            value={assignedFilter}
+            options={ASSIGNED_OPTIONS}
+            onChange={(e) => {
+              setAssignedFilter(e.target.value);
+              syncUrl({ assigned: e.target.value });
+            }}
+          />
+        </div>
+      </Drawer>
     </div>
   );
 }

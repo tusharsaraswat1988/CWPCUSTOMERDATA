@@ -490,10 +490,10 @@ async function evaluateSingleStaffCandidate(client, {
   // and NEVER check attendance for future dates!)
   if (dateYmd && dateYmd === todayIst) {
     const attRes = await client.query(
-      `SELECT status, check_in_time, check_out_time FROM public.staff_attendance_logs
+      `SELECT status, checkin_at, checkout_at FROM public.staff_attendance_logs
        WHERE staff_id = $1::uuid AND attendance_date = $2::date LIMIT 1`,
       [staffRow.id, dateYmd]
-    ).catch(() => ({ rows: [] }));
+    );
     const att = attRes.rows[0] || null;
     if (att && String(att.status).toLowerCase() === 'absent') {
       warnings.push('Marked absent in today\'s attendance log.');

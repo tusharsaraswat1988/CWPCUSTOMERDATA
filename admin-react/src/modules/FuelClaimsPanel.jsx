@@ -35,11 +35,11 @@ export default function FuelClaimsPanel() {
 
   return (
     <Card
-      title={d10PolicyConfigured ? 'Fuel Claims' : 'Fuel Claims (Pending D-10 Policy)'}
+      title={d10PolicyConfigured ? 'Fuel Claims' : 'Fuel Claims (Policy Pending)'}
       subtitle={
         d10PolicyConfigured
-          ? 'Review and approve verified staff fuel claims under active D-10 per-km policy.'
-          : 'Fuel per-km policy is pending owner setup (new claim submissions and approvals fail closed). Any seeded/test rows below are not approved payable entitlements.'
+          ? 'Review and approve verified staff fuel claims under active per-km reimbursement policy.'
+          : 'Fuel per-km reimbursement policy is pending owner approval (new claim submissions and approvals fail closed). Seeded/test rows below are not approved payable entitlements.'
       }
     >
       {fuelClaims.length === 0 ? (
@@ -83,7 +83,7 @@ export default function FuelClaimsPanel() {
                             size="xs"
                             variant="primary"
                             disabled={!d10PolicyConfigured}
-                            title={!d10PolicyConfigured ? 'Disabled: D-10 fuel policy pending owner approval' : 'Approve fuel claim'}
+                            title={!d10PolicyConfigured ? 'Disabled: fuel policy pending owner approval' : 'Approve fuel claim'}
                             loading={fuelDecisionMutation.isPending}
                             onClick={() => fuelDecisionMutation.mutate({ claimId: fc.id, action: 'approve' })}
                           >
@@ -93,7 +93,7 @@ export default function FuelClaimsPanel() {
                             size="xs"
                             variant="outline"
                             disabled={!d10PolicyConfigured}
-                            title={!d10PolicyConfigured ? 'Disabled: D-10 fuel policy pending owner approval' : 'Reject fuel claim'}
+                            title={!d10PolicyConfigured ? 'Disabled: fuel policy pending owner approval' : 'Reject fuel claim'}
                             loading={fuelDecisionMutation.isPending}
                             onClick={() => fuelDecisionMutation.mutate({ claimId: fc.id, action: 'reject', reason: 'Rejected by admin' })}
                           >

@@ -9,6 +9,7 @@ import {
   extractIstDate,
 } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
+import { formatBusinessStatus } from '../lib/businessLanguage';
 import { useAuth } from '../lib/authContext';
 import {
   Button,
@@ -38,8 +39,6 @@ import {
 import { CustomerSearchSelector } from '../components/CustomerSearchSelector';
 import { BillingDocumentsTab } from './billing/BillingDocumentsTab';
 import { CustomerCreditsAndRefundsTab } from './billing/CustomerCreditsAndRefundsTab';
-import { BillingSettingsTab } from './billing/BillingSettingsTab';
-import { ReceivingAccountsTab } from './billing/ReceivingAccountsTab';
 
 export function isPaymentConfirmed(payment) {
   const vs = String(payment?.verification_status || payment?.verificationStatus || payment?.status || '')
@@ -926,7 +925,7 @@ export default function FinancePage() {
       label: 'Payment Status',
       render: (p) => {
         const vs = p.verification_status || p.verificationStatus || p.status || 'unknown';
-        return <StatusBadge label={vs.replace(/_/g, ' ')} tone={paymentVerificationTone(vs)} dot />;
+        return <StatusBadge label={formatBusinessStatus(vs)} tone={paymentVerificationTone(vs)} dot />;
       },
     },
     {
@@ -1125,6 +1124,11 @@ export default function FinancePage() {
               Receive Payment
             </Button>
           ) : null}
+          <Link href="/settings?section=billing">
+            <Button variant="secondary" size="sm" icon="settings">
+              Billing Settings
+            </Button>
+          </Link>
         </div>
       </div>
 
@@ -1173,14 +1177,11 @@ export default function FinancePage() {
         tabs={[
           { id: 'documents', label: 'Bills' },
           { id: 'ledger', label: 'Payments', badge: payments.length },
-          { id: 'verification', label: 'Verify Queue', badge: pendingQueue.length || null },        ]}
+          { id: 'verification', label: 'Verify Queue', badge: pendingQueue.length || null },
+          { id: 'credits', label: 'Credits & Refunds' },
+          { id: 'audit', label: 'Reconciliation' },        ]}
       />
 
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button size="xs" variant="secondary" onClick={() => setActiveTab('credits')}>Refund approval & credit exceptions</Button>
-        <Button size="xs" variant="secondary" onClick={() => setActiveTab('audit')}>Financial reconciliation</Button>
-        {['credits','audit'].includes(activeTab) && <Button size="xs" onClick={() => setActiveTab('documents')}>Back to bills</Button>}
-      </div>
       {activeTab === 'ledger' ? (
         <Card title="Payment Ledger" subtitle="Payments pending verification are held separately and do not reduce customer dues until confirmed.">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
@@ -1405,26 +1406,6 @@ export default function FinancePage() {
         <CustomerCreditsAndRefundsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
       ) : null}
 
-      {activeTab === 'accounts_report' ? (
-        <ReceivingAccountsTab
-          businessUnitId={businessUnitId}
-          businessUnits={businessUnits}
-          canManage={canManageGst}
-        />
-      ) : null}
-
-      {activeTab === 'settings' ? (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
-            <span>Billing settings and numbering series are also organized inside <strong>CWP Settings → Billing &amp; Accounts</strong>.</span>
-            <Link href="/settings?section=billing" className="font-semibold text-blue-700 hover:underline">
-              Open CWP Settings →
-            </Link>
-          </div>
-          <BillingSettingsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
-        </div>
-      ) : null}
-
       {activeTab === 'billing' ? (
         <div className="space-y-4">
           <Card
@@ -1545,7 +1526,7 @@ export default function FinancePage() {
                     label: 'Status',
                     render: (inv) => (
                       <StatusBadge
-                        label={String(inv.derived_status || inv.status || 'draft').replace(/_/g, ' ')}
+                        label={formatBusinessStatus(inv.derived_status || inv.status || 'draft')}
                         tone={inv.derived_status === 'paid' ? 'success' : String(inv.derived_status || '').includes('overdue') ? 'danger' : paymentVerificationTone(inv.status)}
                         dot
                       />
@@ -1641,6 +1622,27 @@ export default function FinancePage() {
               </div>
             ) : (
               <div className="space-y-3">
+                {(Math.abs(Number(reconcileQuery.data?.bookingBalanceVariance || 0)) > 0.01 ||
+                  Number(staffCustodyQuery.data?.totalHeldCount || 0) > 0) ? (
+                  <div role="status" className="rounded-xl border border-amber-300 bg-amber-50/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+                    <div>
+                      <strong>Items needing reconciliation review:</strong>{' '}
+                      {Math.abs(Number(reconcileQuery.data?.bookingBalanceVariance || 0)) > 0.01
+                        ? `Booking balance variance ${formatCurrency(reconcileQuery.data?.bookingBalanceVariance || 0)}. `
+                        : ''}
+                      {Number(staffCustodyQuery.data?.totalHeldCount || 0) > 0
+                        ? `${staffCustodyQuery.data?.totalHeldCount} staff handover payment(s) (${formatCurrency(staffCustodyQuery.data?.totalHeldAmount || 0)}) pending confirmation.`
+                        : ''}
+                    </div>
+                    <Button size="xs" variant="secondary" onClick={() => setActiveTab('verification')}>
+                      Open Verification Queue
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs text-emerald-900">
+                    No open booking balance variance detected in selected scope.
+                  </div>
+                )}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                     <div className="text-slate-500">Bookings ({reconcileQuery.data?.bookings?.count ?? 0})</div>
@@ -1714,7 +1716,7 @@ export default function FinancePage() {
                   { key: 'time', label: 'Time (IST)', render: (l) => <span className="text-xs font-mono">{formatIstDateTime(l.created_at || l.createdAt)}</span> },
                   { key: 'action', label: 'Event', render: (l) => <StatusBadge label={String(l.action || l.event_type || 'event').replace(/_/g, ' ')} tone="info" /> },
                   { key: 'actor', label: 'Actor', render: (l) => <span className="text-xs font-medium">{l.changed_by || l.actor || l.performed_by || '—'}</span> },
-                  { key: 'entity', label: 'Entity ID', render: (l) => <span className="text-xs font-mono">{l.entity_id || l.entityId || '—'}</span> },
+                  { key: 'entity', label: 'Customer / Reference', render: (l) => <span className="text-xs font-mono">{l.entity_id || l.entityId || '—'}</span> },
                 ]}
                 rows={auditQuery.data?.logs || []}
                 loading={auditQuery.isLoading}
@@ -1742,7 +1744,7 @@ export default function FinancePage() {
             <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100">
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge
-                  label={activePayment.verification_status || activePayment.status || 'unknown'}
+                  label={formatBusinessStatus(activePayment.verification_status || activePayment.status || 'unknown')}
                   tone={paymentVerificationTone(activePayment.verification_status || activePayment.status)}
                   dot
                 />

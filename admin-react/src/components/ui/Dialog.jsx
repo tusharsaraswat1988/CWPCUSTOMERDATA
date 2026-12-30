@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef } from 'react';
 import { AppIcon } from './AppIcon';
+import { Button } from './Button';
 
 const SIZES = {
   sm: 'max-w-md',
@@ -67,7 +68,7 @@ export function Dialog({ open, onClose, title, subtitle, size = 'md', children, 
           type="button"
           onClick={() => onClose?.()}
           aria-label="Close dialog"
-          className="w-11 h-11 sm:w-7 sm:h-7 -mr-1.5 inline-flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer shrink-0"
+          className="cwp-icon-action w-11 h-11 sm:w-7 sm:h-7 -mr-1.5 inline-flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer shrink-0"
         >
           <AppIcon name="close" size={18} />
         </button>
@@ -169,5 +170,45 @@ export function Drawer({ open, onClose, title, subtitle, children, footer, width
         </div>
       )}
     </dialog>
+  );
+}
+
+export function ConfirmDialog({
+  open,
+  title = 'Confirm action',
+  description = '',
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  tone = 'danger',
+  loading = false,
+  onConfirm,
+  onClose,
+}) {
+  return (
+    <Dialog
+      open={open}
+      onClose={() => {
+        if (!loading) onClose?.();
+      }}
+      title={title}
+      size="sm"
+      footer={
+        <>
+          <Button variant="secondary" size="sm" disabled={loading} onClick={() => onClose?.()}>
+            {cancelLabel}
+          </Button>
+          <Button
+            variant={tone === 'danger' ? 'danger' : 'primary'}
+            size="sm"
+            loading={loading}
+            onClick={() => onConfirm?.()}
+          >
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-xs text-slate-700 leading-relaxed">{description}</p>
+    </Dialog>
   );
 }

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { formatCurrency } from '../../lib/apiClient';
 import { AppIcon } from '../../components/ui';
+import { CHART_SERIES } from '../../lib/chartTokens';
 
 /**
  * Reusable compact segmented progress bar with hover tooltip support.
@@ -63,10 +64,10 @@ export function DailyWorkCompletionChart({ dccMetrics, otherMetrics }) {
       label: 'DCC Daily',
       total: Number(dccMetrics.totalJobs || 0),
       segments: [
-        { key: 'completed', label: 'Completed', value: Number(dccMetrics.completed || 0), color: '#10B981' },
-        { key: 'pending', label: 'Pending', value: Number(dccMetrics.pending || 0), color: '#05EAF5' },
-        { key: 'cna', label: 'Car Not Avail', value: Number(dccMetrics.carNotAvailable || 0), color: '#F59E0B' },
-        { key: 'missed', label: 'Missed', value: Number(dccMetrics.missed || 0), color: '#E11D48' },
+        { key: 'completed', label: 'Completed', value: Number(dccMetrics.completed || 0), color: CHART_SERIES.completed },
+        { key: 'pending', label: 'Pending', value: Number(dccMetrics.pending || 0), color: CHART_SERIES.pending },
+        { key: 'cna', label: 'Car Not Avail', value: Number(dccMetrics.carNotAvailable || 0), color: CHART_SERIES.unavailable },
+        { key: 'missed', label: 'Missed', value: Number(dccMetrics.missed || 0), color: CHART_SERIES.missed },
       ],
     });
   }
@@ -76,9 +77,9 @@ export function DailyWorkCompletionChart({ dccMetrics, otherMetrics }) {
       label: 'Special Services',
       total: Number(otherMetrics.totalJobs || 0),
       segments: [
-        { key: 'done', label: 'Done (Comp / Ver)', value: Number(otherMetrics.done || 0), color: '#10B981' },
-        { key: 'in_progress', label: 'In Progress', value: Number(otherMetrics.inProgress || 0), color: '#2563EB' },
-        { key: 'pending', label: 'Pending', value: Number(otherMetrics.pending || 0), color: '#05EAF5' },
+        { key: 'done', label: 'Done (Comp / Ver)', value: Number(otherMetrics.done || 0), color: CHART_SERIES.completed },
+        { key: 'in_progress', label: 'In Progress', value: Number(otherMetrics.inProgress || 0), color: CHART_SERIES.inProgress },
+        { key: 'pending', label: 'Pending', value: Number(otherMetrics.pending || 0), color: CHART_SERIES.pending },
       ],
     });
   }
@@ -166,7 +167,7 @@ export function DailyWorkCompletionChart({ dccMetrics, otherMetrics }) {
  */
 export function ServiceWorkloadChart({ dccMetrics, otherMetrics }) {
   const categories = [
-    { key: 'dcc', label: 'DCC Daily', value: dccMetrics ? Number(dccMetrics.totalJobs || 0) : null, color: '#0E141B' },
+    { key: 'dcc', label: 'DCC Daily', value: dccMetrics ? Number(dccMetrics.totalJobs || 0) : null, color: '#0284C7' },
     { key: 'car_wash', label: 'Car Wash', value: otherMetrics ? Number(otherMetrics.carWash || 0) : null, color: '#05EAF5' },
     { key: 'solar', label: 'Solar Cleaning', value: otherMetrics ? Number(otherMetrics.solar || 0) : null, color: '#10B981' },
     { key: 'detailing', label: 'Detailing', value: otherMetrics ? Number(otherMetrics.detailing || 0) : null, color: '#2563EB' },

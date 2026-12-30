@@ -1,9 +1,9 @@
 import React, { useId } from 'react';
 import { AppIcon } from './AppIcon';
 
-function FieldShell({ id, label, required, error, hint, children, className = '' }) {
+export function FieldShell({ id, label, required, error, hint, children, className = '' }) {
   return (
-    <div style={{ gap: 'var(--cwp-d-field-gap)' }} className={`flex flex-col ${className}`}>
+    <div style={{ gap: 'var(--cwp-d-field-gap)' }} className={`flex flex-col min-w-0 ${className}`}>
       {label && (
         <label htmlFor={id} style={{ fontSize: 'var(--cwp-d-label-font)' }} className="font-semibold text-slate-700 leading-tight">
           {label}
@@ -43,11 +43,11 @@ export const Input = React.forwardRef(function Input(
   const inputStyle = {
     ...CONTROL_STYLE,
     ...(leadingIcon ? { paddingLeft: '1.9rem' } : null),
-    ...(trailingAction ? { paddingRight: '2.5rem' } : null),
+    ...(trailingAction ? { paddingRight: '2.75rem' } : null),
   };
   return (
     <FieldShell id={id} label={label} required={required} error={error} hint={hint} className={className}>
-      <div className="relative flex items-center">
+      <div className="relative flex items-center min-w-0">
         {leadingIcon && (
           <AppIcon name={leadingIcon} size={15} className="text-slate-600 absolute left-2 pointer-events-none" />
         )}
@@ -62,7 +62,7 @@ export const Input = React.forwardRef(function Input(
           {...rest}
         />
         {trailingAction && (
-          <div className="absolute right-2 inset-y-0 flex items-center">
+          <div className="absolute right-1 inset-y-0 flex items-center">
             {trailingAction}
           </div>
         )}
@@ -83,7 +83,7 @@ export function Select({ label, error, hint, required, options = [], children, c
         aria-invalid={error ? 'true' : undefined}
         aria-describedby={describedBy}
         style={CONTROL_STYLE}
-        className={`${CONTROL_BASE} ${error ? 'border-rose-500' : ''}`}
+        className={`${CONTROL_BASE} min-w-0 max-w-full ${error ? 'border-rose-500' : ''}`}
         {...rest}
       >
         {children ||

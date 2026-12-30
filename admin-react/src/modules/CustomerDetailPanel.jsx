@@ -5,6 +5,8 @@ import {
   Button,
   Card,
   Dialog,
+  IssueCountIndicator,
+  IssueIndicator,
   Select,
   StatusBadge,
   Tabs,
@@ -575,13 +577,13 @@ export function CustomerDetailPanel({
   }
 
   return (
-    <div className="cwp-customer-workspace flex flex-col h-full min-h-0 bg-white overflow-hidden">
+    <div className="cwp-customer-workspace flex flex-col h-full min-h-0 bg-[var(--cwp-surface-card)] overflow-hidden">
       {/* Section A: Customer Identity (Sticky Header) */}
-      <div className="border-b border-slate-200 bg-white px-4 sm:px-6 py-3 space-y-3 shrink-0">
+      <div className="border-b border-[var(--cwp-border)] bg-[var(--cwp-surface-card)] px-4 sm:px-6 py-3 space-y-3 shrink-0">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xl font-semibold text-slate-900 break-words">
+              <h2 className="text-xl font-semibold text-[var(--cwp-ink)] break-words">
                 {customer.name || customerSummary?.customerName || 'Customer'}
               </h2>
               <StatusBadge label={statusMeta.label} tone={statusMeta.tone} dot />
@@ -643,7 +645,7 @@ export function CustomerDetailPanel({
                 type="button"
                 onClick={onClose}
                 aria-label="Close customer detail panel"
-                className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
+                className="cwp-icon-action h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
               >
                 <AppIcon name="close" size={18} />
               </button>
@@ -773,7 +775,44 @@ export function CustomerDetailPanel({
                 {/* Management overview: only recorded operational evidence */}
                 <section aria-label="Management overview" className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">Next service</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('history')}>Bookings & visits</Button></div>{nextScheduledJob ? <><p className="text-lg font-semibold text-slate-900">{nextScheduledJob.service_name_snapshot || nextScheduledJob.service_name || nextScheduledJob.service_type || 'Service visit'}</p><p className="text-sm text-slate-700">{fmtDate(nextScheduledJob.scheduled_date)} {nextScheduledJob.scheduled_time || ''}</p><p className="text-xs text-slate-600">Staff: {nextScheduledJob.assigned_staff_name || nextScheduledJob.staff_name || (nextScheduledJob.assigned_staff_id ? 'Assigned' : 'Not recorded')}</p></> : <p className="text-sm text-slate-600">No upcoming dated visit recorded.</p>}</div>
-                  <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><h3 className="text-sm font-semibold">Attention required</h3><button type="button" className="w-full flex justify-between text-sm text-left py-1 hover:underline" onClick={() => setActiveTab('history')}><span>Open visits before today</span><strong className={overdueVisits.length ? 'text-rose-700' : 'text-slate-700'}>{overdueVisits.length}</strong></button><button type="button" className="w-full flex justify-between text-sm text-left py-1 hover:underline" onClick={() => setActiveTab('history')}><span>Visits without recorded assignee</span><strong className={unassignedVisits.length ? 'text-amber-700' : 'text-slate-700'}>{unassignedVisits.length}</strong></button><button type="button" className="w-full flex justify-between text-sm text-left py-1 hover:underline" onClick={() => setActiveTab('plans')}><span>Active bookings ending within 7 days</span><strong>{expiringBookings.length}</strong></button>{hasSetupGap && <p className="text-xs text-amber-800">Customer setup incomplete: {!hasAddress ? 'service location required' : 'asset required'}.</p>}</div>
+                  <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2">
+                    <h3 className="text-sm font-semibold">Attention required</h3>
+                    <div className="space-y-1.5">
+                      <IssueCountIndicator
+                        fullWidth
+                        count={overdueVisits.length}
+                        label="Open visits before today"
+                        tone={overdueVisits.length > 0 ? 'danger' : 'neutral'}
+                        icon={overdueVisits.length > 0 ? 'error' : 'check_circle'}
+                        onClick={() => setActiveTab('history')}
+                      />
+                      <IssueCountIndicator
+                        fullWidth
+                        count={unassignedVisits.length}
+                        label="Visits without recorded assignee"
+                        tone={unassignedVisits.length > 0 ? 'warning' : 'neutral'}
+                        icon={unassignedVisits.length > 0 ? 'warning' : 'check_circle'}
+                        onClick={() => setActiveTab('history')}
+                      />
+                      <IssueCountIndicator
+                        fullWidth
+                        count={expiringBookings.length}
+                        label="Active bookings ending within 7 days"
+                        tone={expiringBookings.length > 0 ? 'info' : 'neutral'}
+                        icon="schedule"
+                        onClick={() => setActiveTab('plans')}
+                      />
+                    </div>
+                    {hasSetupGap && (
+                      <div className="pt-1">
+                        <IssueIndicator
+                          label={`Customer setup incomplete: ${!hasAddress ? 'service location required' : 'asset required'}.`}
+                          tone="warning"
+                          size="sm"
+                        />
+                      </div>
+                    )}
+                  </div>
                   <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Active bookings & contracts</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('plans')}>Service purchases</Button></div>{activeBookings.length + activeContracts.length === 0 ? <p className="text-xs text-slate-600">No active bookings or contracts recorded.</p> : <ul className="space-y-2">{activeBookings.slice(0,4).map(b => <li key={'b'+b.id} className="flex justify-between gap-2 text-sm"><span>{b.package_name || b.service_type || 'Booking'}</span><span className="text-xs text-slate-600">{b.end_date ? fmtDate(b.end_date) : 'Active'}</span></li>)}{activeContracts.slice(0,4).map(c => <li key={'c'+c.id} className="text-sm">{c.contract_number || c.contract_type || 'Active contract'}</li>)}</ul>}</div>
                   {canViewFinance && <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Financial position</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('financial')}>Financials</Button></div>{financeData.loading ? <p className="text-xs">Loading balance...</p> : financeData.error || financeData.summary?.totalOutstanding == null ? <p className="text-xs text-slate-600">Balance unavailable</p> : <><p className="text-xs text-slate-600">Outstanding</p><p className="text-xl font-semibold tabular-nums">{fmtMoney(financeData.summary.totalOutstanding)}</p></>}</div>}
                 </section>

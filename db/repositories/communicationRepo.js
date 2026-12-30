@@ -791,7 +791,7 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
            is_manual_retry, manual_retry_reason, manual_retry_by, next_attempt_at,
            suppression_reason
          ) VALUES (
-           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,COALESCE($31::timestamptz, CURRENT_TIMESTAMP),$32
          )
          ON CONFLICT (idempotency_key) DO NOTHING
          RETURNING *`,
@@ -826,7 +826,7 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
           Boolean(msg.isManualRetry),
           msg.manualRetryReason || null,
           msg.manualRetryBy || null,
-          msg.nextAttemptAt || new Date().toISOString(),
+          msg.nextAttemptAt || null,
           msg.suppressionReason || null,
         ]
       );

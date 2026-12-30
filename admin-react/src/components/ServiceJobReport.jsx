@@ -1,101 +1,673 @@
-import React from 'react';
-import { useQuery } from '@tanstack/react-query';
+import React, { useMemo, useState } from 'react';
 import { Link } from 'wouter';
+import { useQuery } from '@tanstack/react-query';
+import { formatCurrency, restRequest } from '../lib/apiClient';
+import { formatIstDateDisplay, formatIstDateTime } from '../lib/dateTime';
+import { formatBusinessStatus, getDomainStatusMeta } from '../lib/businessLanguage';
 import { useAuth } from '../lib/authContext';
-import { restRequest, formatIstDateTime } from '../lib/apiClient';
-import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
-import { StatusBadge } from './ui';
+import { AppIcon, Button, Dialog, StatusBadge, statusToneFor } from './ui';
 
-const present = v => v !== null && v !== undefined && v !== '';
-const dateTime = v => present(v) ? formatIstDateTime(v, { includeSeconds: true }) : 'Not recorded';
-const dateOnly = v => present(v) ? formatIstDateDisplay(v) : 'Not recorded';
-function duration(start, end) {
-  if (!start || !end) return 'Not available';
-  const seconds = Math.floor((Date.parse(end) - Date.parse(start)) / 1000);
-  if (!Number.isFinite(seconds) || seconds < 0) return 'Invalid timestamps';
-  return [Math.floor(seconds / 3600) ? Math.floor(seconds / 3600) + 'h' : '', Math.floor(seconds % 3600 / 60) + 'm', seconds % 60 + 's'].filter(Boolean).join(' ');
+const hasValue = (v) => v !== null && v !== undefined && v !== '';
+const formatDateTime = (v) => (hasValue(v) ? formatIstDateTime(v, { includeSeconds: true }) : 'Not recorded');
+const formatDateOnly = (v) => (hasValue(v) ? formatIstDateDisplay(v) : 'Not recorded');
+
+function normalizePhotoUrls(list, single) {
+  const raw = Array.isArray(list) ? list : list ? [list] : single ? [single] : [];
+  return raw
+    .map((x) => (typeof x === 'string' ? x : x && (x.url || x.src || x.path || '')))
+    .filter(Boolean);
 }
-function photos(array, legacy) {
-  return [...new Set([...(Array.isArray(array) ? array : []), legacy].filter(v => typeof v === 'string' && /^https?:\/\//i.test(v)))];
+
+function formatDuration(startedAt, completedAt, elapsedSecondsFallback = null) {
+  const start = hasValue(startedAt) ? Date.parse(startedAt) : NaN;
+  const end = hasValue(completedAt) ? Date.parse(completedAt) : NaN;
+  const sec =
+    Number.isFinite(start) && Number.isFinite(end) && end >= start
+      ? Math.floor((end - start) / 1000)
+      : Number.isFinite(Number(elapsedSecondsFallback))
+        ? Math.floor(Number(elapsedSecondsFallback))
+        : null;
+  if (sec === null) return 'Not recorded';
+  const hrs = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const remSec = sec % 60;
+  return hrs > 0 ? `${hrs}h ${mins}m ${remSec}s` : `${mins}m ${remSec}s`;
 }
-function Section({title, children}) {
-  return <section className="rounded-xl border border-slate-200 bg-white p-4 space-y-3"><h3 className="text-sm font-semibold text-slate-900">{title}</h3>{children}</section>;
+
+function formatAuditAction(action) {
+  const raw = String(action || '').trim();
+  if (!raw) return 'Update recorded';
+  return raw.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
-function Field({label, children}) {
-  return <div className="min-w-0"><div className="text-xs text-slate-500">{label}</div><div className="mt-1 font-medium text-slate-900 break-words">{children}</div></div>;
+
+function parseChecklistEntries(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.map((item, idx) => {
+      if (typeof item === 'string') return { label: item, done: true, detail: '' };
+      if (item && typeof item === 'object') {
+        const label = item.label || item.name || item.title || item.step || `Step ${idx + 1}`;
+        const done =
+          item.checked !== undefined
+            ? Boolean(item.checked)
+            : item.done !== undefined
+              ? Boolean(item.done)
+              : item.completed !== undefined
+                ? Boolean(item.completed)
+                : item.status
+                  ? !['pending', 'skipped', 'failed', 'false', 'no'].includes(String(item.status).toLowerCase())
+                  : true;
+        const detail = item.notes || item.note || item.value || '';
+        return { label, done, detail: typeof detail === 'object' ? '' : String(detail || '') };
+      }
+      return { label: String(item), done: true, detail: '' };
+    });
+  }
+  if (typeof raw === 'object') {
+    return Object.entries(raw).map(([key, val]) => {
+      const label = String(key).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+      if (typeof val === 'boolean') return { label, done: val, detail: val ? 'Completed' : 'Not marked' };
+      if (val && typeof val === 'object') {
+        const done = val.checked ?? val.done ?? val.completed ?? true;
+        const note = val.note || val.notes || val.status || '';
+        return { label, done: Boolean(done), detail: String(note || '') };
+      }
+      return { label, done: Boolean(val), detail: hasValue(val) ? String(val) : '' };
+    });
+  }
+  return [{ label: String(raw), done: true, detail: '' }];
 }
-function Gps({job, prefix, label}) {
-  const lat = job[prefix + '_gps_lat'], lng = job[prefix + '_gps_lng'];
-  const valid = present(lat) && present(lng) && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng)) && Math.abs(Number(lat)) <= 90 && Math.abs(Number(lng)) <= 180;
-  const verified = job[prefix + '_gps_verified'];
-  const accuracy = job[prefix + '_gps_accuracy'], distance = job[prefix + '_gps_distance_meters'];
-  return <div className="rounded-lg bg-slate-50 p-3 space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><strong>{label}</strong><StatusBadge label={verified === true ? 'GPS verified' : verified === false ? 'GPS not verified' : 'GPS not recorded'} tone={verified === true ? 'success' : verified === false ? 'warning' : 'neutral'}/></div>{valid ? <a className="text-blue-700 underline break-all" href={'https://www.google.com/maps?q=' + encodeURIComponent(lat + ',' + lng)} target="_blank" rel="noopener noreferrer">View recorded location</a> : <p className="text-slate-500">Coordinates not recorded</p>}<div className="text-slate-600">Accuracy: {present(accuracy) ? accuracy + ' m' : 'Not recorded'} · Distance from service site: {present(distance) ? distance + ' m' : 'Not recorded'}</div></div>;
+
+function ReportSection({ code, title, subtitle, badge, children }) {
+  return (
+    <section className="cwp-print-section rounded-xl border border-[var(--cwp-border)] bg-[var(--cwp-surface-card)] p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--cwp-border)]">
+        <div className="flex items-center gap-2 min-w-0">
+          {code ? (
+            <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#05EAF5]/20 text-[#007D87] border border-[#05EAF5]/35 shrink-0">
+              {code}
+            </span>
+          ) : null}
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold text-[var(--cwp-ink)] leading-snug">{title}</h3>
+            {subtitle ? <p className="text-[11px] text-slate-500">{subtitle}</p> : null}
+          </div>
+        </div>
+        {badge}
+      </div>
+      {children}
+    </section>
+  );
 }
-export function ServiceJobReport({job: selectedJob, status, overdue}) {
-  const {hasPermission} = useAuth();
+
+function Field({ label, children }) {
+  return (
+    <div className="min-w-0">
+      <div className="text-[11px] font-medium text-slate-500">{label}</div>
+      <div className="mt-0.5 text-xs sm:text-sm font-medium text-[var(--cwp-ink)] break-words">{children}</div>
+    </div>
+  );
+}
+
+function GpsEvidenceCard({ gps, legacyJob, prefix, label }) {
+  const lat = gps?.lat ?? legacyJob?.[`${prefix}_gps_lat`];
+  const lng = gps?.lng ?? legacyJob?.[`${prefix}_gps_lng`];
+  const verified = gps?.verified !== undefined ? gps.verified : legacyJob?.[`${prefix}_gps_verified`];
+  const accuracy = gps?.accuracy ?? legacyJob?.[`${prefix}_gps_accuracy`];
+  const distance = gps?.distanceMeters ?? legacyJob?.[`${prefix}_gps_distance_meters`];
+
+  const valid =
+    hasValue(lat) &&
+    hasValue(lng) &&
+    Number.isFinite(Number(lat)) &&
+    Number.isFinite(Number(lng)) &&
+    Math.abs(Number(lat)) <= 90 &&
+    Math.abs(Number(lng)) <= 180;
+
+  // Never show verified solely because coordinates exist; honor backend verification explicitly.
+  const badgeLabel = verified === true ? 'GPS verified' : verified === false ? 'GPS unverified' : 'GPS not verified';
+  const badgeTone = verified === true ? 'success' : verified === false ? 'warning' : 'neutral';
+
+  return (
+    <div className="rounded-lg border border-[var(--cwp-border)] bg-[var(--cwp-surface-elevated)] p-3 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-bold text-[var(--cwp-ink)] inline-flex items-center gap-1.5">
+          <AppIcon name="my_location" size={14} className="text-slate-500" />
+          {label}
+        </span>
+        <StatusBadge label={badgeLabel} tone={badgeTone} dot />
+      </div>
+      {valid ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-slate-500 tabular-nums">
+            {Number(lat).toFixed(5)}, {Number(lng).toFixed(5)}
+          </span>
+          <a
+            href={`https://www.google.com/maps?q=${encodeURIComponent(`${lat},${lng}`)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:underline print:hidden"
+          >
+            <AppIcon name="map" size={14} />
+            Open Map
+          </a>
+        </div>
+      ) : (
+        <p className="text-xs text-slate-500">Coordinates not recorded</p>
+      )}
+      <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-1">
+        <span>Accuracy: {hasValue(accuracy) ? `${Math.round(Number(accuracy))} m` : 'Not recorded'}</span>
+        <span>Distance from site: {hasValue(distance) ? `${Math.round(Number(distance))} m` : 'Not recorded'}</span>
+      </div>
+    </div>
+  );
+}
+
+export function ServiceJobReport({ job: selectedJob, status, overdue }) {
+  const { hasPermission } = useAuth();
   const canRead = hasPermission('crm.customers.read');
-  const report = useQuery({queryKey:['service-job-report',selectedJob.id],queryFn:({signal})=>restRequest('/api/v1/bookings/special-jobs/'+encodeURIComponent(selectedJob.id)+'/report',{signal}),enabled:Boolean(selectedJob.id),staleTime:0,refetchOnMount:'always'});
+  const [lightboxIndex, setLightboxIndex] = useState(null);
+
+  const report = useQuery({
+    queryKey: ['job-report', selectedJob?.id],
+    queryFn: () => restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(selectedJob.id)}/report`),
+    enabled: Boolean(selectedJob?.id),
+    staleTime: 20_000,
+  });
+
   const data = report.data;
-  const job = data?.job || selectedJob;
-  const packageAccounts = data?.accounts || [];
-  const account = packageAccounts.find(a=>String(a.id)===String(data?.accountId));
-  const booking = data?.booking;
-  const linked = packageAccounts.length > 0;
-  const before = photos(job.before_photos ?? job.beforePhotos, job.before_photo_url);
-  const after = photos(job.after_photos ?? job.afterPhotos, job.after_photo_url);
-  const service = job.service_name_snapshot || job.service_name || job.service_category || 'Not recorded';
+  const job = data?.job || selectedJob || {};
+  const purchased = data?.purchasedService || null;
+  const scheduled = data?.scheduledService || null;
+  const actual = data?.actualExecution || null;
+  const entitlementSummary = useMemo(
+    () => (Array.isArray(data?.entitlementSummary) ? data.entitlementSummary : []),
+    [data?.entitlementSummary]
+  );
+  const accounts = useMemo(() => (Array.isArray(data?.accounts) ? data.accounts : []), [data?.accounts]);
+  const linkedAccountId = data?.accountId || null;
+
+  const beforePhotos = normalizePhotoUrls(actual?.beforePhotos ?? job.before_photos ?? job.beforePhotos, job.before_photo_url);
+  const afterPhotos = normalizePhotoUrls(actual?.afterPhotos ?? job.after_photos ?? job.afterPhotos, job.after_photo_url);
+  const galleryItems = useMemo(
+    () => [
+      ...beforePhotos.map((url, idx) => ({ url, phase: 'Before Service', caption: `Before photo ${idx + 1}`, tone: 'neutral' })),
+      ...afterPhotos.map((url, idx) => ({ url, phase: 'After Service', caption: `After photo ${idx + 1}`, tone: 'success' })),
+    ],
+    [beforePhotos, afterPhotos]
+  );
+
+  const serviceName = actual?.serviceName || job.service_name_snapshot || job.service_name || job.service_category || 'Service visit';
   const addrSnap = job.address_snapshot && typeof job.address_snapshot === 'object' ? job.address_snapshot : null;
-  const scheduledAddress = addrSnap?.addressText || job.address_text || job.address || job.location_label || 'Not recorded';
-  const snapshotHasCoords = addrSnap && present(addrSnap.latitude) && present(addrSnap.longitude);
-  const actualSeconds = (job.started_at && job.completed_at) ? Math.floor((Date.parse(job.completed_at) - Date.parse(job.started_at)) / 1000) : null;
-  const plannedDeltaMin = (present(job.duration_minutes) && actualSeconds !== null && actualSeconds >= 0)
-    ? Math.round(actualSeconds / 60 - Number(job.duration_minutes))
-    : null;
-  const prettyEntitlementKind = (k) => k ? String(k).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Service visit';
-  return <div className="space-y-3 text-sm">
-    {report.isLoading && <p role="status" className="text-slate-500">Loading authoritative job report...</p>}
-    {report.isError && <div role="alert" className="rounded-lg border border-amber-300 p-3">Job report could not be loaded. Showing selected list record only. <button className="underline" onClick={()=>report.refetch()}>Retry</button></div>}
-    {job.mismatch_exception_type && <div role="alert" className="rounded-lg border border-amber-400 bg-amber-50 p-3 text-amber-900"><strong>Site mismatch reported:</strong> {String(job.mismatch_exception_type).replace(/_/g, ' ')}{job.mismatch_exception_notes ? ' — ' + job.mismatch_exception_notes : ''}</div>}
-    <Section title="Job overview">
-      <div className="flex flex-wrap items-center gap-2"><StatusBadge label={status.label} tone={status.tone} dot/>{overdue && <StatusBadge label="Overdue" tone="danger"/>}</div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="Customer">{job.customer_name || 'Not recorded'} {job.customer_code && <span className="text-xs text-slate-500">({job.customer_code})</span>}</Field>
-        <Field label="Vehicle / asset">{[job.registration_no,job.car_model,job.car_color].filter(Boolean).join(' · ') || (present(job.panel_count) ? job.panel_count + ' solar panels' : 'Not recorded')}</Field>
-        <Field label={addrSnap ? 'Scheduled address (snapshot)' : 'Service location'}>{scheduledAddress}{!addrSnap && <div className="text-[11px] font-normal text-amber-700 mt-0.5">Incomplete historical location snapshot — showing current reference</div>}{snapshotHasCoords && <a className="block text-[11px] font-normal text-blue-700 underline mt-0.5" href={'https://www.google.com/maps?q=' + encodeURIComponent(addrSnap.latitude + ',' + addrSnap.longitude)} target="_blank" rel="noopener noreferrer">Open booked map pin</a>}</Field>
-        <Field label="Assigned staff">{job.assigned_staff_name || 'Unassigned'}</Field>
-      </div>
-      {canRead && job.customer_id && <Link href={'/customers?customerId='+encodeURIComponent(job.customer_id)+'&tab=overview'} className="text-blue-700 underline text-xs">Open customer profile and account</Link>}
-    </Section>
-    <Section title="Booking & scheduled work">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="Booked service">{service}</Field>
-        <Field label="Booking / package">{booking?.package_name || booking?.service_name || (job.booking_id ? report.isError ? 'Booking could not be loaded' : report.isLoading ? 'Loading booking…' : 'Linked booking' : 'No booking reference recorded')}</Field>
-        <Field label="Scheduled date">{dateOnly(job.scheduled_date)}</Field>
-        <Field label="Scheduled time">{job.scheduled_time ? formatIstTime(job.scheduled_time,{includeSeconds:false}) : 'Flexible'}</Field>
-        <Field label="Planned duration">{present(job.duration_minutes) ? job.duration_minutes+' min' : 'Not recorded'}</Field>
-      </div>
-    </Section>
-    <Section title="Actual execution">
-      <div className="rounded-lg bg-slate-50 p-3 flex flex-wrap items-end justify-between gap-2"><div><div className="text-xs text-slate-500">Actual work duration (start to finish)</div><div className="text-xl font-semibold text-slate-900 tabular-nums">{duration(job.started_at,job.completed_at)}</div></div>{plannedDeltaMin !== null && <span className={`text-xs font-medium ${plannedDeltaMin > 15 ? 'text-amber-700' : 'text-slate-600'}`}>{plannedDeltaMin > 0 ? `+${plannedDeltaMin}m vs plan` : plannedDeltaMin < 0 ? `${plannedDeltaMin}m vs plan` : 'On plan'}</span>}</div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="Started (IST)">{dateTime(job.started_at)}</Field>
-        <Field label="Completed (IST)">{dateTime(job.completed_at)}</Field>
-        <Field label="Recorded job service">{service}</Field>
-        <Field label="Verified (IST)">{dateTime(job.verified_at)}</Field>
-        {job.verified_by && <Field label="Verified by">{job.verified_by === 'auto_verify' ? 'Automatic verification' : job.verified_by}</Field>}
-      </div>
-      {job.notes && <Field label="Job notes">{job.notes}</Field>}{data?.review?.flags?.length > 0 && <div className="rounded-lg border border-amber-300 p-3"><strong>Review required</strong>{data.review.flags.map(flag=><p key={flag} className="mt-1 text-xs">{flag}</p>)}</div>}
-    </Section>
-    <Section title="Photo evidence">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">{[['Before service',before],['After service',after]].map(([label,items])=><div key={label} className="space-y-2"><h4 className="font-medium">{label} ({items.length})</h4>{items.length ? <div className="grid grid-cols-2 gap-2">{items.map((url,i)=><a key={url} href={url} target="_blank" rel="noopener noreferrer" aria-label={label+' photo '+(i+1)}><img src={url} loading="lazy" alt={label+' '+(i+1)} className="w-full aspect-square object-cover rounded-lg border border-slate-200"/></a>)}</div> : <p className="rounded-lg bg-slate-50 p-3 text-slate-500">No photo recorded</p>}</div>)}</div>
-    </Section>
-    <Section title="GPS & location evidence"><Gps job={job} prefix="start" label="Start location"/><Gps job={job} prefix="complete" label="Completion location"/></Section>
-    <Section title="Work checklist & verification history"><Field label="Recorded checklist results">{job.checklist_results && Object.keys(job.checklist_results).length ? <pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(job.checklist_results,null,2)}</pre> : "No checklist results recorded"}</Field>{data?.audit?.length ? <div className="space-y-2">{data.audit.map(e=><div key={e.id} className="rounded-lg border border-slate-200 p-2"><strong>{e.action.replace(/_/g," ")}</strong><p className="text-xs text-slate-500">{dateTime(e.created_at)} · {e.changed_by}</p>{(e.override_reason || e.reason) && <p>{e.override_reason || e.reason}</p>}{e.customer_confirmed != null && <p>Customer confirmed: {e.customer_confirmed === "true" ? "Yes" : "No"}</p>}{e.notes && <p>{e.notes}</p>}</div>)}</div> : <p className="text-slate-500">No audit history available</p>}</Section><Section title="Linked package & service balance">
-      {report.isLoading ? <p>Loading package balance...</p> : report.isError ? <p>Package balance could not be loaded.</p> : !canRead || data?.packageRestricted ? <p>Package details restricted by permissions.</p> : !linked ? <p className="text-slate-600">{data?.linkage === "conflicting" ? "Conflicting entitlement linkage. Review required." : data?.linkage === "legacy_unresolved" ? "Legacy booking could not be linked to a canonical entitlement." : "No linked package recorded."}</p> : <>
-        <div><strong>{packageAccounts[0].snapshot_package_name || packageAccounts[0].package_name || 'Linked service purchase'}</strong><div className="text-xs text-slate-500">{packageAccounts[0].sale_reference || ''} · Current balance, not historical balance at completion</div></div>
-        {!account && <p className="text-amber-700">Specific service entitlement could not be resolved.</p>}{data?.linkage === "ledger_resolved" && <p className="text-xs">Link resolved from job ledger evidence.</p>}{data?.ledger?.afterCompletion ? <div className="rounded-lg bg-slate-50 p-3"><Field label="Available balance immediately after this job">{data.ledger.afterCompletion.available}</Field><p className="text-xs">Ledger recorded: {dateTime(data.ledger.afterCompletion.recordedAt)}</p></div> : <p className="text-xs text-slate-500">Historical balance not established from job ledger.</p>}
-        {packageAccounts.map(a=><div key={a.id} className="rounded-lg border border-slate-200 p-3 space-y-2"><div className="flex flex-wrap gap-2 justify-between"><strong>{a.service_name || prettyEntitlementKind(a.entitlement_kind)}</strong>{account?.id===a.id && <StatusBadge label="Linked to this job" tone="info"/>}</div><div className="text-xs text-slate-500">{dateOnly(a.valid_from)} – {dateOnly(a.valid_to)} · {String(a.status || '').replace(/_/g, ' ')}</div><div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[['Purchased',a.purchased_qty],['Used',a.consumed_qty],['Reserved',a.reserved_qty],['Available',a.remaining_qty]].map(([label,value])=><Field key={label} label={label}>{present(value) ? value : 'Not recorded'}</Field>)}</div>{[['Adjustments',a.adjusted_qty],['Expired',a.expired_qty],['Refunded',a.refunded_qty]].filter(([,v])=>Number(v)!==0 && present(v)).map(([l,v])=><span className="text-xs mr-3" key={l}>{l}: {v}</span>)}</div>)}
-      </>}
-    </Section>
-  </div>;
+  const addressText = scheduled?.addressText || addrSnap?.addressText || job.address_text || job.location_address || 'Not recorded';
+  const locationLabel = scheduled?.locationLabel || job.location_label || addrSnap?.label || 'Service location';
+  const scheduledStaff = scheduled?.assignedStaffName || job.assigned_staff_name || job.staff_name || 'Unassigned';
+  const performingStaff = actual?.staffName || scheduledStaff;
+
+  const startedAt = actual?.startedAt || job.started_at;
+  const completedAt = actual?.completedAt || job.completed_at;
+  const elapsedSeconds = data?.review?.elapsedSeconds ?? actual?.elapsedSeconds;
+  const actualMinutes = Number.isFinite(elapsedSeconds)
+    ? Math.round(elapsedSeconds / 60)
+    : hasValue(startedAt) && hasValue(completedAt) && Date.parse(completedAt) >= Date.parse(startedAt)
+      ? Math.round((Date.parse(completedAt) - Date.parse(startedAt)) / 60000)
+      : null;
+  const plannedMinutes = scheduled?.plannedDurationMinutes ?? (hasValue(job.duration_minutes) ? Number(job.duration_minutes) : null);
+  const plannedDeltaMin = plannedMinutes != null && actualMinutes != null ? actualMinutes - plannedMinutes : null;
+
+  const checklistEntries = useMemo(() => parseChecklistEntries(job.checklist_results), [job.checklist_results]);
+  const addons = Array.isArray(data?.addons) ? data.addons : [];
+  const reviewFlags = Array.isArray(data?.review?.flags) ? data.review.flags : [];
+
+  const assetLabel =
+    [scheduled?.vehicleReg || job.registration_no, job.car_model, job.car_color].filter(Boolean).join(' · ') ||
+    (hasValue(scheduled?.panelCount ?? job.panel_count)
+      ? `${scheduled?.panelCount ?? job.panel_count} solar panels`
+      : 'Asset not specified');
+
+  const jobRef = job.job_code || job.reference_code || (job.id ? `JOB-${String(job.id).slice(0, 8).toUpperCase()}` : 'Job Report');
+
+  return (
+    <div className="space-y-4 text-xs sm:text-sm">
+      {/* Report Header */}
+      <header className="cwp-print-section rounded-xl border border-[var(--cwp-border)] bg-[var(--cwp-surface-card)] p-4 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-[var(--cwp-border)]">
+                {jobRef}
+              </span>
+              {status ? <StatusBadge label={status.label} tone={status.tone} dot /> : null}
+              {overdue ? <StatusBadge label="Overdue" tone="danger" /> : null}
+            </div>
+            <h2 className="text-base sm:text-lg font-bold text-[var(--cwp-ink)] leading-snug">
+              {job.customer_name || 'Customer'} — {serviceName}
+            </h2>
+            <p className="text-xs text-slate-500">
+              {assetLabel} · Staff: <strong className="text-[var(--cwp-ink)]">{performingStaff}</strong>
+            </p>
+          </div>
+          <div className="flex items-center gap-2 print:hidden shrink-0">
+            {canRead && job.customer_id ? (
+              <Link href={`/customers?customerId=${encodeURIComponent(job.customer_id)}&tab=overview`}>
+                <Button size="sm" variant="secondary" icon="person">
+                  Customer 360
+                </Button>
+              </Link>
+            ) : null}
+            <Button
+              size="sm"
+              variant="secondary"
+              icon="print"
+              onClick={() => window.print()}
+            >
+              Print Report
+            </Button>
+          </div>
+        </div>
+
+        {job.mismatch_exception_type ? (
+          <div role="alert" className="rounded-lg border border-amber-400 bg-amber-50 p-3 text-xs text-amber-950">
+            <strong>Site mismatch reported:</strong> {String(job.mismatch_exception_type).replace(/_/g, ' ')}
+            {job.mismatch_exception_notes ? ` — ${job.mismatch_exception_notes}` : ''}
+          </div>
+        ) : null}
+
+        {reviewFlags.length > 0 ? (
+          <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50/80 p-3 text-xs text-amber-950 space-y-1">
+            <div className="font-bold inline-flex items-center gap-1.5">
+              <AppIcon name="flag" size={15} className="text-amber-600" />
+              Supervisor Review Notes
+            </div>
+            <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
+              {reviewFlags.map((flag) => (
+                <li key={flag}>{flag}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </header>
+
+      {/* Section A — What was purchased */}
+      <ReportSection
+        code="Section A"
+        title="What was purchased"
+        subtitle="Original customer service or package order"
+      >
+        {report.isLoading ? (
+          <p className="text-xs text-slate-500">Loading purchase details...</p>
+        ) : data?.packageRestricted ? (
+          <p className="text-xs text-slate-500">Package &amp; purchase details are restricted by your role permissions.</p>
+        ) : purchased ? (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Field label="Package / Plan Purchased">{purchased.packageName || serviceName}</Field>
+              <Field label="Booking Reference">{purchased.saleReference ? String(purchased.saleReference).replace(/^BOOKING:/i, 'Booking ') : 'Linked plan'}</Field>
+            </div>
+            {(purchased.includedServices || []).length > 0 ? (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-slate-500">Included Services &amp; Original Quantities</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {purchased.includedServices.map((inc, idx) => (
+                    <div key={`${inc.serviceName}-${idx}`} className="rounded-lg border border-[var(--cwp-border)] bg-[var(--cwp-surface-elevated)] px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <div className="font-semibold text-[var(--cwp-ink)]">{inc.serviceName}</div>
+                        <div className="text-[11px] text-slate-500">
+                          Valid: {formatDateOnly(inc.validFrom)} – {formatDateOnly(inc.validTo)}
+                        </div>
+                      </div>
+                      <span className="font-bold text-[var(--cwp-ink)] tabular-nums shrink-0">
+                        {inc.totalPurchased} included
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Service Purchased">{serviceName}</Field>
+            <Field label="Purchase Type">Single / Individual Service Booking</Field>
+          </div>
+        )}
+      </ReportSection>
+
+      {/* Section B — What was booked */}
+      <ReportSection
+        code="Section B"
+        title="What was booked"
+        subtitle="Scheduled visit window, location & assigned staff"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Scheduled Date">{formatDateOnly(scheduled?.scheduledDate || job.scheduled_date)}</Field>
+          <Field label="Scheduled Time">{scheduled?.scheduledTime || job.scheduled_time || 'Not fixed'}</Field>
+          <Field label="Assigned Staff">{scheduledStaff}</Field>
+          <Field label="Planned Duration">{plannedMinutes != null ? `${plannedMinutes} min` : 'Not specified'}</Field>
+          <div className="sm:col-span-2">
+            <Field label={`Service Location (${locationLabel})`}>{addressText}</Field>
+          </div>
+        </div>
+      </ReportSection>
+
+      {/* Section C — What was actually performed */}
+      <ReportSection
+        code="Section C"
+        title="What was actually performed"
+        subtitle="Execution timestamps, performed add-ons, checklist & notes"
+        badge={
+          plannedDeltaMin !== null ? (
+            <StatusBadge
+              label={plannedDeltaMin > 0 ? `+${plannedDeltaMin}m vs plan` : plannedDeltaMin < 0 ? `${plannedDeltaMin}m vs plan` : 'On time'}
+              tone={plannedDeltaMin > 15 ? 'warning' : 'success'}
+            />
+          ) : null
+        }
+      >
+        <div className="rounded-lg border border-[var(--cwp-border)] bg-[var(--cwp-surface-elevated)] p-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] font-medium text-slate-500">Total Service Duration</div>
+            <div className="text-lg font-bold text-[var(--cwp-ink)] tabular-nums">
+              {formatDuration(startedAt, completedAt, elapsedSeconds)}
+            </div>
+          </div>
+          <div className="text-right text-xs">
+            <div className="text-[11px] text-slate-500">Performed By</div>
+            <div className="font-semibold text-[var(--cwp-ink)]">{performingStaff}</div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Actual Service">{serviceName}</Field>
+          <Field label="Execution Status">{status?.label || formatBusinessStatus(actual?.status || job.status)}</Field>
+          <Field label="Started At">{formatDateTime(startedAt)}</Field>
+          <Field label="Completed At">{formatDateTime(completedAt)}</Field>
+        </div>
+
+        {addons.length > 0 ? (
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-slate-500">Add-ons ({addons.length})</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {addons.map((ad) => {
+                const adStatus = formatBusinessStatus(ad.status || ad.execution_mode || 'recorded');
+                return (
+                  <div key={ad.id} className="rounded-lg border border-[var(--cwp-border)] bg-[var(--cwp-surface-elevated)] px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-[var(--cwp-ink)] truncate">
+                      {ad.addon_name_snapshot || ad.addon_name || 'Service Add-on'}
+                    </span>
+                    <StatusBadge label={adStatus} tone={statusToneFor(ad.status)} />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-medium text-slate-500">Work Checklist</div>
+          {checklistEntries.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {checklistEntries.map((item, idx) => (
+                <div key={`${item.label}-${idx}`} className="rounded-lg border border-[var(--cwp-border)] px-2.5 py-2 flex items-start gap-2 text-xs">
+                  <AppIcon
+                    name={item.done ? 'check_circle' : 'radio_button_unchecked'}
+                    size={16}
+                    className={item.done ? 'text-emerald-600 shrink-0 mt-0.5' : 'text-slate-400 shrink-0 mt-0.5'}
+                  />
+                  <div className="min-w-0">
+                    <div className="font-medium text-[var(--cwp-ink)]">{item.label}</div>
+                    {item.detail ? <div className="text-[11px] text-slate-500">{item.detail}</div> : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">No checklist items recorded.</p>
+          )}
+        </div>
+
+        {(actual?.notes || job.notes || job.completion_notes) ? (
+          <Field label="Completion Notes">{actual?.notes || job.completion_notes || job.notes}</Field>
+        ) : null}
+
+        {(data?.audit || []).length > 0 ? (
+          <div className="space-y-1.5 pt-1">
+            <div className="text-[11px] font-medium text-slate-500">Verification &amp; Review History</div>
+            <div className="space-y-1.5">
+              {data.audit.slice(0, 6).map((e) => (
+                <div key={e.id} className="rounded-lg border border-[var(--cwp-border)] px-3 py-2 text-xs space-y-0.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong className="text-[var(--cwp-ink)]">{formatAuditAction(e.action)}</strong>
+                    <span className="text-[11px] text-slate-500">
+                      {formatDateTime(e.created_at)}{e.changed_by ? ` · ${e.changed_by}` : ''}
+                    </span>
+                  </div>
+                  {(e.override_reason || e.reason) ? <p className="text-slate-600">{e.override_reason || e.reason}</p> : null}
+                  {e.customer_confirmed != null ? (
+                    <p className="text-[11px] text-slate-500">Customer confirmed: {String(e.customer_confirmed) === 'true' ? 'Yes' : 'No'}</p>
+                  ) : null}
+                  {e.notes ? <p className="text-slate-600">{e.notes}</p> : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </ReportSection>
+
+      {/* Section D — Photographic & GPS evidence */}
+      <ReportSection
+        code="Section D"
+        title="Photographic & GPS evidence"
+        subtitle="Side-by-side Before & After photos with click-to-zoom viewer and GPS verification status"
+        badge={
+          galleryItems.length > 0 ? (
+            <StatusBadge label={`${beforePhotos.length} Before · ${afterPhotos.length} After`} tone="info" />
+          ) : null
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {[
+            { title: 'Before Service', timestamp: startedAt, items: beforePhotos, offset: 0 },
+            { title: 'After Service', timestamp: completedAt, items: afterPhotos, offset: beforePhotos.length },
+          ].map((col) => (
+            <div key={col.title} className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-bold text-[var(--cwp-ink)]">
+                  {col.title} ({col.items.length})
+                </h4>
+                {hasValue(col.timestamp) ? (
+                  <span className="text-[10.5px] text-slate-500 tabular-nums">{formatDateTime(col.timestamp)}</span>
+                ) : null}
+              </div>
+              {col.items.length > 0 ? (
+                <div className="flex sm:grid sm:grid-cols-2 gap-2 overflow-x-auto snap-x snap-mandatory pb-1 sm:pb-0">
+                  {col.items.map((url, idx) => (
+                    <button
+                      key={`${url}-${idx}`}
+                      type="button"
+                      onClick={() => setLightboxIndex(col.offset + idx)}
+                      aria-label={`View full size ${col.title} photo ${idx + 1}`}
+                      className="group relative shrink-0 w-44 sm:w-full snap-start aspect-square rounded-lg overflow-hidden border border-[var(--cwp-border)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[#05EAF5]"
+                    >
+                      <img
+                        src={url}
+                        loading="lazy"
+                        alt={`${col.title} ${idx + 1}`}
+                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-150"
+                      />
+                      <span className="absolute bottom-1.5 right-1.5 rounded bg-black/70 text-white px-1.5 py-0.5 text-[10px] font-semibold inline-flex items-center gap-0.5 print:hidden">
+                        <AppIcon name="zoom_in" size={12} />
+                        Zoom
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="rounded-lg border border-dashed border-[var(--cwp-border)] bg-[var(--cwp-surface-elevated)] p-3 text-xs text-slate-500">
+                  No photos recorded
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          <GpsEvidenceCard gps={actual?.startGps} legacyJob={job} prefix="start" label="Start Location" />
+          <GpsEvidenceCard gps={actual?.completeGps} legacyJob={job} prefix="complete" label="Completion Location" />
+        </div>
+      </ReportSection>
+
+      {/* Section E — Package balance */}
+      <ReportSection
+        code="Section E"
+        title="Package balance"
+        subtitle="Purchased, previously used, used on this visit & remaining services"
+      >
+        {report.isLoading ? (
+          <p className="text-xs text-slate-500">Loading package balance...</p>
+        ) : report.isError ? (
+          <p className="text-xs text-rose-700">Package balance details could not be loaded.</p>
+        ) : !canRead || data?.packageRestricted ? (
+          <p className="text-xs text-slate-500">Package balance details are restricted by your role permissions.</p>
+        ) : entitlementSummary.length === 0 && accounts.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            {data?.linkage === 'conflicting'
+              ? 'Service balance linkage needs review.'
+              : 'Individual service booking — no multi-visit package balance attached.'}
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {(entitlementSummary.length > 0 ? entitlementSummary : accounts).map((item, idx) => {
+              const id = item.accountId || item.id || idx;
+              const name = item.serviceName || item.service_name || 'Included Service';
+              const isLinked = Boolean(item.isLinkedToThisJob || (linkedAccountId && String(linkedAccountId) === String(id)));
+              const totalPurchased = item.totalPurchased ?? item.purchased_qty ?? 0;
+              const consumedNow = item.consumedByThisJob ?? (isLinked && ['completed', 'verified'].includes(job.status) ? 1 : 0);
+              const totalUsed = item.previouslyConsumed != null ? item.previouslyConsumed : Math.max(0, Number(item.consumed_qty || 0) - Number(consumedNow || 0));
+              const remaining = item.remaining ?? item.remaining_qty ?? 0;
+              const expiry = item.validTo ?? item.valid_to;
+              return (
+                <div key={id} className="rounded-lg border border-[var(--cwp-border)] bg-[var(--cwp-surface-elevated)] p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong className="text-xs sm:text-sm text-[var(--cwp-ink)]">{name}</strong>
+                    <div className="flex items-center gap-1.5">
+                      {isLinked ? <StatusBadge label="Used for this visit" tone="info" /> : null}
+                      <StatusBadge label={`Expires ${formatDateOnly(expiry)}`} tone="neutral" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <Field label="Total Purchased">{totalPurchased}</Field>
+                    <Field label="Previously Used">{totalUsed}</Field>
+                    <Field label="Used This Visit">{consumedNow}</Field>
+                    <Field label="Remaining">{remaining}</Field>
+                  </div>
+                </div>
+              );
+            })}
+            {data?.ledger?.afterCompletion ? (
+              <p className="text-[11px] text-slate-500">
+                Available balance recorded immediately upon completion: <strong>{data.ledger.afterCompletion.available}</strong> (recorded {formatDateTime(data.ledger.afterCompletion.recordedAt)}).
+              </p>
+            ) : null}
+          </div>
+        )}
+      </ReportSection>
+
+      {/* Section F — Financial summary (D-17 restricted) */}
+      <ReportSection
+        code="Section F"
+        title="Financial summary"
+        subtitle="Authorized billing, collection & outstanding receivable status"
+      >
+        {report.isLoading ? (
+          <p className="text-xs text-slate-500">Loading financial summary...</p>
+        ) : data?.financialRestricted ? (
+          <p className="text-xs text-slate-500">Financial summary is restricted by your role permissions.</p>
+        ) : !data?.financialPosition ? (
+          <p className="text-xs text-slate-500">No linked invoice or receivable summary recorded.</p>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 items-start">
+            <Field label="Invoice Reference">
+              {data.financialPosition.invoiceNumbers?.length > 0
+                ? data.financialPosition.invoiceNumbers.join(', ')
+                : 'Uninvoiced booking'}
+            </Field>
+            <Field label="Billed Amount">{formatCurrency(data.financialPosition.amountBilled || 0)}</Field>
+            <Field label="Paid Amount">{formatCurrency(data.financialPosition.amountPaid || 0)}</Field>
+            <Field label="Outstanding">
+              <span className={Number(data.financialPosition.outstandingBalance || 0) > 0.01 ? 'text-rose-700 font-bold' : ''}>
+                {formatCurrency(data.financialPosition.outstandingBalance || 0)}
+              </span>
+            </Field>
+            <Field label="Payment Status">
+              <StatusBadge
+                label={getDomainStatusMeta(data.financialPosition.settlementStatus || 'unpaid', 'payment').label}
+                tone={getDomainStatusMeta(data.financialPosition.settlementStatus || 'unpaid', 'payment').tone}
+              />
+            </Field>
+          </div>
+        )}
+      </ReportSection>
+
+      {/* Full-size Photo Lightbox */}
+      <Dialog
+        open={lightboxIndex !== null && Boolean(galleryItems[lightboxIndex])}
+        onClose={() => setLightboxIndex(null)}
+        title={lightboxIndex !== null && galleryItems[lightboxIndex] ? `${galleryItems[lightboxIndex].phase} — ${galleryItems[lightboxIndex].caption}` : 'Photo Viewer'}
+        size="lg"
+        footer={
+          lightboxIndex !== null && galleryItems[lightboxIndex] ? (
+            <div className="flex items-center justify-between gap-2 w-full">
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="chevron_left"
+                  disabled={lightboxIndex <= 0}
+                  onClick={() => setLightboxIndex((i) => Math.max(0, (i ?? 0) - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="chevron_right"
+                  disabled={lightboxIndex >= galleryItems.length - 1}
+                  onClick={() => setLightboxIndex((i) => Math.min(galleryItems.length - 1, (i ?? 0) + 1))}
+                >
+                  Next
+                </Button>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={galleryItems[lightboxIndex].url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs font-semibold text-blue-600 hover:underline px-2"
+                >
+                  Open Original
+                </a>
+                <Button size="sm" variant="primary" onClick={() => setLightboxIndex(null)}>
+                  Close
+                </Button>
+              </div>
+            </div>
+          ) : null
+        }
+      >
+        {lightboxIndex !== null && galleryItems[lightboxIndex] ? (
+          <div className="space-y-2 text-center">
+            <img
+              src={galleryItems[lightboxIndex].url}
+              alt={galleryItems[lightboxIndex].caption}
+              className="max-h-[70vh] w-auto mx-auto rounded-xl border border-[var(--cwp-border)] object-contain bg-black/5"
+            />
+            <p className="text-xs text-slate-500">
+              {lightboxIndex + 1} of {galleryItems.length} · {galleryItems[lightboxIndex].phase}
+            </p>
+          </div>
+        ) : null}
+      </Dialog>
+    </div>
+  );
 }

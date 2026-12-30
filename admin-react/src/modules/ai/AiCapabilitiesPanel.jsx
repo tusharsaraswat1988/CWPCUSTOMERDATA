@@ -7,7 +7,9 @@ import {
   DataTable,
   Drawer,
   Input,
+  IssueFilterControl,
   Select,
+  SeverityIndicator,
   StatusBadge,
 } from '../../components/ui';
 import {
@@ -130,7 +132,9 @@ function CapabilityDetailDrawer({ cap, locked, onClose, onNavigate }) {
             <dl className="grid grid-cols-2 gap-3 text-xs">
               <div>
                 <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Risk Level</dt>
-                <dd className="mt-0.5 font-medium text-slate-900">{humanize(cap.risk_level, 'Standard')}</dd>
+                <dd className="mt-1">
+                  <SeverityIndicator level={cap.risk_level || 'standard'} />
+                </dd>
               </div>
               <div>
                 <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Successful Operations</dt>
@@ -246,33 +250,22 @@ export function AiCapabilitiesPanel({ onNavigate }) {
             </span>
           </div>
 
-          {/* Department Filter Pills */}
+          {/* Department Filter Segmented Control */}
           {departments.length > 0 && (
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by Business Department">
-              <Button
-                size="xs"
-                variant={!department ? 'primary' : 'secondary'}
-                aria-pressed={!department}
-                onClick={() => setDepartment('')}
-              >
-                All Departments ({capabilities.length})
-              </Button>
-              {departments.map((dept) => {
-                const count = capabilities.filter((c) => c.department === dept).length;
-                const active = department === dept;
-                return (
-                  <Button
-                    key={dept}
-                    size="xs"
-                    variant={active ? 'primary' : 'secondary'}
-                    aria-pressed={active}
-                    onClick={() => setDepartment(dept)}
-                  >
-                    {dept} ({count})
-                  </Button>
-                );
-              })}
-            </div>
+            <IssueFilterControl
+              ariaLabel="Filter by Business Department"
+              value={department}
+              onChange={setDepartment}
+              size="sm"
+              options={[
+                { value: '', label: 'All Departments', count: capabilities.length },
+                ...departments.map((dept) => ({
+                  value: dept,
+                  label: dept,
+                  count: capabilities.filter((c) => c.department === dept).length,
+                })),
+              ]}
+            />
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

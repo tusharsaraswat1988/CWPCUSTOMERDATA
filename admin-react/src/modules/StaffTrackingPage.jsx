@@ -15,6 +15,7 @@ import { restRequest, formatIstDate, formatIstDateTime } from '../lib/apiClient'
 import {
   Button,
   Card,
+  DataTable,
   Drawer,
   ErrorState,
   Input,
@@ -23,6 +24,7 @@ import {
   Tabs,
   useToast,
 } from '../components/ui';
+import { formatBusinessStatus } from '../lib/businessLanguage';
 import { TrackingMap } from '../components/TrackingMap';
 
 const BUSINESS_TABS = [
@@ -42,6 +44,45 @@ const WORK_STATUS_META = {
 function WorkStatusBadge({ status, label }) {
   const meta = WORK_STATUS_META[status] || { label: label || 'Not Started', tone: 'neutral' };
   return <StatusBadge label={label || meta.label} tone={meta.tone} dot />;
+}
+
+function getLocationFreshnessMeta(st) {
+  const hasCoords =
+    st?.latitude != null &&
+    st?.longitude != null &&
+    Number.isFinite(Number(st.latitude)) &&
+    Number.isFinite(Number(st.longitude));
+  if (!hasCoords) {
+    return { label: 'Location unavailable', tone: 'neutral', ageText: null };
+  }
+  const src = String(st.locationSource || '').toLowerCase();
+  const ts = st.lastSeenAt ? Date.parse(st.lastSeenAt) : NaN;
+  const ageMin = Number.isFinite(ts) ? Math.max(0, Math.round((Date.now() - ts) / 60000)) : null;
+  const ageText =
+    ageMin === null
+      ? null
+      : ageMin < 1
+        ? 'just now'
+        : ageMin < 60
+          ? `${ageMin}m ago`
+          : `${Math.floor(ageMin / 60)}h ${ageMin % 60}m ago`;
+
+  if (src === 'attendance_checkin' || src === 'attendance_checkout') {
+    return { label: 'Attendance-linked', tone: 'info', ageText };
+  }
+  if (src === 'job_start' || src === 'job_complete') {
+    return { label: 'Job-linked', tone: 'info', ageText };
+  }
+  if (ageMin === null) {
+    return { label: 'Last-known GPS', tone: 'neutral', ageText: null };
+  }
+  if (ageMin <= 15) {
+    return { label: 'Live GPS', tone: 'success', ageText };
+  }
+  if (ageMin <= 120) {
+    return { label: 'Last-known GPS', tone: 'info', ageText };
+  }
+  return { label: 'Stale GPS', tone: 'warning', ageText };
 }
 
 function asArray(val) {
@@ -78,80 +119,93 @@ function formatDwell(minutes) {
 
 function StoppagesTable({ stoppages = [], showStaffColumn = false, onFocusMap }) {
   const rows = asArray(stoppages);
-  if (rows.length === 0) {
-    return <p className="text-xs text-slate-500">No stoppages recorded for the selected date.</p>;
-  }
+  const columns = [
+    ...(showStaffColumn
+      ? [{
+          key: 'staff',
+          label: 'Staff',
+          render: (st) => (
+            <div>
+              <div className="font-semibold text-slate-900">{st.staffName || '—'}</div>
+              {st.staffCode ? <div className="text-[11px] text-slate-500">{st.staffCode}</div> : null}
+            </div>
+          ),
+        }]
+      : []),
+    {
+      key: 'arrivedAt',
+      label: 'Arrival Time',
+      render: (st) => <span className="whitespace-nowrap text-slate-800">{formatTimeOnly(st.arrivedAt)}</span>,
+    },
+    {
+      key: 'departedAt',
+      label: 'Departure Time',
+      render: (st) =>
+        Boolean(st.isActive && !st.departedAt)
+          ? <StatusBadge label="Still Stopped" tone="warning" dot />
+          : <span className="whitespace-nowrap text-slate-700">{formatTimeOnly(st.departedAt)}</span>,
+    },
+    {
+      key: 'location',
+      label: 'Location / Customer',
+      render: (st) => {
+        const hasCustomer = Boolean(st.isCustomerVisit);
+        return (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StatusBadge
+              label={hasCustomer ? 'Customer Visit' : 'General Stop'}
+              tone={hasCustomer ? 'info' : 'neutral'}
+            />
+            <span className="text-slate-800 font-medium">
+              {hasCustomer ? (st.displayLocation || st.customerName || 'Customer') : 'General Stop'}
+            </span>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'dwell',
+      label: 'Duration',
+      render: (st) => <span className="whitespace-nowrap font-semibold text-slate-900 tabular-nums">{formatDwell(st.dwellMinutes)}</span>,
+    },
+    {
+      key: 'relatedJob',
+      label: 'Related Job',
+      render: (st) =>
+        st.relatedJob ? (
+          <span className="text-slate-700">
+            {st.relatedJob.serviceName}{' '}
+            <span className="text-slate-500">({formatBusinessStatus(st.relatedJob.status)})</span>
+          </span>
+        ) : (
+          <span className="text-slate-400">—</span>
+        ),
+    },
+    {
+      key: 'actions',
+      label: 'Action',
+      render: (st) => (
+        <Button
+          size="xs"
+          variant="secondary"
+          icon="pin_drop"
+          onClick={() => onFocusMap && onFocusMap(st)}
+        >
+          View on Map
+        </Button>
+      ),
+    },
+  ];
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-xs text-left">
-        <thead>
-          <tr className="border-b border-slate-200 text-slate-500 font-semibold">
-            {showStaffColumn && <th className="py-2 pr-3">Staff</th>}
-            <th className="py-2 pr-3">Arrival Time</th>
-            <th className="py-2 pr-3">Departure Time</th>
-            <th className="py-2 pr-3">Location / Customer</th>
-            <th className="py-2 pr-3">Duration</th>
-            <th className="py-2 pr-3">Related Job</th>
-            <th className="py-2 text-right">Map Action</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((st, idx) => {
-            const isActive = Boolean(st.isActive && !st.departedAt);
-            const hasCustomer = Boolean(st.isCustomerVisit);
-            return (
-              <tr key={st.id || `stop-${idx}`} className="border-b border-slate-100 hover:bg-slate-50/70">
-                {showStaffColumn && (
-                  <td className="py-2.5 pr-3">
-                    <div className="font-semibold text-slate-900">{st.staffName || '—'}</div>
-                    <div className="text-[11px] text-slate-500">{st.staffCode || ''}</div>
-                  </td>
-                )}
-                <td className="py-2.5 pr-3 whitespace-nowrap text-slate-800">{formatTimeOnly(st.arrivedAt)}</td>
-                <td className="py-2.5 pr-3 whitespace-nowrap">
-                  {isActive ? (
-                    <StatusBadge label="Still Stopped" tone="warning" dot />
-                  ) : (
-                    <span className="text-slate-700">{formatTimeOnly(st.departedAt)}</span>
-                  )}
-                </td>
-                <td className="py-2.5 pr-3">
-                  <div className="flex items-center gap-1.5">
-                    <StatusBadge
-                      label={hasCustomer ? 'Customer Visit' : 'General Stop'}
-                      tone={hasCustomer ? 'info' : 'neutral'}
-                    />
-                    <span className="text-slate-800 font-medium">
-                      {hasCustomer ? (st.displayLocation || st.customerName || 'Customer') : 'General Stop'}
-                    </span>
-                  </div>
-                </td>
-                <td className="py-2.5 pr-3 whitespace-nowrap font-semibold text-slate-900">
-                  {formatDwell(st.dwellMinutes)}
-                </td>
-                <td className="py-2.5 pr-3 text-slate-700">
-                  {st.relatedJob ? (
-                    <span>{st.relatedJob.serviceName} <span className="text-slate-400">({st.relatedJob.status})</span></span>
-                  ) : (
-                    <span className="text-slate-400">—</span>
-                  )}
-                </td>
-                <td className="py-2.5 text-right">
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    icon="pin_drop"
-                    onClick={() => onFocusMap && onFocusMap(st)}
-                  >
-                    View on Map
-                  </Button>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      columns={columns}
+      rows={rows}
+      keyField={(st, idx) => st.id || `stop-${idx}`}
+      hidePagination
+      emptyTitle="No stoppages recorded"
+      emptyDescription="No staff stoppages were recorded for the selected date."
+      ariaLabel="Staff stoppages"
+    />
   );
 }
 
@@ -159,7 +213,11 @@ export default function StaffTrackingPage() {
   const queryClient = useQueryClient();
   const toast = useToast();
 
-  const [tab, setTab] = useState('live');
+  const [tab, setTab] = useState(() => {
+    if (typeof window === 'undefined') return 'live';
+    const raw = new URLSearchParams(window.location.search).get('tab');
+    return ['live', 'route', 'stoppages'].includes(raw) ? raw : 'live';
+  });
   const [date, setDate] = useState(() => formatIstDate());
   const [search, setSearch] = useState('');
   const [filterBu, setFilterBu] = useState('');
@@ -441,15 +499,15 @@ export default function StaffTrackingPage() {
                         </span>
                       </div>
                       <div className="mt-2 flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
-                        {!hasCoords && st.workStatus !== 'location_unavailable' ? (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-medium">
-                            No GPS
-                          </span>
-                        ) : (
-                          <span className="text-[10px] text-slate-400">
-                            {hasCoords ? (st.locationSource && st.locationSource !== 'tracking_current' ? `Last GPS: ${st.locationSource.replace(/_/g, ' ')}` : 'Click to locate') : 'No GPS yet'}
-                          </span>
-                        )}
+                        {(() => {
+                          const lm = getLocationFreshnessMeta(st);
+                          return (
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <StatusBadge label={lm.label} tone={lm.tone} />
+                              {lm.ageText ? <span className="text-[10.5px] text-slate-500 truncate">{lm.ageText}</span> : null}
+                            </div>
+                          );
+                        })()}
                         <Button
                           size="xs"
                           variant="secondary"
@@ -634,13 +692,16 @@ export default function StaffTrackingPage() {
       >
         {selectedStaff && (
           <div className="space-y-4 text-xs">
-            <div className="flex items-center justify-between">
-              <WorkStatusBadge status={selectedStaff.workStatus} label={selectedStaff.workStatusLabel} />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <WorkStatusBadge status={selectedStaff.workStatus} label={selectedStaff.workStatusLabel} />
+                {(() => {
+                  const lm = getLocationFreshnessMeta(selectedStaff);
+                  return <StatusBadge label={lm.label} tone={lm.tone} />;
+                })()}
+              </div>
               <span className="text-slate-500">
-                Last updated: {selectedStaff.lastSeenAt ? formatIstDateTime(selectedStaff.lastSeenAt) : 'Not available'}
-                {selectedStaff.locationSource && selectedStaff.locationSource !== 'tracking_current'
-                  ? ` (${selectedStaff.locationSource.replace(/_/g, ' ')})`
-                  : ''}
+                Updated: {selectedStaff.lastSeenAt ? formatIstDateTime(selectedStaff.lastSeenAt) : 'Not available'}
               </span>
             </div>
 

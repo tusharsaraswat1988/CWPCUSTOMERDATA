@@ -1,34 +1,44 @@
 import React from 'react';
+import { AppIcon } from './AppIcon';
+import { defaultStatusTone, getDomainStatusMeta } from '../../lib/businessLanguage';
 
-const TONES = {
-  success: 'bg-emerald-50 text-emerald-800',
-  warning: 'bg-amber-50 text-amber-800',
-  danger: 'bg-rose-50 text-rose-800',
-  info: 'bg-sky-50 text-sky-800',
-  neutral: 'bg-slate-100 text-slate-700',
-  cyan: 'bg-[#0E141B] text-[#05EAF5]',
+const TONE_ICONS = {
+  success: 'check_circle',
+  warning: 'schedule',
+  danger: 'error',
+  info: 'info',
+  neutral: null,
+  cyan: 'verified',
 };
 
-export function StatusBadge({ label, tone = 'neutral', dot = false, className = '' }) {
+export function StatusBadge({ label, status, domain, tone, dot = false, icon, className = '' }) {
+  const hasLabel = label !== undefined && label !== null && String(label).trim() !== '';
+  const fallbackMeta = !hasLabel && status !== undefined && status !== null
+    ? getDomainStatusMeta(status, domain || 'generic', 'Unknown')
+    : null;
+  const resolvedLabel = hasLabel ? label : (fallbackMeta?.label || 'Unknown');
+  const resolvedTone = tone || fallbackMeta?.tone || 'neutral';
+  const safeTone = ['success', 'warning', 'danger', 'info', 'neutral', 'cyan'].includes(resolvedTone) ? resolvedTone : 'neutral';
+  const resolvedIcon = icon || (dot ? TONE_ICONS[safeTone] : null);
   return (
     <span
+      data-tone={safeTone}
       style={{
         padding: 'var(--cwp-d-badge-py) var(--cwp-d-badge-px)',
         fontSize: 'var(--cwp-d-badge-font)',
       }}
-      className={`cwp-status inline-flex items-center gap-1 rounded font-medium whitespace-nowrap leading-tight ${TONES[tone] || TONES.neutral} ${className}`}
+      className={`cwp-status inline-flex items-center gap-1 rounded font-medium whitespace-nowrap leading-tight ${className}`}
     >
-      {dot && <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0" aria-hidden="true" />}
-      {label}
+      {resolvedIcon ? (
+        <AppIcon name={resolvedIcon} size={11} strokeWidth={2.2} />
+      ) : dot ? (
+        <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0" aria-hidden="true" />
+      ) : null}
+      {resolvedLabel}
     </span>
   );
 }
 
 export function statusToneFor(status) {
-  const s = String(status || '').toLowerCase();
-  if (['active', 'completed', 'converted', 'paid', 'verified', 'won', 'installed'].includes(s)) return 'success';
-  if (['pending', 'contacted', 'followup', 'follow_up', 'draft', 'in_progress', 'paused'].includes(s)) return 'warning';
-  if (['cancelled', 'inactive', 'stopped', 'lost', 'retired', 'failed', 'overdue'].includes(s)) return 'danger';
-  if (['new', 'quoted', 'scheduled'].includes(s)) return 'info';
-  return 'neutral';
+  return defaultStatusTone(status);
 }

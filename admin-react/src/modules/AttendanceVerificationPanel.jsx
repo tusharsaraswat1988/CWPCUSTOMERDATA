@@ -13,6 +13,8 @@ import {
   Dialog,
   Drawer,
   Input,
+  IssueCountIndicator,
+  IssueIndicator,
   Select,
   StatusBadge,
 } from '../components/ui';
@@ -515,15 +517,23 @@ export function AttendanceVerificationPanel({
                 {r.verifiedBy ? `${r.verifiedBy}: ` : ''}{r.adminNote || 'Rejected'}
               </div>
             ) : noteInfo ? (
-              <div
-                className={`text-[10px] inline-flex items-center gap-1 whitespace-nowrap ${
-                  noteInfo.isException ? 'text-amber-700' : 'text-slate-500'
-                }`}
-                title={noteInfo.full}
-              >
-                {noteInfo.isException ? <AppIcon name="info" size={11} className="shrink-0" /> : null}
-                <span className="truncate max-w-[180px]">{noteInfo.label}</span>
-              </div>
+              noteInfo.isException ? (
+                <IssueIndicator
+                  label={noteInfo.label}
+                  tone="warning"
+                  icon="info"
+                  size="sm"
+                  title={noteInfo.full}
+                  className="max-w-[190px] truncate"
+                />
+              ) : (
+                <div
+                  className="text-[10px] inline-flex items-center gap-1 whitespace-nowrap text-slate-500"
+                  title={noteInfo.full}
+                >
+                  <span className="truncate max-w-[180px]">{noteInfo.label}</span>
+                </div>
+              )
             ) : null}
           </div>
         );
@@ -607,17 +617,21 @@ export function AttendanceVerificationPanel({
               <strong className="text-slate-900 tabular-nums">{stats.missingOut}</strong> Pending out
             </span>
             {stats.geofenceAlerts > 0 ? (
-              <span className="inline-flex items-center gap-1.5 text-rose-700 font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                <strong className="tabular-nums">{stats.geofenceAlerts}</strong> Outside / Alert
-              </span>
+              <IssueCountIndicator
+                count={stats.geofenceAlerts}
+                singular="location alert"
+                plural="location alerts"
+                tone="danger"
+                icon="location_off"
+                size="sm"
+              />
             ) : null}
           </div>
         }
       >
         {/* Clean aligned filter bar */}
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end mb-4 pb-3 border-b border-slate-100">
-          <div className="sm:col-span-4">
+          <div className="sm:col-span-4 min-w-0">
             <DateRangePicker
               label="Date Range (IST)"
               startDate={attStartDate}
@@ -626,7 +640,7 @@ export function AttendanceVerificationPanel({
               onChange={({ startDate, endDate }) => onDateRangeChange({ startDate, endDate })}
             />
           </div>
-          <div className="sm:col-span-4">
+          <div className="sm:col-span-4 min-w-0">
             <Select
               label="Staff"
               value={attStaffId}
@@ -640,7 +654,7 @@ export function AttendanceVerificationPanel({
               ]}
             />
           </div>
-          <div className="sm:col-span-4">
+          <div className="sm:col-span-4 min-w-0">
             <Select
               label="Filter"
               value={attGeofence}
@@ -823,6 +837,9 @@ export function AttendanceVerificationPanel({
                   </div>
                 ) : (
                   <div className="space-y-3">
+                    <p className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-950">
+                      Overriding or reverting attendance updates payable days and attendance deductions in any draft payroll run for this month.
+                    </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <Select
                         label="Override Status"

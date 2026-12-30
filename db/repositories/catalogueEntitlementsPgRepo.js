@@ -780,8 +780,9 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     if (!ready.ready) throw createConflictError('Booking entitlement schema is not ready', 'ENTITLEMENT_SCHEMA_NOT_READY');
 
     const items = (provisionedItems || []).filter((it) => it && it.service_category !== 'dcc' && Number(it.total_qty) > 0);
-    // Retain purchase identity for DCC-only bookings as well, so retries can replay.
-    if (items.length === 0 && !pricingSnapshot?.clientIdempotencyKey) return { skipped: true, reason: 'no_credit_items' };
+    const addonItems = (addons || []).filter((ad) => ad && (ad.addonId || ad.addon_id) && Number(ad.quantity || 1) > 0);
+    // Retain purchase identity for DCC-only bookings with idempotency key or add-ons as well, so retries can replay.
+    if (items.length === 0 && addonItems.length === 0 && !pricingSnapshot?.clientIdempotencyKey) return { skipped: true, reason: 'no_credit_items' };
 
     const saleReference = `BOOKING:${booking.id}`;
     const existingSnap = await client.query(
@@ -887,6 +888,33 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
       );
     }
 
+    for (const ad of addonItems) {
+      const addonId = ad.addonId || ad.addon_id;
+      const qty = Math.max(1, Number(ad.quantity || 1));
+      const vFrom = `${startIso}T00:00:00+05:30`;
+      const endIso = toIsoDateOnly(booking.end_date);
+      const vTo = endIso ? `${endIso}T23:59:59+05:30` : defaultValidTo;
+      const accRes = await client.query(
+        `INSERT INTO public.entitlement_accounts (
+           purchase_snapshot_id, customer_id, service_id, addon_id, asset_id, entitlement_kind,
+           purchased_qty, adjusted_qty, reserved_qty, consumed_qty, expired_qty, refunded_qty, remaining_qty,
+           valid_from, valid_to, status
+         ) VALUES ($1, $2, NULL, $3, $4, 'addon_credit', $5, 0, 0, 0, 0, 0, $5, $6::timestamptz, $7::timestamptz, 'active')
+         RETURNING *`,
+        [snapshot.id, booking.customer_id, addonId, assetId, qty, vFrom, vTo]
+      );
+      const addonAccount = accRes.rows[0];
+      accounts.push(addonAccount);
+
+      await client.query(
+        `INSERT INTO public.entitlement_ledger (
+           entitlement_account_id, event_type, quantity, balance_after,
+           idempotency_key, actor, reason
+         ) VALUES ($1, 'issue', $2, $2, $3, $4, $5)`,
+        [addonAccount.id, qty, `issue:booking:${booking.id}:addon:${addonId}`, actor, 'Add-on entitlement issued with central booking']
+      );
+    }
+
     return { snapshot, accounts, idempotentReplay: false };
   }
 
@@ -897,6 +925,7 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
   async function syncBookingEntitlementEvent({
     bookingId,
     serviceId = null,
+    addonId = null,
     eventType,
     quantity = 1,
     workOccurrenceId = null,
@@ -953,14 +982,26 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
       return { synced: true, events: results };
     }
 
-    const accRes = await client.query(
-      `SELECT * FROM public.entitlement_accounts
-       WHERE purchase_snapshot_id = $1 AND ($2::uuid IS NULL OR service_id = $2::uuid)
-       ORDER BY (status = 'active') DESC,
-                created_at ASC
-       LIMIT 2`,
-      [snapshotId, serviceId || null]
-    );
+    const accRes = addonId
+      ? await client.query(
+          `SELECT * FROM public.entitlement_accounts
+           WHERE purchase_snapshot_id = $1
+             AND addon_id = $2::uuid
+             AND entitlement_kind = 'addon_credit'
+           ORDER BY (status = 'active') DESC, created_at ASC
+           LIMIT 2`,
+          [snapshotId, addonId]
+        )
+      : await client.query(
+          `SELECT * FROM public.entitlement_accounts
+           WHERE purchase_snapshot_id = $1
+             AND entitlement_kind <> 'addon_credit'
+             AND ($2::uuid IS NULL OR service_id = $2::uuid)
+           ORDER BY (status = 'active') DESC,
+                    created_at ASC
+           LIMIT 2`,
+          [snapshotId, serviceId || null]
+        );
     if (accRes.rows.length > 1) throw createConflictError('Ambiguous entitlement account for booking service', 'ENTITLEMENT_ACCOUNT_AMBIGUOUS');
     const targetAccount = accRes.rows[0];
     if (!targetAccount) {
@@ -975,7 +1016,7 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
       idempotencyKey,
       actor,
       reason,
-      consumeFromReserved: true,
+      consumeFromReserved: !addonId,
       reverseToReserved,
       client,
     });

@@ -14,6 +14,7 @@ import {
   useToast,
 } from '../../components/ui';
 import { extractIstDate, formatCurrency, formatIstDateTime, restRequest } from '../../lib/apiClient';
+import { formatBusinessStatus } from '../../lib/businessLanguage';
 import { useAuth } from '../../lib/authContext';
 
 function creditTone(status) {
@@ -349,7 +350,7 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
     {
       key: 'status',
       label: 'Pool Status',
-      render: (r) => <StatusBadge label={r.status} tone={creditTone(r.status)} />,
+      render: (r) => <StatusBadge label={formatBusinessStatus(r.status)} tone={creditTone(r.status)} />,
     },
     {
       key: 'actions',
@@ -439,7 +440,7 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
     {
       key: 'status',
       label: 'Status',
-      render: (r) => <StatusBadge label={r.status} tone={refundTone(r.status)} />,
+      render: (r) => <StatusBadge label={formatBusinessStatus(r.status)} tone={refundTone(r.status)} />,
     },
     {
       key: 'payout_reference',
@@ -747,7 +748,7 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
       >
         <div className="space-y-3">
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
-            <strong>D-13 Policy Control:</strong> Refund requests and payouts remain fail-closed (HTTP 403/409) until Owner finalizes refund thresholds, approval roles, and GST refund rules. Submitting here tests or uses authorized policy rules cleanly.
+            <strong>Refund Policy Control:</strong> Refund requests and payouts remain locked until the business owner configures refund thresholds, approval roles, and GST refund rules.
           </div>
 
           <Select

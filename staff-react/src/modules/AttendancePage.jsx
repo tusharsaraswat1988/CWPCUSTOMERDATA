@@ -252,6 +252,7 @@ export default function AttendancePage() {
 
   return (
     <div className="space-y-4">
+      <h1 className="sr-only">{t('nav.attendance')}</h1>
       <Card
         title={t('att.title')}
         subtitle={t('att.dateLabel', { date: formatStaffDateDisplay(todayDate, lang) })}

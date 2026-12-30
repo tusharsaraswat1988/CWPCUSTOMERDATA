@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, Dialog, StatusBadge, statusToneFor, useToast } from '../components/ui';
+import { Button, Card, ConfirmDialog, Dialog, StatusBadge, statusToneFor, useToast } from '../components/ui';
 import { formatCurrency, restRequest } from '../lib/apiClient';
 
 function formatPricingModelLabel(model) {
@@ -50,6 +50,7 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
   const [selectedStaffByVisit, setSelectedStaffByVisit] = useState({});
   const [reschedDateByVisit, setReschedDateByVisit] = useState({});
   const [svrStaffByReq, setSvrStaffByReq] = useState({});
+  const [cancelSvrTarget, setCancelSvrTarget] = useState(null);
   const [svrDateByReq, setSvrDateByReq] = useState({});
 
   // Create Site Visit dialog
@@ -490,11 +491,7 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
                               <Button
                                 size="xs"
                                 variant="danger"
-                                onClick={() => {
-                                  if (window.confirm(`Cancel site visit ${r.request_number}?`)) {
-                                    cancelSvrMutation.mutate(r.id);
-                                  }
-                                }}
+                                onClick={() => setCancelSvrTarget(r)}
                               >
                                 Cancel
                               </Button>
@@ -1102,6 +1099,24 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
           </div>
         </div>
       </Dialog>
+      <ConfirmDialog
+        open={Boolean(cancelSvrTarget)}
+        title="Cancel site visit request?"
+        description={
+          cancelSvrTarget
+            ? `Cancel site visit ${cancelSvrTarget.request_number || ''}? This action cannot be undone.`
+            : ''
+        }
+        confirmLabel="Cancel Visit"
+        tone="danger"
+        loading={cancelSvrMutation.isPending}
+        onClose={() => setCancelSvrTarget(null)}
+        onConfirm={() => {
+          const id = cancelSvrTarget?.id;
+          setCancelSvrTarget(null);
+          if (id) cancelSvrMutation.mutate(id);
+        }}
+      />
     </div>
   );
 }

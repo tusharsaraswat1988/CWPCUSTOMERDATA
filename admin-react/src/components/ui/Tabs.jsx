@@ -57,7 +57,7 @@ export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections', compact
                   }
             }
             className={`relative inline-flex items-center whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 ${
-              compact ? 'gap-1 px-2 py-1.5 text-[11px] font-medium' : 'gap-1.5 font-medium'
+              compact ? 'gap-1 px-2 py-1.5 text-[11px] font-medium' : 'gap-1.5 font-medium max-sm:!px-2.5 max-sm:!py-2 max-sm:!text-xs max-sm:!gap-1'
             } ${
               selected
                 ? 'border-blue-600 text-slate-900'

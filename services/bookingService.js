@@ -1348,13 +1348,27 @@ async function deallocateBookingOperationalState({
     let cancelledJobs = 0;
     if (String(targetStatus || '').toLowerCase() !== 'paused') {
       const openJobsRes = await runner.query(
-        `SELECT id FROM public.service_jobs
+        `SELECT id, slot_reservation_id FROM public.service_jobs
          WHERE booking_id = $1 AND deleted_at IS NULL
            AND status IN ('scheduled', 'assigned', 'enrolled', 'pending', 'requested', 'booked')
          FOR UPDATE`,
         [bookingId]
       );
       if (openJobsRes.rows.length > 0) {
+        const slotIds = openJobsRes.rows.map((r) => r.slot_reservation_id).filter(Boolean);
+        for (const openJob of openJobsRes.rows) {
+          await schedulingPolicyService.releaseStaffTimeReservation(runner, {
+            sourceType: 'service_job',
+            sourceId: openJob.id,
+            status: 'cancelled',
+          });
+        }
+        if (slotIds.length > 0) {
+          await runner.query(
+            `UPDATE public.slot_reservations SET status = 'released' WHERE id = ANY($1::uuid[])`,
+            [slotIds]
+          );
+        }
         await runner.query(
           `UPDATE public.service_jobs
            SET status = 'cancelled',
@@ -1786,6 +1800,31 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
       ? existingStartYmd
       : effectiveEndDate;
 
+    const invCheckRes = await client.query(
+      `SELECT id, document_number, total_amount, COALESCE(credited_amount, 0) AS credited_amount, COALESCE(written_off_amount, 0) AS written_off_amount, outstanding_balance
+       FROM public.billing_documents
+       WHERE booking_id = $1
+         AND doc_type IN ('standard_service_bill', 'tax_invoice', 'bill_of_supply')
+         AND document_status = 'issued'
+       ORDER BY created_at DESC LIMIT 1`,
+      [bookingId]
+    );
+    const issuedDoc = invCheckRes.rows[0] || null;
+    if (issuedDoc) {
+      const netInvoiceTotal = Math.max(
+        0,
+        Math.round((Number(issuedDoc.total_amount || 0) - Number(issuedDoc.credited_amount || 0) - Number(issuedDoc.written_off_amount || 0)) * 100) / 100
+      );
+      if (nextTotalAmount < netInvoiceTotal - 0.01) {
+        const err = new Error(
+          `Issued document ${issuedDoc.document_number || issuedDoc.id} has net billed total ₹${netInvoiceTotal}. Issue a Credit Note or Write-Off before reducing the booking total to ₹${nextTotalAmount}.`
+        );
+        err.statusCode = 409;
+        err.code = 'ISSUED_INVOICE_ADJUSTMENT_REQUIRED';
+        throw err;
+      }
+    }
+
     await repos.bookings.updateBooking(bookingId, {
       status: 'cancelled',
       assignedDccStaffId: null,
@@ -1793,6 +1832,20 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
       totalAmount: nextTotalAmount,
       notes: combinedNotes
     }, client);
+
+    await client.query(
+      `UPDATE public.billing_documents
+       SET document_status = 'void_draft',
+           settlement_status = 'not_applicable',
+           cancelled_amount = total_amount,
+           outstanding_balance = 0,
+           voided_by = $2,
+           voided_at = CURRENT_TIMESTAMP,
+           void_reason = $3,
+           version = version + 1
+       WHERE booking_id = $1 AND document_status = 'draft'`,
+      [bookingId, actor, reason || 'Booking cancelled']
+    );
 
     await client.query(
       `UPDATE public.booking_consumables

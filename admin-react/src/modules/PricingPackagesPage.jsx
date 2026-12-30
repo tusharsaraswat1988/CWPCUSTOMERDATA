@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'wouter';
+import { Link, useLocation, useSearch } from 'wouter';
 import { restRequest, formatCurrency } from '../lib/apiClient';
 import { useCitiesQuery } from '../lib/referenceQueries';
 import { formatIstDateDisplay } from '../lib/dateTime';
@@ -79,11 +79,21 @@ export default function PricingPackagesPage() {
   const canManageCatalogue = hasPermission('ops.bookings.manage');
   const canPublishCatalogue = hasPermission('*') || ['superadmin', 'business_unit_admin'].includes(String(user?.role || '').toLowerCase());
 
+  const [, setLocation] = useLocation();
+  const wouterSearch = useSearch();
   const [activeTab, setActiveTab] = useState(() => {
-    const raw = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : '';
-    if (raw === 'solar' || raw === 'versions' || raw === 'packages') return raw;
+    const raw = new URLSearchParams(wouterSearch || '').get('tab') || '';
+    if (raw === 'versions' || raw === 'packages') return raw;
     return 'packages';
   });
+  React.useEffect(() => {
+    const raw = new URLSearchParams(wouterSearch || '').get('tab') || '';
+    if (raw === 'solar') {
+      setLocation('/solar?tab=rate_card', { replace: true });
+      return;
+    }
+    if (raw === 'versions' || raw === 'packages') setActiveTab(raw);
+  }, [wouterSearch, setLocation]);
   const [search, setSearch] = useState('');
   const [pkgOpen, setPkgOpen] = useState(false);
   const [pkgFormError, setPkgFormError] = useState('');
@@ -575,12 +585,6 @@ export default function PricingPackagesPage() {
             { id: 'versions', label: 'Versions & Scope', icon: 'layers', badge: flattenedVersions.length },
           ]}
         />
-        <Link
-          href="/solar"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
-        >
-          Solar Rate Card &amp; AMC Plans →
-        </Link>
       </div>
 
       {activeTab === 'packages' && (

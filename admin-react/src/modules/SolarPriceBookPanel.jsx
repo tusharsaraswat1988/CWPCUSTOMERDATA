@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, Dialog, StatusBadge, useToast } from '../components/ui';
+import { Button, Card, ConfirmDialog, Dialog, StatusBadge, useToast } from '../components/ui';
 import { formatCurrency, restRequest } from '../lib/apiClient';
 
 const PLAN_TYPE_DEFAULTS = {
@@ -270,6 +270,7 @@ export default function SolarPriceBookPanel({
 
   // Editor Drawer/Dialog state
   const [editorOpen, setEditorOpen] = useState(false);
+  const [deleteDraftTarget, setDeleteDraftTarget] = useState(null);
   const [editorTarget, setEditorTarget] = useState(null); // { item, versionId, versionNumber, copiedFromVersionId }
   const [planForm, setPlanForm] = useState(() => mapVersionToForm(null, 'packages'));
   const [slabs, setSlabs] = useState(() => mapRowsToSlabs([]));
@@ -815,11 +816,7 @@ export default function SolarPriceBookPanel({
                               size="xs"
                               variant="danger"
                               loading={deleteDraftMutation.isPending && deleteDraftMutation.variables?.versionId === version.id}
-                              onClick={() => {
-                                if (window.confirm(`Delete v${version.version_number || 1} Draft for "${item.name}"? Live rates safe rahenge.`)) {
-                                  deleteDraftMutation.mutate({ kind: item.kind, versionId: version.id });
-                                }
-                              }}
+                              onClick={() => setDeleteDraftTarget({ kind: item.kind, versionId: version.id, versionNumber: version.version_number || 1, itemName: item.name })}
                             >
                               Delete
                             </Button>
@@ -1429,6 +1426,25 @@ export default function SolarPriceBookPanel({
           </div>
         </div>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(deleteDraftTarget)}
+        title="Delete draft version?"
+        description={
+          deleteDraftTarget
+            ? `Delete draft v${deleteDraftTarget.versionNumber} for "${deleteDraftTarget.itemName}"? Currently published live rates will remain unchanged.`
+            : ''
+        }
+        confirmLabel="Delete Draft"
+        tone="danger"
+        loading={deleteDraftMutation.isPending}
+        onClose={() => setDeleteDraftTarget(null)}
+        onConfirm={() => {
+          const target = deleteDraftTarget;
+          setDeleteDraftTarget(null);
+          if (target) deleteDraftMutation.mutate({ kind: target.kind, versionId: target.versionId });
+        }}
+      />
     </div>
   );
 }

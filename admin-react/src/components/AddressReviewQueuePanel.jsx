@@ -1,9 +1,8 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'wouter';
-import { MapPin, AlertTriangle, RefreshCw } from 'lucide-react';
 import { restRequest } from '../lib/apiClient';
-import { Button, StatusBadge } from './ui';
+import { AppIcon, Button, StatusBadge } from './ui';
 
 const FILTERS = [
   { id: 'review', label: 'Needs Address Review' },
@@ -37,15 +36,15 @@ export function AddressReviewQueuePanel() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-            <MapPin className="w-4 h-4 text-amber-600" />
+            <AppIcon name="pin_drop" size={16} className="text-amber-600" />
             Address Serviceability Review Queue
           </h3>
           <p className="text-xs text-slate-500">
             Remediate incomplete addresses, missing zones, or missing GPS pins. Existing contracts remain active.
           </p>
         </div>
-        <Button size="sm" variant="secondary" onClick={() => q.refetch()} disabled={q.isFetching}>
-          <RefreshCw className="w-3.5 h-3.5 mr-1" /> Refresh
+        <Button size="sm" variant="secondary" icon="refresh" onClick={() => q.refetch()} loading={q.isFetching}>
+          Refresh
         </Button>
       </div>
 
@@ -85,8 +84,8 @@ export function AddressReviewQueuePanel() {
                 </div>
                 <div className="text-slate-600 mt-0.5 break-words">{loc.label ? `${loc.label}: ` : ''}{loc.address_text || 'Address text empty'}</div>
               </div>
-              <Link href={`/customers?customerId=${encodeURIComponent(loc.customer_id)}&tab=overview`} className="text-blue-700 hover:underline shrink-0 inline-flex items-center gap-1">
-                <AlertTriangle className="w-3 h-3" /> Edit Address
+              <Link href={`/customers?customerId=${encodeURIComponent(loc.customer_id)}&tab=overview`} className="text-blue-700 hover:underline shrink-0 inline-flex items-center gap-1 min-h-8">
+                <AppIcon name="warning" size={13} /> Edit Address
               </Link>
             </div>
           ))}

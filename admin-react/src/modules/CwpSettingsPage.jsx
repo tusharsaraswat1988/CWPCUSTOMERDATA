@@ -1,17 +1,19 @@
 import AppBrandingPanel from './AppBrandingPanel';
-import PayrollPage from "./PayrollPage";
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'wouter';
+import { Link, useSearch } from 'wouter';
 import { restRequest } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
-import { AppIcon, Button, Card, Input, Select, StatusBadge, useToast } from '../components/ui';
+import { useTheme } from '../lib/themeContext';
+import { AppIcon, Button, Card, Input, LoadingState, Select, StatusBadge, useToast } from '../components/ui';
 import { DependencyErrorBanner } from '../components/OperationalStatePanel';
-import { BillingSettingsTab } from './billing/BillingSettingsTab';
-import { ReceivingAccountsTab } from './billing/ReceivingAccountsTab';
-import ShiftDefinitionsPanel from './ShiftDefinitionsPanel';
-import GeofenceConfigTab from './GeofenceConfigTab';
-import { CalendarSettingsPanel } from './CalendarSettingsPanel';
+
+const PayrollPage = lazy(() => import('./PayrollPage'));
+const BillingSettingsTab = lazy(() => import('./billing/BillingSettingsTab').then((m) => ({ default: m.BillingSettingsTab })));
+const ReceivingAccountsTab = lazy(() => import('./billing/ReceivingAccountsTab').then((m) => ({ default: m.ReceivingAccountsTab })));
+const ShiftDefinitionsPanel = lazy(() => import('./ShiftDefinitionsPanel'));
+const GeofenceConfigTab = lazy(() => import('./GeofenceConfigTab'));
+const CalendarSettingsPanel = lazy(() => import('./CalendarSettingsPanel').then((m) => ({ default: m.CalendarSettingsPanel })));
 
 const SETTINGS_GROUPS = [
  {group:'Application',items:[{id:'branding',label:'App Branding',icon:'image',summary:'Application logos and icons',keywords:'logo icon branding',permission:['admin.users.manage']}]},
@@ -137,6 +139,7 @@ function SummaryRow({ label, value, tone = 'neutral', hint }) {
 
 export default function CwpSettingsPage() {
   const { hasPermission, user } = useAuth();
+  const { mode: themeMode, systemTheme, setMode: setThemeMode } = useTheme();
   const canSee = item => item.id === "branding" ? user?.isSuperadmin === true : hasPermission(item.permission);
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -150,12 +153,18 @@ export default function CwpSettingsPage() {
     [hasPermission,user]
   );
 
+  const wouterSearch = useSearch();
   const [activeSection, setActiveSection] = useState(() => {
-    const raw = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('section') : '';
+    const raw = new URLSearchParams(wouterSearch || '').get('section') || '';
     if (raw === 'access') return 'business';
     if (raw && ALL_ITEMS.some((i) => i.id === raw)) return raw;
     return 'business';
   });
+  useEffect(() => {
+    const raw = new URLSearchParams(wouterSearch || '').get('section') || '';
+    if (raw === 'access') setActiveSection('business');
+    else if (raw && ALL_ITEMS.some((i) => i.id === raw)) setActiveSection(raw);
+  }, [wouterSearch]);
 
   const effectiveSection = useMemo(() => {
     if (visibleItems.some((i) => i.id === activeSection)) return activeSection;
@@ -172,7 +181,7 @@ export default function CwpSettingsPage() {
           (!q || `${item.label} ${item.summary} ${item.keywords}`.toLowerCase().includes(q))
       ),
     })).filter((g) => g.items.length > 0);
-  }, [hasPermission, search]);
+  }, [hasPermission, user?.isSuperadmin, search]);
 
   const canManageGst = hasPermission('finance.gst.policy.manage');
   const canViewBilling = canManageGst || hasPermission('finance.ar.view');
@@ -296,8 +305,8 @@ export default function CwpSettingsPage() {
         <p className="text-xs text-slate-600">
           One canonical place for reusable business rules. Daily transactions stay in their operational workspaces.
         </p>
-        <div className="flex items-center gap-2">
-          <div className="w-60">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="flex-1 min-w-[180px] sm:w-60 sm:flex-none">
             <Input
               leadingIcon="search"
               placeholder="Search settings..."
@@ -374,8 +383,57 @@ export default function CwpSettingsPage() {
             />
           ) : null}
 
-          {/* 1. Business & Branches */}
-          {effectiveSection === 'branding' ? <AppBrandingPanel/> : null}
+          {/* 1. Branding & Appearance */}
+          {effectiveSection === 'branding' ? (
+            <div className="space-y-4">
+              <Card
+                title="Portal Appearance"
+                subtitle="Choose Light, Dark, or follow your device color preference"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-slate-600">
+                    Current appearance:{' '}
+                    <strong className="text-[var(--cwp-ink)]">
+                      {themeMode === 'system'
+                        ? `Automatic (${systemTheme === 'dark' ? 'Dark' : 'Light'})`
+                        : themeMode === 'dark'
+                          ? 'Dark'
+                          : 'Light'}
+                    </strong>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Admin Portal Appearance"
+                    className="inline-flex p-1 rounded-xl border border-[var(--cwp-border)] bg-[var(--cwp-surface-elevated)] gap-1"
+                  >
+                    {[
+                      { id: 'system', label: 'System' },
+                      { id: 'light', label: 'Light' },
+                      { id: 'dark', label: 'Dark' },
+                    ].map((opt) => {
+                      const active = themeMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setThemeMode(opt.id)}
+                          className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#05EAF5] text-[#0E141B]'
+                              : 'text-slate-600 hover:text-[var(--cwp-ink)]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </Card>
+              <AppBrandingPanel />
+            </div>
+          ) : null}
           {effectiveSection === 'business' ? (
             <Card
               title="Business & Branches"
@@ -438,13 +496,13 @@ export default function CwpSettingsPage() {
               <div className="divide-y divide-slate-100">
                 <SummaryRow
                   label="Customer Phone Identity"
-                  hint="Permanent normalized 10-digit Indian mobile identity (migration 078)"
+                  hint="Permanent normalized 10-digit Indian mobile identity"
                   value="Permanent & Unique"
                   tone="success"
                 />
                 <SummaryRow
                   label="Duplicate Customer Merge"
-                  hint="Retired to preserve canonical customer history (migration 077)"
+                  hint="Retired to preserve customer history"
                   value="Retired (Archive Instead)"
                   tone="neutral"
                 />
@@ -492,7 +550,7 @@ export default function CwpSettingsPage() {
                   tone="success"
                 />
                 <SummaryRow
-                  label="Staff App Payroll Isolation (D-18)"
+                  label="Staff App Payroll Isolation"
                   hint="Field staff never see salary, compensation, or payroll endpoints"
                   value="Enforced Server-Side"
                   tone="success"
@@ -511,8 +569,8 @@ export default function CwpSettingsPage() {
           {effectiveSection === 'attendance' ? (
             canManageAttendance ? (
               <div className="space-y-4">
-                <ShiftDefinitionsPanel />
-                <GeofenceConfigTab />
+                <Suspense fallback={<LoadingState rows={3} label="Loading shift definitions..." />}><ShiftDefinitionsPanel /></Suspense>
+                <Suspense fallback={<LoadingState rows={3} label="Loading geofence rules..." />}><GeofenceConfigTab /></Suspense>
               </div>
             ) : (
               <Card title="Attendance & Shifts" subtitle="Restricted">
@@ -545,7 +603,7 @@ export default function CwpSettingsPage() {
                       tone={rules.length > 0 ? 'success' : 'warning'}
                     />
                     <SummaryRow
-                      label="Missing Shift Handling (OD-ATT-02)"
+                      label="Missing Shift Handling"
                       hint="Days without configured shifts fail closed and never auto-deduct"
                       value="Flagged for Review (0.0)"
                       tone="info"
@@ -557,7 +615,7 @@ export default function CwpSettingsPage() {
                       tone={activeAttPolicy.isConfigured ? 'success' : 'warning'}
                     />
                     <SummaryRow
-                      label="Fuel Allowance Policy (D-10)"
+                      label="Fuel Allowance Policy"
                       hint={`${payrollPolicyQuery.data?.pendingFuelCount || 0} claim(s) awaiting review`}
                       value={payrollPolicyQuery.data?.fuelConfigured ? 'Configured' : 'Pending Approval'}
                       tone={payrollPolicyQuery.data?.fuelConfigured ? 'success' : 'warning'}
@@ -572,7 +630,7 @@ export default function CwpSettingsPage() {
             )
           ) : null}
 
-          {effectiveSection === 'salary' && canViewPayroll ? <PayrollPage settingsMode /> : null}
+          {effectiveSection === 'salary' && canViewPayroll ? <Suspense fallback={<LoadingState rows={4} label="Loading compensation policy..." />}><PayrollPage settingsMode /></Suspense> : null}
 
           {/* 6. Training */}
           {effectiveSection === 'training' ? (
@@ -604,7 +662,7 @@ export default function CwpSettingsPage() {
                   />
                   <SummaryRow
                     label="Configured Paid/Stipend Rules"
-                    hint="Owner decision D-09 governs stipends and eligibility"
+                    hint="Owner-approved policy governs stipends and eligibility"
                     value={canViewPayroll ? `${trainingRulesCount} active` : 'Restricted'}
                     tone={canViewPayroll ? (trainingRulesCount > 0 ? 'success' : 'warning') : 'neutral'}
                   />
@@ -634,7 +692,9 @@ export default function CwpSettingsPage() {
                     />
                   </div>
                 </div>
+                <Suspense fallback={<LoadingState rows={4} label="Loading billing settings..." />}>
                 <BillingSettingsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
+                </Suspense>
               </div>
             ) : (
               <Card title="Billing & Invoicing" subtitle="Restricted">
@@ -664,11 +724,13 @@ export default function CwpSettingsPage() {
                     />
                   </div>
                 </div>
+                <Suspense fallback={<LoadingState rows={4} label="Loading receiving accounts..." />}>
                 <ReceivingAccountsTab
                   businessUnitId={businessUnitId}
                   businessUnits={businessUnits}
                   canManage={canManageGst}
                 />
+                </Suspense>
               </div>
             ) : (
               <Card title="Payments & Accounts" subtitle="Restricted">
@@ -680,7 +742,7 @@ export default function CwpSettingsPage() {
           {/* 9. Booking & Operations */}
           {effectiveSection === 'operations' ? (
             <div className="space-y-4">
-              <CalendarSettingsPanel />
+              <Suspense fallback={<LoadingState rows={4} label="Loading calendar settings..." />}><CalendarSettingsPanel /></Suspense>
               <Card
                 title="Operational Auto-Verification"
                 subtitle="Hours after job completion before eligible items enter auto-review"
