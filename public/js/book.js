@@ -22,6 +22,7 @@
     turnstileWidgetId: null,
     idempotencyKey: generateIdempotencyKey(),
     submitting: false,
+    step: 1,
     campaign: extractCampaignParams(),
     map: {
       loaded: false,
@@ -98,7 +99,7 @@
     if (!banner) return;
     banner.textContent = msg || '';
     banner.hidden = !msg;
-    if (msg) banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (msg) { banner.focus({ preventScroll: true }); banner.scrollIntoView({ block: 'nearest' }); }
   }
 
   function showComingSoonToast(cityName) {
@@ -725,7 +726,7 @@
      Turnstile Loading (only when configured)
      ======================================================================== */
   function initTurnstile(siteKey) {
-    if (!siteKey) return;
+    if (!siteKey || state.step !== 3) return;
     const container = $('turnstileWidget');
     if (!container) return;
     container.hidden = false;
@@ -735,6 +736,7 @@
       state.turnstileWidgetId = window.turnstile.render(container, {
         sitekey: siteKey,
         theme: 'light',
+        size: 'flexible',
         action: 'public_service_enquiry',
         callback: (token) => { state.turnstileToken = token || ''; },
         'expired-callback': () => { state.turnstileToken = ''; },
@@ -746,7 +748,10 @@
       renderWidget();
       return;
     }
+    if (document.querySelector('script[data-enq-turnstile]')) return;
     const script = document.createElement('script');
+    script.dataset.enqTurnstile = 'true';
+    script.onerror = () => { script.remove(); $('enqSubmitStatus').textContent = 'Security verification could not load. Please retry.'; };
     script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
     script.async = true;
     script.defer = true;
@@ -796,90 +801,123 @@
   /* ========================================================================
      Form Validation & Submission
      ======================================================================== */
-  function validateForm() {
+  function showStep(step, { focus = true } = {}) {
+    state.step = Math.max(1, Math.min(3, step));
+    document.querySelectorAll('[data-enq-step]').forEach(el => {
+      el.hidden = Number(el.dataset.enqStep) !== state.step;
+    });
+    document.querySelectorAll('[data-enq-progress]').forEach(el => {
+      const n = Number(el.dataset.enqProgress);
+      el.classList.toggle('is-complete', n < state.step);
+      if (n === state.step) el.setAttribute('aria-current', 'step');
+      else el.removeAttribute('aria-current');
+    });
+    $('enqJourney').hidden = false;
+    $('enqStepNav').hidden = false;
+    $('enqBackBtn').hidden = state.step === 1;
+    $('enqNextBtn').hidden = state.step === 3;
+    $('enqStepStatus').textContent = 'Step ' + state.step + ' of 3: ' + ['Service', 'Contact', 'Location and preferences'][state.step - 1];
+    if (focus) {
+      const legend = document.querySelector('[data-enq-step="' + state.step + '"] legend');
+      if (legend) {
+        legend.setAttribute('tabindex', '-1');
+        legend.focus({ preventScroll: true });
+        legend.scrollIntoView({ block: 'start' });
+      }
+    }
+    if (state.step === 3 && state.config?.security?.turnstileSiteKey) {
+      initTurnstile(state.config.security.turnstileSiteKey);
+    }
+  }
+
+  function validateForm(onlyStep = null) {
     let valid = true;
     let firstInvalid = null;
     showBannerError('');
 
-    if (!state.selectedService || !['car', 'solar', 'both'].includes(state.selectedService)) {
-      setFieldError('errServiceChoice', null, 'Please select Car Care, Solar Care, or Both.');
-      valid = false;
-      firstInvalid = firstInvalid || $('serviceCategoryFieldset');
-    } else {
-      setFieldError('errServiceChoice', null, '');
-    }
-
-    const nameEl = $('enqName');
-    const nameVal = (nameEl?.value || '').trim();
-    if (!nameVal || nameVal.length < 2) {
-      setFieldError('errName', nameEl, 'Please enter your full name (at least 2 characters).');
-      valid = false;
-      firstInvalid = firstInvalid || nameEl;
-    } else {
-      setFieldError('errName', nameEl, '');
-    }
-
-    const phoneEl = $('enqPhone');
-    const phoneRaw = (phoneEl?.value || '').trim();
-    if (!phoneRaw || !isValidIndianMobile(phoneRaw)) {
-      setFieldError('errPhone', phoneEl, 'Please enter a valid 10-digit Indian mobile number.');
-      valid = false;
-      firstInvalid = firstInvalid || phoneEl;
-    } else {
-      setFieldError('errPhone', phoneEl, '');
-    }
-
-    const emailEl = $('enqEmail');
-    const emailVal = (emailEl?.value || '').trim();
-    if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
-      setFieldError('errEmail', emailEl, 'Please enter a valid email address.');
-      valid = false;
-      firstInvalid = firstInvalid || emailEl;
-    } else {
-      setFieldError('errEmail', emailEl, '');
-    }
-
-    // Reject unrecognised typed city text instead of saving garbage
-    const cityInput = $('enqCityInput');
-    const cityText = (cityInput?.value || '').trim();
-    if (cityText && (!state.selectedCity || cityText !== state.selectedCity.displayLabel)) {
-      setFieldError('errCity', cityInput, 'Please pick a city from the suggestions or clear the city field.');
-      valid = false;
-      firstInvalid = firstInvalid || cityInput;
-    } else {
-      setFieldError('errCity', cityInput, '');
-    }
-
-    // Optional Solar numeric validation only when shown & non-empty
-    const wantsSolar = state.selectedService === 'solar' || state.selectedService === 'both';
-    const panelEl = $('enqPanelCount');
-    const kwEl = $('enqKwLoad');
-    setFieldError('errPanelCount', panelEl, '');
-    setFieldError('errKwLoad', kwEl, '');
-    if (wantsSolar) {
-      const pRaw = (panelEl?.value || '').trim();
-      if (pRaw !== '') {
-        const pNum = Number(pRaw);
-        if (!Number.isInteger(pNum) || pNum < 1) {
-          setFieldError('errPanelCount', panelEl, 'Enter a whole number of panels (at least 1).');
-          valid = false;
-          firstInvalid = firstInvalid || panelEl;
-        }
+    if (onlyStep === null || onlyStep === 1) {
+      if (!state.selectedService || !['car', 'solar', 'both'].includes(state.selectedService)) {
+        setFieldError('errServiceChoice', null, 'Please select Car Care, Solar Care, or Both.');
+        valid = false;
+        firstInvalid = firstInvalid || document.querySelector('input[name="serviceChoice"]');
+      } else {
+        setFieldError('errServiceChoice', null, '');
       }
-      const kRaw = (kwEl?.value || '').trim();
-      if (kRaw !== '') {
-        const kNum = Number(kRaw);
-        if (!Number.isFinite(kNum) || kNum <= 0) {
-          setFieldError('errKwLoad', kwEl, 'Enter a valid capacity in kW (greater than 0).');
-          valid = false;
-          firstInvalid = firstInvalid || kwEl;
+      // Optional Solar numeric validation only when shown & non-empty
+      const wantsSolar = state.selectedService === 'solar' || state.selectedService === 'both';
+      const panelEl = $('enqPanelCount');
+      const kwEl = $('enqKwLoad');
+      setFieldError('errPanelCount', panelEl, '');
+      setFieldError('errKwLoad', kwEl, '');
+      if (wantsSolar) {
+        const pRaw = (panelEl?.value || '').trim();
+        if (pRaw !== '' || panelEl?.validity.badInput) {
+          const pNum = Number(pRaw);
+          if (!Number.isInteger(pNum) || pNum < 1 || pNum > 100000 || panelEl.validity.badInput) {
+            setFieldError('errPanelCount', panelEl, 'Enter a whole number of panels from 1 to 100,000.');
+            valid = false;
+            firstInvalid = firstInvalid || panelEl;
+          }
+        }
+        const kRaw = (kwEl?.value || '').trim();
+        if (kRaw !== '' || kwEl?.validity.badInput) {
+          const kNum = Number(kRaw);
+          if (!Number.isFinite(kNum) || kNum < 0.1 || kNum > 100000 || kwEl.validity.badInput) {
+            setFieldError('errKwLoad', kwEl, 'Enter a capacity from 0.1 to 100,000 kW.');
+            valid = false;
+            firstInvalid = firstInvalid || kwEl;
+          }
         }
       }
     }
-
+    if (onlyStep === null || onlyStep === 2) {
+      const nameEl = $('enqName');
+      const nameVal = (nameEl?.value || '').trim();
+      if (!nameVal || nameVal.length < 2) {
+        setFieldError('errName', nameEl, 'Please enter your full name (at least 2 characters).');
+        valid = false;
+        firstInvalid = firstInvalid || nameEl;
+      } else {
+        setFieldError('errName', nameEl, '');
+      }
+  
+      const phoneEl = $('enqPhone');
+      const phoneRaw = (phoneEl?.value || '').trim();
+      if (!phoneRaw || !isValidIndianMobile(phoneRaw)) {
+        setFieldError('errPhone', phoneEl, 'Please enter a valid 10-digit Indian mobile number.');
+        valid = false;
+        firstInvalid = firstInvalid || phoneEl;
+      } else {
+        setFieldError('errPhone', phoneEl, '');
+      }
+  
+      const emailEl = $('enqEmail');
+      const emailVal = (emailEl?.value || '').trim();
+      if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
+        setFieldError('errEmail', emailEl, 'Please enter a valid email address.');
+        valid = false;
+        firstInvalid = firstInvalid || emailEl;
+      } else {
+        setFieldError('errEmail', emailEl, '');
+      }
+    }
+    if (onlyStep === null || onlyStep === 3) {
+      // Reject unrecognised typed city text instead of saving garbage
+      const cityInput = $('enqCityInput');
+      const cityText = (cityInput?.value || '').trim();
+      if (cityText && (!state.selectedCity || cityText !== state.selectedCity.displayLabel)) {
+        setFieldError('errCity', cityInput, 'Please pick a city from the suggestions or clear the city field.');
+        valid = false;
+        firstInvalid = firstInvalid || cityInput;
+      } else {
+        setFieldError('errCity', cityInput, '');
+      }
+    }
     if (firstInvalid && typeof firstInvalid.focus === 'function') {
-      firstInvalid.focus();
-      firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const step = Number(firstInvalid.closest('[data-enq-step]')?.dataset.enqStep);
+      if (step && step !== state.step) showStep(step, { focus: false });
+      firstInvalid.focus({ preventScroll: true });
+      firstInvalid.scrollIntoView({ block: 'center' });
     }
     return valid;
   }
@@ -982,15 +1020,34 @@
       };
     }
 
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    titleEl?.focus({ preventScroll: true });
+    success?.scrollIntoView({ block: 'start' });
   }
 
   async function handleSubmit(e) {
     e.preventDefault();
     if (state.submitting) return;
+    if (state.step < 3) {
+      if (validateForm(state.step)) showStep(state.step + 1);
+      return;
+    }
     if (!validateForm()) return;
+    if (state.map.gpsBusy || (!$('enqMapPanel').hidden && state.map.pendingPin)) {
+      showBannerError('Please confirm or skip your map location before submitting.');
+      return;
+    }
+    if (state.config?.security?.turnstileSiteKey && !state.turnstileToken) {
+      initTurnstile(state.config.security.turnstileSiteKey);
+      showBannerError('Please complete the security verification before submitting.');
+      return;
+    }
 
     state.submitting = true;
+    const form = $('enquiryForm');
+    form.setAttribute('aria-busy', 'true');
+    $('enqBackBtn').disabled = true;
+    document.querySelector('[data-enq-step="3"]').inert = true;
+    $('enqSubmitStatus').textContent = 'Sending your enquiry. Please keep this page open.';
     const submitBtn = $('enqSubmitBtn');
     const origText = submitBtn ? submitBtn.textContent : 'Submit Service Enquiry';
     if (submitBtn) {
@@ -1006,8 +1063,8 @@
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.success !== true || !json.data?.enquiry) {
-        const msg = json?.error?.message || json?.error || 'Could not submit your enquiry. Your details are saved — please retry.';
-        showBannerError(msg);
+        const msg = json?.error?.message || json?.error || 'Could not confirm your enquiry. Your details are still on this page — please retry.';
+        showBannerError(typeof msg === 'string' ? msg : 'Could not confirm your enquiry. Please retry.');
         if (json?.error?.code === 'CAPTCHA_INVALID' || json?.error?.code === 'CAPTCHA_REPLAY' || json?.error?.code === 'CAPTCHA_REQUIRED') {
           if (window.turnstile && state.turnstileWidgetId !== null) {
             window.turnstile.reset(state.turnstileWidgetId);
@@ -1023,6 +1080,10 @@
       showBannerError('Network error. Your details are still on screen — please retry submitting.');
     } finally {
       state.submitting = false;
+      form.removeAttribute('aria-busy');
+      $('enqBackBtn').disabled = false;
+      document.querySelector('[data-enq-step="3"]').inert = false;
+      $('enqSubmitStatus').textContent = '';
       if (submitBtn) {
         submitBtn.disabled = false;
         submitBtn.textContent = origText;
@@ -1057,7 +1118,7 @@
     }
     $('enqSuccessView').hidden = true;
     $('enquiryForm').hidden = false;
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    showStep(1);
   }
 
   function bindEvents() {
@@ -1190,6 +1251,13 @@
       if (!isOther && otherSourceInput) otherSourceInput.value = '';
     });
 
+    // Step navigation keeps the original controls mounted and values intact.
+    $('enqNextBtn')?.addEventListener('click', () => {
+      if (!state.submitting && validateForm(state.step)) showStep(state.step + 1);
+    });
+    $('enqBackBtn')?.addEventListener('click', () => {
+      if (!state.submitting) { showBannerError(''); showStep(state.step - 1); }
+    });
     // Submit & Done
     $('enquiryForm')?.addEventListener('submit', handleSubmit);
     $('successDoneBtn')?.addEventListener('click', resetFormForNewEnquiry);
@@ -1197,6 +1265,7 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     bindEvents();
+    showStep(1, { focus: false });
     if (state.campaign.preselectedService) {
       selectService(state.campaign.preselectedService);
     }
