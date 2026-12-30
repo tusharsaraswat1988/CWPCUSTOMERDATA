@@ -32,6 +32,7 @@ export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss()],
   define: {
+    __CWP_API_BASE_URL__: JSON.stringify(apiBaseUrl),
     'import.meta.env.VITE_API_BASE_URL': JSON.stringify(apiBaseUrl),
     'import.meta.env.VITE_ANDROID_ENV': JSON.stringify(androidEnv),
     'import.meta.env.VITE_IS_ANDROID_CONTAINER': JSON.stringify('true'),

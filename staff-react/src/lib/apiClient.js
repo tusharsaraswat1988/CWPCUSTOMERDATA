@@ -7,15 +7,17 @@
  */
 
 import { getCurrentIstDate, formatIstTime as formatIstTimeCore } from './dateTime';
-import { getPlatformName } from './platform';
+import { getPlatformName, isNativeContainer } from './platform';
 
 const CONFIGURED_API_BASE = (() => {
   try {
-    const env = /** @type {any} */ (import.meta)?.env;
-    const raw = (env && env.VITE_API_BASE_URL) || '';
-    return String(raw).trim().replace(/\/+$/, '');
-  } catch {
+    // @ts-ignore injected by vite.staff.android.config.js
+    const injected = typeof __CWP_API_BASE_URL__ !== 'undefined' ? String(__CWP_API_BASE_URL__).trim() : '';
+    if (injected) return injected.replace(/\/+$/, '');
+    if (isNativeContainer()) return 'https://cwpdetailers.in';
     return '';
+  } catch {
+    return isNativeContainer() ? 'https://cwpdetailers.in' : '';
   }
 })();
 
