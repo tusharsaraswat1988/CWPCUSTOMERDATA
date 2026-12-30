@@ -171,6 +171,7 @@ export default function ProfilePage() {
             </div>
             <Input
               label={t('prof.notesEvidence')}
+              enterKeyHint="done"
               placeholder={t('prof.notesPlaceholder')}
               value={claimNotes}
               onChange={(e) => setClaimNotes(e.target.value)}

@@ -1,5 +1,5 @@
 import BrandLogo from '../lib/BrandLogo';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
 import { isNativeContainer } from '../lib/platform';
@@ -14,6 +14,7 @@ export function StaffLoginGate() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const pinInputRef = useRef(null);
 
   function mapLoginError(res) {
     const code = res?.code;
@@ -74,22 +75,22 @@ export function StaffLoginGate() {
 
   return (
     <main className="cwp-staff-login min-h-dvh bg-[var(--cwp-surface)] flex flex-col">
-      <header className="bg-[#0E141B] text-white px-5 pt-3 pb-7">
+      <header className="cwp-login-header bg-[#0E141B] text-white px-5 pt-3 pb-6 transition-[padding] duration-150">
         <div className="max-w-sm mx-auto">
           <div className="flex justify-end">
             <div className="inline-flex rounded-xl border border-slate-600 p-0.5 text-sm font-semibold">
-              {['en','hi'].map(l=><button key={l} type="button" disabled={submitting} onClick={()=>{setLang(l);setError('')}} aria-pressed={lang===l} className={'min-h-12 px-3 rounded-lg '+(lang===l?'bg-white text-[#0E141B]':'text-slate-200')}>{l==='en'?'English':'हिन्दी'}</button>)}
+              {['en','hi'].map(l=><button key={l} type="button" disabled={submitting} onClick={()=>{setLang(l);setError('')}} aria-pressed={lang===l} className={'min-h-10 px-3 rounded-lg '+(lang===l?'bg-white text-[#0E141B]':'text-slate-200')}>{l==='en'?'English':'हिन्दी'}</button>)}
             </div>
           </div>
-          <div className="flex items-center gap-3 mt-3">
-            <BrandLogo darkSurface slot="loginLogo" alt="CWP Detailers" className="size-14 rounded-xl object-contain shrink-0"/>
-            <div><h1 className="text-2xl font-bold leading-tight">{t('login.title')}</h1><p className="mt-1 text-sm text-slate-300">{t('login.brandLine')}</p></div>
+          <div className="cwp-login-brand flex items-center gap-3 mt-2.5">
+            <BrandLogo darkSurface slot="loginLogo" alt="CWP Detailers" className="cwp-login-logo size-12 rounded-xl object-contain shrink-0 transition-all duration-150"/>
+            <div><h1 className="text-xl font-bold leading-tight">{t('login.title')}</h1><p className="mt-0.5 text-xs text-slate-300">{t('login.brandLine')}</p></div>
           </div>
         </div>
       </header>
-      <section className="w-full max-w-sm mx-auto flex-1 px-5 py-6">
+      <section className="w-full max-w-sm mx-auto flex-1 px-5 py-5">
         <h2 className="text-xl font-bold text-slate-900">{t('login.welcome')}</h2>
-        <p className="text-sm leading-relaxed text-slate-600 mt-1 mb-5">{t('login.subtitle')}</p>
+        <p className="cwp-login-subtitle text-sm leading-relaxed text-slate-600 mt-1 mb-5">{t('login.subtitle')}</p>
         {authState === 'service_unavailable' ? (
           <div role="alert" className="mb-4 p-3 rounded-xl border border-amber-200 bg-amber-50 text-sm text-amber-950 space-y-2">
             <p>{error || t('login.serviceUnavailable')}</p>
@@ -105,16 +106,56 @@ export function StaffLoginGate() {
         <form noValidate onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label htmlFor="staff-mobile" className="block text-sm font-semibold text-slate-800 mb-1.5">{t('login.mobileLabel')}</label>
-            <div className="flex items-center min-h-12 bg-slate-50 border border-slate-300 rounded-xl focus-within:ring-2 focus-within:ring-sky-600">
-              <span className="pl-3 pr-3 text-sm font-semibold text-slate-700 border-r border-slate-300">+91</span>
-              <input id="staff-mobile" name="phone" type="tel" inputMode="numeric" pattern="[0-9]*" maxLength={10} enterKeyHint="next" autoComplete="tel-national" required disabled={submitting} value={phone} onChange={e=>{const digits=e.target.value.replace(/\D/g,'');setPhone(digits.length===12&&digits.startsWith('91')?digits.slice(2):digits.slice(0,10));setError('')}} placeholder={t('login.mobilePlaceholder')} className="min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none"/>
+            <div className="flex items-center min-h-12 bg-slate-50 border border-slate-300 rounded-xl transition-shadow focus-within:border-[#1D65B7] focus-within:ring-2 focus-within:ring-[#1D65B7]/30">
+              <span className="pl-3 pr-3 text-sm font-semibold text-slate-700 border-r border-slate-300 select-none shrink-0">+91</span>
+              <input
+                id="staff-mobile"
+                name="phone"
+                type="tel"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={10}
+                enterKeyHint="next"
+                autoComplete="tel-national"
+                required
+                disabled={submitting}
+                value={phone}
+                onChange={e=>{const digits=e.target.value.replace(/\D/g,'');setPhone(digits.length===12&&digits.startsWith('91')?digits.slice(2):digits.slice(0,10));setError('')}}
+                onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();pinInputRef.current?.focus();}}}
+                placeholder={t('login.mobilePlaceholder')}
+                className="min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none focus:outline-none focus-visible:outline-none"
+              />
             </div>
           </div>
           <div>
             <label htmlFor="staff-pin" className="block text-sm font-semibold text-slate-800 mb-1.5">{t('login.pinLabel')}</label>
-            <div className="flex items-center min-h-12 bg-slate-50 border border-slate-300 rounded-xl focus-within:ring-2 focus-within:ring-sky-600">
-              <input id="staff-pin" name="pin" type="tel" inputMode="numeric" pattern="[0-9]*" maxLength={6} enterKeyHint="go" autoComplete="one-time-code" required disabled={submitting} value={pin} onChange={e=>{setPin(e.target.value.replace(/\D/g,'').slice(0,6));setError('')}} placeholder={t('login.pinPlaceholder')} className={'min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none'+(showPin?'':' cwp-pin-masked')}/>
-              <button type="button" aria-label={showPin?t('login.hidePin'):t('login.showPin')} aria-pressed={showPin} onClick={()=>setShowPin(v=>!v)} className="size-12 shrink-0 flex items-center justify-center text-slate-600"><span className="material-symbols-outlined" aria-hidden="true">{showPin?'visibility_off':'visibility'}</span></button>
+            <div className="flex items-center min-h-12 bg-slate-50 border border-slate-300 rounded-xl transition-shadow focus-within:border-[#1D65B7] focus-within:ring-2 focus-within:ring-[#1D65B7]/30">
+              <input
+                ref={pinInputRef}
+                id="staff-pin"
+                name="pin"
+                type={showPin ? 'text' : 'password'}
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={6}
+                enterKeyHint="done"
+                autoComplete="current-password"
+                required
+                disabled={submitting}
+                value={pin}
+                onChange={e=>{setPin(e.target.value.replace(/\D/g,'').slice(0,6));setError('')}}
+                placeholder={t('login.pinPlaceholder')}
+                className="min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none focus:outline-none focus-visible:outline-none"
+              />
+              <button
+                type="button"
+                aria-label={showPin?t('login.hidePin'):t('login.showPin')}
+                aria-pressed={showPin}
+                onClick={()=>setShowPin(v=>!v)}
+                className="size-12 shrink-0 flex items-center justify-center text-slate-600 rounded-r-xl outline-none focus-visible:ring-2 focus-visible:ring-[#1D65B7] focus-visible:ring-inset"
+              >
+                <span className="material-symbols-outlined" aria-hidden="true">{showPin?'visibility_off':'visibility'}</span>
+              </button>
             </div>
           </div>
           <Button type="submit" size="lg" variant="primary" loading={submitting} className="w-full" icon="login">{submitting?t('login.signingIn'):t('login.signIn')}</Button>
@@ -133,7 +174,7 @@ export function StaffLoginGate() {
           </div>
         )}
       </section>
-      <footer className="text-center text-xs text-slate-500 px-5 pb-5 pt-3">CWP Detailers &amp; Motors</footer>
+      <footer className="cwp-login-footer text-center text-xs text-slate-500 px-5 pb-5 pt-3">CWP Detailers &amp; Motors</footer>
     </main>
   );
 }

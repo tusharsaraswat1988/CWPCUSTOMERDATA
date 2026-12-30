@@ -936,6 +936,8 @@ export default function JobsPage() {
       {(segment === 'dcc' || segment === 'special') && (
         <div className="flex items-center gap-2">
           <Input
+            type="search"
+            enterKeyHint="search"
             className="flex-1"
             placeholder={t('jobs.searchPlaceholder')}
             value={search}

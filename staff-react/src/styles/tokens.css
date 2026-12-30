@@ -88,9 +88,36 @@ html, body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Numeric PIN masking that keeps Android/Gboard/Samsung numeric keypad open */
-.cwp-pin-masked {
-  -webkit-text-security: disc;
+/* Compact login header when IME/keyboard is open or viewport height is limited */
+html[data-ime-open="true"] .cwp-login-header {
+  padding-top: 0.5rem;
+  padding-bottom: 0.75rem;
+}
+html[data-ime-open="true"] .cwp-login-header .cwp-login-brand {
+  margin-top: 0.25rem;
+}
+html[data-ime-open="true"] .cwp-login-header .cwp-login-logo {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+html[data-ime-open="true"] .cwp-login-subtitle {
+  display: none;
+}
+html[data-ime-open="true"] .cwp-login-footer {
+  display: none;
+}
+@media (max-height: 540px) {
+  .cwp-login-header {
+    padding-top: 0.5rem;
+    padding-bottom: 0.75rem;
+  }
+  .cwp-login-header .cwp-login-logo {
+    width: 2.25rem;
+    height: 2.25rem;
+  }
+  .cwp-login-subtitle {
+    margin-bottom: 0.75rem;
+  }
 }
 
 .material-symbols-outlined {
@@ -119,9 +146,11 @@ dialog::backdrop {
   overscroll-behavior: contain;
 }
 
-:where(button, a, summary, input, select, textarea):focus-visible {
-  outline: 3px solid #1D65B7;
-  outline-offset: 2px;
+@layer base {
+  :where(button, a, summary, input, select, textarea):focus-visible {
+    outline: 2px solid #1D65B7;
+    outline-offset: 2px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -588,6 +588,9 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
             <Input
               label={t('solar.panelsChecked')}
               type="number"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              enterKeyHint="next"
               value={panelsChecked}
               onChange={(e) => setPanelsChecked(e.target.value)}
             />
@@ -616,6 +619,8 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
               <Input
                 label={t('solar.preCleanKw')}
                 type="number"
+                inputMode="decimal"
+                enterKeyHint="next"
                 step="0.1"
                 placeholder={t('solar.optional')}
                 value={preCleanKw}
@@ -624,6 +629,8 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
               <Input
                 label={t('solar.postCleanKw')}
                 type="number"
+                inputMode="decimal"
+                enterKeyHint="next"
                 step="0.1"
                 placeholder={t('solar.optional')}
                 value={postCleanKw}
@@ -700,6 +707,9 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
             <Input
               label="Verified Panel Count (Actual)"
               type="number"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              enterKeyHint="next"
               value={surveyPanels}
               onChange={(e) => setSurveyPanels(e.target.value)}
             />

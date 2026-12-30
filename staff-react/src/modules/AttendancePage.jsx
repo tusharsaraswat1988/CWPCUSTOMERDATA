@@ -413,6 +413,7 @@ export default function AttendancePage() {
             <Input
               label={t('att.reason')}
               required
+              enterKeyHint="done"
               placeholder={t('att.reasonPlaceholder')}
               value={leaveReason}
               onChange={(/** @type {any} */ e) => setLeaveReason(e.target.value)}
