@@ -7,7 +7,7 @@
   <!-- SEO_HEAD_PLACEHOLDER -->
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="stylesheet" href="/css/m3-tokens.css">
-  <link rel="stylesheet" href="/css/book.css?v=1.2.0">
+  <link rel="stylesheet" href="/css/book.css?v=1.3.0">
 </head>
 <body>
   <a href="#enquiryMain" class="skip-link">Skip to enquiry form</a>
@@ -70,15 +70,24 @@
           </div>
 
           <!-- Global Alert Banner -->
-          <div id="formErrorBanner" class="enq-banner enq-banner-error" role="alert" aria-live="assertive" hidden></div>
+          <div id="formErrorBanner" tabindex="-1" class="enq-banner enq-banner-error" role="alert" aria-live="assertive" hidden></div>
 
-          <!-- SECTION 1: Service Category -->
+          <div id="enqJourney" class="enq-journey" hidden>
+            <ol class="enq-progress" aria-label="Enquiry progress">
+              <li data-enq-progress="1" aria-current="step"><span>1</span> Service</li>
+              <li data-enq-progress="2"><span>2</span> Contact</li>
+              <li data-enq-progress="3"><span>3</span> Location</li>
+            </ol>
+            <p id="enqStepStatus" class="enq-sr-only" role="status" aria-live="polite"></p>
+          </div>
+          <div class="enq-step" data-enq-step="1">
+            <!-- SECTION 1: Service Category -->
           <fieldset class="enq-section" id="serviceCategoryFieldset">
             <legend class="enq-legend">
               1. Choose your service <span class="enq-req" aria-hidden="true">*</span>
             </legend>
             <p class="enq-hint">Choose the service you would like to enquire about.</p>
-            <div class="enq-service-grid" role="radiogroup" aria-label="Service Category" aria-required="true">
+            <div class="enq-service-grid" role="radiogroup" aria-label="Service Category" aria-required="true" aria-describedby="errServiceChoice">
               <label class="enq-service-card" data-service="car">
                 <input type="radio" name="serviceChoice" value="car" class="enq-sr-only" required>
                 <span class="enq-service-photo enq-photo-car" aria-hidden="true"></span>
@@ -119,72 +128,6 @@
               </label>
             </div>
             <p id="errServiceChoice" class="enq-field-error" role="alert" hidden></p>
-          </fieldset>
-
-          <!-- SECTION 2: Contact Details -->
-          <fieldset class="enq-section">
-            <legend class="enq-legend">2. Your contact details</legend>
-            <div class="enq-grid-2">
-              <div class="enq-field">
-                <label class="enq-label" for="enqName">
-                  Full Name <span class="enq-req" aria-hidden="true">*</span>
-                </label>
-                <input
-                  type="text"
-                  id="enqName"
-                  name="name"
-                  class="enq-input"
-                  autocomplete="name"
-                  enterkeyhint="next"
-                  maxlength="120"
-                  placeholder="e.g. Rahul Sharma"
-                  required
-                >
-                <p id="errName" class="enq-field-error" role="alert" hidden></p>
-              </div>
-
-              <div class="enq-field">
-                <label class="enq-label" for="enqPhone">
-                  Mobile Number <span class="enq-req" aria-hidden="true">*</span>
-                </label>
-                <div class="enq-phone-wrap">
-                  <span class="enq-phone-prefix" aria-hidden="true">+91</span>
-                  <input
-                    type="tel"
-                    id="enqPhone"
-                    name="phone"
-                    class="enq-input enq-phone-input"
-                    inputmode="numeric"
-                    autocomplete="tel-national"
-                    enterkeyhint="next"
-                    maxlength="14"
-                    placeholder="9876543210"
-                    required
-                  >
-                </div>
-                <p id="errPhone" class="enq-field-error" role="alert" hidden></p>
-              </div>
-            </div>
-
-            <div class="enq-field enq-mt-sm">
-              <label class="enq-label" for="enqEmail">
-                Email Address <span class="enq-opt">Optional</span>
-              </label>
-              <input
-                type="email"
-                id="enqEmail"
-                name="email"
-                class="enq-input"
-                inputmode="email"
-                autocomplete="email"
-                autocapitalize="none"
-                spellcheck="false"
-                enterkeyhint="next"
-                maxlength="254"
-                placeholder="e.g. rahul@example.com"
-              >
-              <p id="errEmail" class="enq-field-error" role="alert" hidden></p>
-            </div>
           </fieldset>
 
           <!-- SECTION 3: Conditional Service-Specific Details -->
@@ -237,7 +180,7 @@
                 </label>
                 <input
                   type="number"
-                  id="enqPanelCount"
+                  id="enqPanelCount" aria-describedby="errPanelCount"
                   name="panelCount"
                   class="enq-input"
                   inputmode="numeric"
@@ -256,7 +199,7 @@
                 </label>
                 <input
                   type="number"
-                  id="enqKwLoad"
+                  id="enqKwLoad" aria-describedby="errKwLoad"
                   name="kwLoad"
                   class="enq-input"
                   inputmode="decimal"
@@ -270,8 +213,76 @@
               </div>
             </div>
           </fieldset>
+          </div>
+          <div class="enq-step" data-enq-step="2">
+            <!-- SECTION 2: Contact Details -->
+          <fieldset class="enq-section">
+            <legend class="enq-legend">2. Your contact details</legend>
+            <div class="enq-grid-2">
+              <div class="enq-field">
+                <label class="enq-label" for="enqName">
+                  Full Name <span class="enq-req" aria-hidden="true">*</span>
+                </label>
+                <input
+                  type="text"
+                  id="enqName" aria-describedby="errName"
+                  name="name"
+                  class="enq-input"
+                  autocomplete="name"
+                  enterkeyhint="next"
+                  maxlength="120"
+                  placeholder="e.g. Rahul Sharma"
+                  required
+                >
+                <p id="errName" class="enq-field-error" role="alert" hidden></p>
+              </div>
 
-          <!-- SECTION 4: Service Location (All Optional, Separate Fields) -->
+              <div class="enq-field">
+                <label class="enq-label" for="enqPhone">
+                  Mobile Number <span class="enq-req" aria-hidden="true">*</span>
+                </label>
+                <div class="enq-phone-wrap">
+                  <span class="enq-phone-prefix" aria-hidden="true">+91</span>
+                  <input
+                    type="tel"
+                    id="enqPhone" aria-describedby="errPhone"
+                    name="phone"
+                    class="enq-input enq-phone-input"
+                    inputmode="numeric"
+                    autocomplete="tel-national"
+                    enterkeyhint="next"
+                    maxlength="14"
+                    placeholder="9876543210"
+                    required
+                  >
+                </div>
+                <p id="errPhone" class="enq-field-error" role="alert" hidden></p>
+              </div>
+            </div>
+
+            <div class="enq-field enq-mt-sm">
+              <label class="enq-label" for="enqEmail">
+                Email Address <span class="enq-opt">Optional</span>
+              </label>
+              <input
+                type="email"
+                id="enqEmail" aria-describedby="errEmail"
+                name="email"
+                class="enq-input"
+                inputmode="email"
+                autocomplete="email"
+                autocapitalize="none"
+                spellcheck="false"
+                enterkeyhint="next"
+                maxlength="254"
+                placeholder="e.g. rahul@example.com"
+              >
+              <p id="errEmail" class="enq-field-error" role="alert" hidden></p>
+            </div>
+          </fieldset>
+          </div>
+          <div class="enq-step" data-enq-step="3">
+            <!-- SECTION 4: Service Location (All Optional, Separate Fields) -->
           <fieldset class="enq-section">
             <legend class="enq-legend">Service Location <span class="enq-opt">Optional</span></legend>
             <p class="enq-hint">Select your city to check availability. You can clear or change it anytime.</p>
@@ -282,7 +293,7 @@
               <div class="enq-combo-wrap">
                 <input
                   type="text"
-                  id="enqCityInput"
+                  id="enqCityInput" aria-describedby="errCity"
                   class="enq-input enq-combo-input"
                   role="combobox"
                   aria-autocomplete="list"
@@ -458,6 +469,7 @@
             ></textarea>
           </fieldset>
 
+          <div class="enq-final-note"><strong>Ready to send your enquiry?</strong><p>Location, source and additional requirements are optional. No payment is collected here.</p></div>
           <!-- Turnstile Container (rendered only when site key is configured) -->
           <div id="turnstileWidget" class="enq-turnstile" hidden></div>
 
@@ -466,10 +478,16 @@
             <button type="submit" id="enqSubmitBtn" class="enq-btn-primary enq-btn-lg enq-btn-full">
               Submit Service Enquiry
             </button>
+            <p id="enqSubmitStatus" class="enq-submit-status" role="status" aria-live="polite"></p>
             <p class="enq-privacy-note">
               By submitting, you agree to our <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.
               We will only use your details to respond to this enquiry.
             </p>
+          </div>
+          </div>
+          <div id="enqStepNav" class="enq-step-nav" hidden>
+            <button type="button" id="enqBackBtn" class="enq-btn-secondary enq-btn-lg">Back</button>
+            <button type="button" id="enqNextBtn" class="enq-btn-primary enq-btn-lg">Continue</button>
           </div>
         </form>
 
@@ -478,7 +496,7 @@
           <div class="enq-success-icon" aria-hidden="true">
             <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
           </div>
-          <h2 id="successTitle" class="enq-success-title">Enquiry received!</h2>
+          <h2 id="successTitle" tabindex="-1" class="enq-success-title">Enquiry received!</h2>
           <p id="successMessage" class="enq-success-msg">Our team will contact you to discuss your service requirements.</p>
 
           <dl class="enq-summary-list">
@@ -528,6 +546,6 @@
   <!-- Informational Toast Region (Coming Soon) -->
   <div id="enqToastRegion" class="enq-toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/js/book.js?v=1.0.2" defer></script>
+  <script src="/js/book.js?v=1.1.0" defer></script>
 </body>
 </html>

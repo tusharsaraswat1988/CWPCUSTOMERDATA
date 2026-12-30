@@ -1313,3 +1313,42 @@ button:disabled {
   .enq-service-card { grid-template-columns: 52px minmax(0,1fr) 20px; gap: 8px; padding: 8px; }
   .enq-service-photo { width: 52px; height: 56px; }
 }
+
+/* Phase 3–4: progressive enquiry journey and submission feedback. */
+.enq-journey { margin-bottom: 24px; }
+.enq-progress {
+  display: grid; grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 6px; list-style: none; margin: 0; padding: 0;
+}
+.enq-progress li {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  min-width: 0; padding: 10px 2px; border-bottom: 3px solid var(--enq-border);
+  font-size: .8125rem; font-weight: 600; color: var(--enq-muted);
+}
+.enq-progress li span {
+  display: grid; place-items: center; width: 28px; height: 28px;
+  border-radius: 50%; background: var(--enq-canvas); color: var(--enq-muted);
+}
+.enq-progress li[aria-current="step"] { border-color: var(--enq-action); color: var(--enq-action); }
+.enq-progress li[aria-current="step"] span { background: var(--enq-action); color: white; }
+.enq-progress li.is-complete { border-color: var(--enq-success); color: var(--enq-success); }
+.enq-progress li.is-complete span { background: #e5f5ef; color: var(--enq-success); }
+.enq-step { min-width: 0; }
+.enq-step legend { scroll-margin-top: 16px; }
+.enq-step legend:focus-visible, .enq-success-title:focus-visible, .enq-banner:focus-visible {
+  outline: 2px solid var(--enq-action); outline-offset: 4px;
+}
+.enq-step-nav { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.enq-step-nav .enq-btn-primary { flex: 1 1 130px; }
+.enq-step-nav .enq-btn-secondary { flex: 1 1 90px; }
+.enq-final-note { background: var(--enq-canvas); border: 1px solid var(--enq-border); padding: 14px; border-radius: var(--enq-radius-control); margin-bottom: 16px; }
+.enq-final-note strong { color: var(--enq-navy); }
+.enq-final-note p { margin: 4px 0 0; font-size: .875rem; color: var(--enq-muted); }
+.enq-submit-status { margin: 8px 0 0; font-size: .875rem; color: var(--enq-muted); text-align: center; }
+.enq-submit-status:empty { display: none; }
+.enq-turnstile { min-width: 0; }
+.enq-success { padding: 24px 0; scroll-margin-top: 16px; }
+.enq-success-title { font-size: clamp(1.5rem,3vw,2rem); }
+@media (min-width: 600px) {
+  .enq-progress li { flex-direction: row; justify-content: center; gap: 8px; }
+}
