@@ -104,6 +104,7 @@ function formatInrAmount(amount) {
 
 const LEAD_SOURCE_OPTIONS = [
   { value: '', label: '— Select Source —' },
+  { value: 'website', label: 'Website (/book)' },
   { value: 'facebook', label: 'Facebook' },
   { value: 'instagram', label: 'Instagram' },
   { value: 'google', label: 'Google' },
@@ -113,12 +114,20 @@ const LEAD_SOURCE_OPTIONS = [
 ];
 
 const LEAD_SOURCE_LABELS = {
+  website: 'Website',
   facebook: 'Facebook',
   instagram: 'Instagram',
   google: 'Google',
   justdial: 'Justdial',
   reference: 'Reference',
   other: 'Other',
+};
+
+const COVERAGE_LABELS = {
+  operational: { label: 'Operational', tone: 'success' },
+  partial: { label: 'Partial Coverage', tone: 'warning' },
+  expansion_interest: { label: 'Expansion Interest', tone: 'info' },
+  unknown: { label: 'Unknown Coverage', tone: 'neutral' },
 };
 
 const EMPTY_LEAD = {
@@ -176,6 +185,11 @@ export default function LeadsPage() {
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
+  const [coverageFilter, setCoverageFilter] = useState('all');
+  const [cityFilter, setCityFilter] = useState('all');
+  const [showDemandSummary, setShowDemandSummary] = useState(false);
+  const [demandFrom, setDemandFrom] = useState('');
+  const [demandTo, setDemandTo] = useState('');
   const [dateFilter, setDateFilter] = useState('all');
   const [customDateFrom, setCustomDateFrom] = useState('');
   const [customDateTo, setCustomDateTo] = useState('');
@@ -228,6 +242,28 @@ export default function LeadsPage() {
     ? leadsQuery.data
     : (leadsQuery.data?.leads || leadsQuery.data?.data || []);
 
+  const demandQuery = useQuery({
+    queryKey: ['public-enquiry-demand-summary', demandFrom, demandTo],
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      if (demandFrom) qs.set('from', demandFrom);
+      if (demandTo) qs.set('to', demandTo);
+      const qStr = qs.toString();
+      return restRequest(`/api/v1/public-enquiry/admin/demand-summary${qStr ? `?${qStr}` : ''}`);
+    },
+    enabled: showDemandSummary && canReadCustomers,
+    staleTime: 30_000,
+  });
+
+  const cityFilterOptions = useMemo(() => {
+    const names = new Set();
+    leads.forEach((l) => {
+      const cn = l.enquiryCityName || '';
+      if (cn) names.add(cn);
+    });
+    return Array.from(names).sort().map((n) => ({ value: n, label: n }));
+  }, [leads]);
+
   const filteredLeads = useMemo(() => {
     const q = search.trim().toLowerCase();
     const todayKey = getIstDateKey(new Date());
@@ -246,6 +282,12 @@ export default function LeadsPage() {
       if (sourceFilter === 'unspecified' && src) return false;
       if (sourceFilter !== 'all' && sourceFilter !== 'unspecified' && src !== sourceFilter) return false;
 
+      const cov = String(l.serviceCoverageStatus || '').toLowerCase();
+      if (coverageFilter !== 'all' && cov !== coverageFilter) return false;
+
+      const cName = String(l.enquiryCityName || '');
+      if (cityFilter !== 'all' && cName !== cityFilter) return false;
+
       if (dateFilter !== 'all') {
         const createdKey = getIstDateKey(l.createdAt || l.created_at);
         if (!createdKey) return false;
@@ -259,11 +301,11 @@ export default function LeadsPage() {
       }
 
       if (!q) return true;
-      return `${l.name || l.customerName || ''} ${l.phone || l.customerNumber || ''} ${l.address || ''} ${l.referrerNameSnapshot || l.referrer_name_snapshot || ''} ${l.otherSourceName || l.other_source_name || ''}`
+      return `${l.name || l.customerName || ''} ${l.phone || l.customerNumber || ''} ${l.address || ''} ${l.enquiryCityName || ''} ${l.enquiryStateName || ''} ${l.lastEnquiryRef || ''} ${l.referrerNameSnapshot || l.referrer_name_snapshot || ''} ${l.otherSourceName || l.other_source_name || ''}`
         .toLowerCase()
         .includes(q);
     });
-  }, [leads, search, stageFilter, sourceFilter, dateFilter, customDateFrom, customDateTo]);
+  }, [leads, search, stageFilter, sourceFilter, coverageFilter, cityFilter, dateFilter, customDateFrom, customDateTo]);
 
   const saveLeadMutation = useMutation({
     mutationFn: async (data) => {
@@ -595,6 +637,33 @@ export default function LeadsPage() {
       },
     },
     {
+      key: 'coverage',
+      label: 'City & Coverage',
+      render: (r) => {
+        const city = r.enquiryCityName || '';
+        const stateName = r.enquiryStateName || '';
+        const cov = String(r.serviceCoverageStatus || '').toLowerCase();
+        const meta = COVERAGE_LABELS[cov] || null;
+        if (!city && !meta) return <span className="text-xs text-slate-400">—</span>;
+        return (
+          <div className="space-y-0.5">
+            {city && (
+              <div className="text-xs font-medium text-slate-800 truncate max-w-[160px]">
+                {city}{stateName ? `, ${stateName}` : ''}
+              </div>
+            )}
+            {meta && (
+              <StatusBadge
+                label={meta.label}
+                tone={meta.tone}
+                className="text-[11px] px-2 py-0.5"
+              />
+            )}
+          </div>
+        );
+      },
+    },
+    {
       key: 'leadSource',
       label: 'Source',
       render: (r) => {
@@ -713,13 +782,105 @@ export default function LeadsPage() {
         title="Lead directory"
         subtitle="Track inquiries, update stages, log follow-ups, and convert leads to customers"
         actions={
-          canWriteLeads ? (
-            <Button variant="primary" icon="add" onClick={openCreate}>
-              New Lead
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="map"
+              onClick={() => setShowDemandSummary((v) => !v)}
+            >
+              {showDemandSummary ? 'Hide Demand' : 'City Demand'}
             </Button>
-          ) : null
+            {canWriteLeads ? (
+              <Button variant="primary" icon="add" onClick={openCreate}>
+                New Lead
+              </Button>
+            ) : null}
+          </div>
         }
       >
+        {showDemandSummary && (
+          <div className="p-4 bg-slate-50 border-b border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold text-slate-900">City-wise Expansion Demand Summary</div>
+                <div className="text-xs text-slate-500">Unique prospects are deduplicated across Car, Solar, and Both enquiries.</div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Input type="date" aria-label="Demand from date" value={demandFrom} onChange={(e) => setDemandFrom(e.target.value)} />
+                <span className="text-xs text-slate-500">to</span>
+                <Input type="date" aria-label="Demand to date" value={demandTo} onChange={(e) => setDemandTo(e.target.value)} />
+              </div>
+            </div>
+            {demandQuery.isLoading ? (
+              <div className="text-xs text-slate-500">Loading demand metrics...</div>
+            ) : demandQuery.isError ? (
+              <div className="text-xs text-red-600">Unable to load city demand summary.</div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                  <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+                    <div className="text-slate-500">Total Enquiries</div>
+                    <div className="text-base font-bold text-slate-900">{demandQuery.data?.totals?.total_enquiries ?? 0}</div>
+                  </div>
+                  <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+                    <div className="text-slate-500">Unique Prospects</div>
+                    <div className="text-base font-bold text-slate-900">{demandQuery.data?.totals?.total_unique_prospects ?? 0}</div>
+                  </div>
+                  <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+                    <div className="text-slate-500">Car Only</div>
+                    <div className="text-base font-bold text-blue-700">{demandQuery.data?.totals?.car_count ?? 0}</div>
+                  </div>
+                  <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+                    <div className="text-slate-500">Solar Only</div>
+                    <div className="text-base font-bold text-amber-700">{demandQuery.data?.totals?.solar_count ?? 0}</div>
+                  </div>
+                  <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+                    <div className="text-slate-500">Both Services</div>
+                    <div className="text-base font-bold text-emerald-700">{demandQuery.data?.totals?.both_count ?? 0}</div>
+                  </div>
+                </div>
+                {(demandQuery.data?.byCity || []).length > 0 && (
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-100 text-slate-600">
+                        <tr>
+                          <th className="px-3 py-2">City</th>
+                          <th className="px-3 py-2">Coverage</th>
+                          <th className="px-3 py-2 text-right">Enquiries</th>
+                          <th className="px-3 py-2 text-right">Unique</th>
+                          <th className="px-3 py-2 text-right">Car</th>
+                          <th className="px-3 py-2 text-right">Solar</th>
+                          <th className="px-3 py-2 text-right">Both</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {demandQuery.data.byCity.map((row) => {
+                          const meta = COVERAGE_LABELS[row.service_coverage_status] || COVERAGE_LABELS.unknown;
+                          return (
+                            <tr key={`${row.city_id}_${row.service_coverage_status}`}>
+                              <td className="px-3 py-2 font-medium text-slate-800">
+                                {row.city_name}{row.state_name && row.state_name !== '—' ? `, ${row.state_name}` : ''}
+                              </td>
+                              <td className="px-3 py-2">
+                                <StatusBadge label={meta.label} tone={meta.tone} className="text-[10px] px-2 py-0.5" />
+                              </td>
+                              <td className="px-3 py-2 text-right">{row.enquiry_count}</td>
+                              <td className="px-3 py-2 text-right font-semibold">{row.unique_prospects}</td>
+                              <td className="px-3 py-2 text-right">{row.car_count}</td>
+                              <td className="px-3 py-2 text-right">{row.solar_count}</td>
+                              <td className="px-3 py-2 text-right">{row.both_count}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
         <div className="p-4 border-b border-slate-100 flex flex-wrap items-center gap-3">
           <div className="flex-1 min-w-[220px]">
             <Input
@@ -744,6 +905,7 @@ export default function LeadsPage() {
             onChange={(e) => setSourceFilter(e.target.value)}
             options={[
               { value: 'all', label: 'All Sources' },
+              { value: 'website', label: 'Website (/book)' },
               { value: 'facebook', label: 'Facebook' },
               { value: 'instagram', label: 'Instagram' },
               { value: 'google', label: 'Google' },
@@ -753,6 +915,29 @@ export default function LeadsPage() {
               { value: 'unspecified', label: 'No Source' },
             ]}
           />
+          <Select
+            aria-label="Filter by coverage status"
+            value={coverageFilter}
+            onChange={(e) => setCoverageFilter(e.target.value)}
+            options={[
+              { value: 'all', label: 'All Coverage' },
+              { value: 'operational', label: 'Operational' },
+              { value: 'partial', label: 'Partial Coverage' },
+              { value: 'expansion_interest', label: 'Expansion Interest' },
+              { value: 'unknown', label: 'Unknown Coverage' },
+            ]}
+          />
+          {cityFilterOptions.length > 0 && (
+            <Select
+              aria-label="Filter by city"
+              value={cityFilter}
+              onChange={(e) => setCityFilter(e.target.value)}
+              options={[
+                { value: 'all', label: 'All Cities' },
+                ...cityFilterOptions,
+              ]}
+            />
+          )}
           <Select
             aria-label="Filter by date"
             value={dateFilter}
@@ -782,7 +967,7 @@ export default function LeadsPage() {
               />
             </div>
           )}
-          {(search || stageFilter !== 'all' || sourceFilter !== 'all' || dateFilter !== 'all') && (
+          {(search || stageFilter !== 'all' || sourceFilter !== 'all' || coverageFilter !== 'all' || cityFilter !== 'all' || dateFilter !== 'all') && (
             <Button
               type="button"
               size="sm"
@@ -792,6 +977,8 @@ export default function LeadsPage() {
                 setSearch('');
                 setStageFilter('all');
                 setSourceFilter('all');
+                setCoverageFilter('all');
+                setCityFilter('all');
                 setDateFilter('all');
                 setCustomDateFrom('');
                 setCustomDateTo('');

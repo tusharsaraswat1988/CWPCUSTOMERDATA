@@ -1,4 +1,5 @@
 import AppBrandingPanel from './AppBrandingPanel';
+import ServiceCoveragePanel from './ServiceCoveragePanel';
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearch } from 'wouter';
@@ -432,6 +433,7 @@ export default function CwpSettingsPage() {
                 </div>
               </Card>
               <AppBrandingPanel />
+              <ServiceCoveragePanel />
             </div>
           ) : null}
           {effectiveSection === 'business' ? (
