@@ -11,6 +11,8 @@ const db = require('../db/index');
 const repos = require('../db/repositories/index');
 const staffCapabilityService = require('./staffCapabilityService');
 const mediaUploadService = require('./mediaUploadService');
+const mediaSecurityService = require('./mediaSecurityService');
+const evidenceSecurityService = require('./evidenceSecurityService');
 const realtimeEventService = require('./realtimeEventService');
 const { createDccEntitlementService } = require('./dccEntitlementService');
 
@@ -104,22 +106,22 @@ async function recordDailyCleanWithPhoto({
     throw createHttpError('vehicleId is required for Daily Clean recording.', 400, 'VEHICLE_ID_REQUIRED');
   }
 
-  let uploadedPhotoUrl = payload.photoUrl || null;
-  const photoObj = payload.photoData || payload.photoFile || (payload.photoBase64 ? { base64: payload.photoBase64, mimeType: payload.mimeType || 'image/jpeg' } : null);
-  if (photoObj && photoObj.base64) {
-    try {
-      uploadedPhotoUrl = await uploadFn(photoObj);
-    } catch (uErr) {
-      const errStatus = uErr && uErr.statusCode === 400 ? 400 : 502;
-      throw createHttpError('Photo upload failed: ' + uErr.message, errStatus, 'PHOTO_UPLOAD_FAILED');
-    }
+  let uploadedPhotoUrl = isAdmin ? (payload.photoUrl || null) : null;
+  if (!isAdmin && payload.photoUrl && /^(https?:\/\/|\/uploads\/)/i.test(String(payload.photoUrl).trim())) {
+    throw createHttpError(
+      'External photo URLs are not permitted. Please capture a live photo inside the app.',
+      400,
+      'EXTERNAL_PHOTO_URL_FORBIDDEN'
+    );
   }
+  const photoObj = payload.photoData || payload.photoFile || (payload.photoBase64 ? { base64: payload.photoBase64, mimeType: payload.mimeType || 'image/jpeg' } : null);
 
   const isCarNotPresent = Boolean(payload.carNotPresent || payload.tag === 'car_not_present');
   const effectiveStatus = payload.status || (isCarNotPresent ? 'car_not_present' : 'completed');
   const effectiveNotes = payload.notes || (isCarNotPresent ? 'Car not present (गाड़ी पार्किंग में मौजूद नहीं थी - खाली स्पॉट फोटो)' : 'Daily clean verified with photo proof');
+  const expectedEvidenceType = isCarNotPresent ? 'dcc_car_not_present' : 'dcc_after';
 
-  if (!isAdmin && effectiveStatus === 'completed' && !uploadedPhotoUrl) {
+  if (!isAdmin && effectiveStatus === 'completed' && !(photoObj && photoObj.base64)) {
     throw createHttpError('Photo proof is strictly required for daily clean completion.', 400, 'PHOTO_REQUIRED');
   }
 
@@ -148,6 +150,13 @@ async function recordDailyCleanWithPhoto({
   const istDate = r.dccDailyJobs.computeIstServiceDate(completedAt);
   const existingDaily = await r.dccDailyJobs.findByDateAndVehicle(istDate, vehicle.id);
   const isPhotoRetake = Boolean(existingDaily && existingDaily.status === 'completed' && mappedDccStatus === 'completed');
+  if (!isAdmin && isPhotoRetake) {
+    throw createHttpError(
+      'Accepted DCC evidence is immutable and cannot be replaced by staff. Contact an administrator if correction is required.',
+      409,
+      'EVIDENCE_IMMUTABLE'
+    );
+  }
   const activeStop = r.routes.findActiveStopByVehicleId
     ? await r.routes.findActiveStopByVehicleId(vehicle.id)
     : null;
@@ -172,13 +181,63 @@ async function recordDailyCleanWithPhoto({
     }
   }
 
-  const punchLoc = await computePunchLocationMetrics(payload, {
+  // Enforce server-issued single-use capture session for non-admin staff submissions
+  let validatedSession = null;
+  const evPolicy = evidenceSecurityService.getEvidencePolicy();
+  if (!isAdmin && evPolicy.requireCaptureSession) {
+    validatedSession = await evidenceSecurityService.validateCaptureSession({
+      captureSessionToken: payload.captureSessionToken,
+      staffId: staff.id,
+      targetType: 'dcc_job',
+      targetId: String(vehicle.id),
+      evidenceType: expectedEvidenceType,
+    });
+  }
+
+  // Validate magic bytes, dimensions, server-side hashes & detect exact/near duplicates before upload
+  // Note: Client-supplied perceptualHash / imageWidth / imageHeight are strictly ignored.
+  let validatedPhoto = null;
+  let serverImageAnalysis = null;
+  let duplicateCheck = { isExactDuplicate: false, isNearDuplicate: false, duplicateOfId: null, duplicateScope: null, flags: [] };
+  if (photoObj && photoObj.base64) {
+    validatedPhoto = mediaSecurityService.validateUploadPayload(photoObj, { allowPdf: false });
+    if (!validatedPhoto.valid) {
+      throw createHttpError(validatedPhoto.error, 400, 'INVALID_IMAGE');
+    }
+    serverImageAnalysis = evidenceSecurityService.inspectEvidenceImage(validatedPhoto, { requireMinDimensions: !isAdmin });
+    if (!isAdmin) {
+      duplicateCheck = await evidenceSecurityService.detectDuplicates({
+        sha256Hash: serverImageAnalysis.strippedSha256,
+        perceptualHash: serverImageAnalysis.serverPerceptualHash,
+        businessUnitId: vehicle.business_unit_id || existingDaily?.business_unit_id || null,
+        targetType: 'dcc_job',
+        targetId: String(vehicle.id),
+        customerId: vehicle.customer_id || null,
+        staffId: staff.id,
+      }).catch(() => duplicateCheck);
+      if (duplicateCheck.isExactDuplicate) {
+        throw createHttpError(
+          'This photograph has already been used as service evidence. Please capture a fresh live photo.',
+          409,
+          'DUPLICATE_EVIDENCE_DETECTED'
+        );
+      }
+    }
+    try {
+      uploadedPhotoUrl = await uploadFn({ base64: validatedPhoto.dataUri, mimeType: validatedPhoto.mimeType });
+    } catch (uErr) {
+      const errStatus = uErr && uErr.statusCode === 400 ? 400 : 502;
+      throw createHttpError('Photo upload failed: ' + uErr.message, errStatus, 'PHOTO_UPLOAD_FAILED');
+    }
+  }
+
+  const punchLoc = await evidenceSecurityService.evaluateGpsEvidence(payload, {
     locationId: vehicle.location_id,
     customerId: vehicle.customer_id
-  });
+  }, { repos: r });
 
   const outcome = await database.withTransaction(async (client) => {
-    return dccEntSvc.punchDccJobWithEntitlement(client, {
+    const punchRes = await dccEntSvc.punchDccJobWithEntitlement(client, {
       jobDateIst: istDate,
       completedAt,
       mutationId,
@@ -202,6 +261,63 @@ async function recordDailyCleanWithPhoto({
       isAdmin: Boolean(isAdmin),
       actor: staff.staff_code || staff.id || 'staff'
     });
+
+    if (!punchRes.idempotent && uploadedPhotoUrl && validatedPhoto) {
+      const storageProvider = uploadedPhotoUrl.startsWith('http') ? 'cloudinary' : 'local_uploads';
+      const canonicalHash = serverImageAnalysis?.strippedSha256 || validatedPhoto.sha256;
+      const serverDup = !isAdmin
+        ? await evidenceSecurityService.detectDuplicates({
+            sha256Hash: canonicalHash,
+            perceptualHash: serverImageAnalysis?.serverPerceptualHash || null,
+            businessUnitId: vehicle.business_unit_id || existingDaily?.business_unit_id || null,
+            targetType: 'dcc_job',
+            targetId: String(vehicle.id),
+            customerId: vehicle.customer_id || null,
+            staffId: staff.id,
+            client,
+          })
+        : duplicateCheck;
+      if (!isAdmin && serverDup.isExactDuplicate) {
+        throw createHttpError(
+          'This photograph has already been used as service evidence. Please capture a fresh live photo.',
+          409,
+          'DUPLICATE_EVIDENCE_DETECTED'
+        );
+      }
+      const evRecord = await evidenceSecurityService.recordEvidence({
+        captureSessionId: validatedSession ? validatedSession.id : null,
+        targetType: 'dcc_job',
+        targetId: String(vehicle.id),
+        jobId: punchRes.job?.id || null,
+        bookingId: payload.bookingId || existingDaily?.booking_id || null,
+        staffId: staff.id,
+        customerId: vehicle.customer_id || null,
+        vehicleId: vehicle.id,
+        businessUnitId: vehicle.business_unit_id || existingDaily?.business_unit_id || null,
+        evidenceType: expectedEvidenceType,
+        storageProvider,
+        storageRef: uploadedPhotoUrl,
+        sha256Hash: canonicalHash,
+        perceptualHash: serverImageAnalysis?.serverPerceptualHash || null,
+        mimeType: validatedPhoto.mimeType,
+        byteSize: validatedPhoto.byteSize,
+        imageWidth: serverImageAnalysis?.width || null,
+        imageHeight: serverImageAnalysis?.height || null,
+        gpsEvaluation: punchLoc,
+        evidenceSource: isAdmin ? 'admin_exception' : 'live_camera_pwa',
+        duplicateResult: serverDup,
+        auditMetadata: { mutationId, serviceDate: istDate, rawSha256: validatedPhoto.sha256 },
+        client,
+      });
+      if (validatedSession) {
+        await evidenceSecurityService.consumeCaptureSession(validatedSession.id, evRecord?.id || null, client);
+      }
+      punchRes.evidenceRecord = evRecord;
+    } else if (validatedSession && punchRes.idempotent) {
+      await evidenceSecurityService.consumeCaptureSession(validatedSession.id, null, client).catch(() => null);
+    }
+
+    return punchRes;
   });
 
   if (!outcome.idempotent) {

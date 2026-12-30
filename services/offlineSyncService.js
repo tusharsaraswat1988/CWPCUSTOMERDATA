@@ -42,25 +42,22 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
 
     try {
       const uploadedPhotoUrls = [];
-      if (Array.isArray(item.afterPhotoUrls)) {
-        for (const u of item.afterPhotoUrls) {
-          if (typeof u === 'string' && (u.startsWith('http') || u.startsWith('/uploads/'))) {
-            uploadedPhotoUrls.push(u);
-          }
-        }
-      }
-      if (typeof item.photoUrl === 'string' && (item.photoUrl.startsWith('http') || item.photoUrl.startsWith('/uploads/'))) {
-        if (!uploadedPhotoUrls.includes(item.photoUrl)) {
-          uploadedPhotoUrls.push(item.photoUrl);
-        }
+      const acceptedEvidenceChecks = [];
+      // Security: Never trust client-supplied external photo URLs on staff sync.
+      const hasRawExternalUrl = Boolean(
+        (typeof item.photoUrl === 'string' && /^(https?:\/\/|\/uploads\/)/i.test(item.photoUrl.trim())) ||
+        (Array.isArray(item.afterPhotoUrls) && item.afterPhotoUrls.some((u) => typeof u === 'string' && /^(https?:\/\/|\/uploads\/)/i.test(u.trim())))
+      );
+      if (hasRawExternalUrl) {
+        throw new Error('Arbitrary external photo URLs are not permitted. Capture a live photo inside the app.');
       }
 
       const rawPhotoObjects = [];
       if (Array.isArray(item.photos) && item.photos.length > 0) {
         for (const p of item.photos.slice(0, 2)) {
           if (typeof p === 'string') {
-            if (p.startsWith('http') || p.startsWith('/uploads/')) {
-              if (!uploadedPhotoUrls.includes(p)) uploadedPhotoUrls.push(p);
+            if (/^(https?:\/\/|\/uploads\/)/i.test(p.trim())) {
+              throw new Error('Arbitrary external photo URLs are not permitted.');
             } else if (p.trim()) {
               rawPhotoObjects.push({ base64: p });
             }
@@ -76,10 +73,23 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
         );
       }
 
+      const evidenceSecurityService = require('./evidenceSecurityService');
       for (const pObj of rawPhotoObjects) {
         const photoCheck = mediaSecurityService.validateUploadPayload(pObj, { allowPdf: false });
         if (!photoCheck.valid) {
           throw new Error(photoCheck.error);
+        }
+        const serverAnalysis = evidenceSecurityService.inspectEvidenceImage(photoCheck, { requireMinDimensions: true });
+        const dupCheck = await evidenceSecurityService.detectDuplicates({
+          sha256Hash: serverAnalysis.strippedSha256,
+          perceptualHash: serverAnalysis.serverPerceptualHash,
+          businessUnitId: staff.business_unit_id || null,
+          targetType: item.jobId ? 'service_job' : 'dcc_job',
+          targetId: item.jobId || item.vehicleId,
+          staffId: staff.id,
+        }).catch(() => ({ isExactDuplicate: false, isNearDuplicate: false, flags: [] }));
+        if (dupCheck.isExactDuplicate) {
+          throw new Error('Duplicate photograph detected. Please capture a fresh live photo.');
         }
         if (typeof uploadPhotoFn === 'function') {
           const uploadedUrl = await uploadPhotoFn({
@@ -90,6 +100,7 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
             throw new Error('Photo upload failed: storage did not return a valid URL.');
           }
           uploadedPhotoUrls.push(uploadedUrl);
+          acceptedEvidenceChecks.push({ photoCheck, serverAnalysis, dupCheck, url: uploadedUrl });
         }
       }
 

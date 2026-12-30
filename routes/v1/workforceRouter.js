@@ -241,6 +241,58 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, histRes);
   }
 
+  if (subPath === '/me/evidence/policy' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const evidenceSecurityService = deps.evidenceSecurityService || require('../../services/evidenceSecurityService');
+    const p = evidenceSecurityService.getEvidencePolicy();
+    return sendSuccess(res, {
+      captureSessionTtlSeconds: p.captureSessionTtlSeconds,
+      preferredGpsAccuracyMeters: p.preferredGpsAccuracyMeters,
+      maxLocationAgeSeconds: p.maxLocationAgeSeconds,
+      geofenceRadiusMeters: p.geofenceRadiusMeters,
+      liveCameraOnly: true,
+    });
+  }
+
+  if (subPath === '/me/evidence/sessions' && method === 'POST') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
+    if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const body = await readJsonBody(req, 64 * 1024);
+    const evidenceSecurityService = deps.evidenceSecurityService || require('../../services/evidenceSecurityService');
+    const clientIp = (req && req.headers && req.headers['x-forwarded-for'])
+      ? String(req.headers['x-forwarded-for']).split(',')[0].trim()
+      : (req && req.socket && req.socket.remoteAddress) || null;
+    const userAgent = (req && req.headers && req.headers['user-agent']) || null;
+    const session = await evidenceSecurityService.issueCaptureSession({
+      staffCodeOrId: staffId,
+      targetType: body.targetType,
+      targetId: body.targetId,
+      evidenceType: body.evidenceType,
+      isAdmin: authContext.actorType === 'admin',
+      clientIp,
+      userAgent,
+    });
+    return sendSuccess(res, session, 201);
+  }
+
+  const evidenceInvalidateMatch = subPath.match(/^\/evidence\/([^/]+)\/invalidate$/);
+  if (evidenceInvalidateMatch && method === 'POST') {
+    orgScopeService.assertPermission(scope, 'ops.work.verify');
+    if (authContext.actorType !== 'admin') {
+      return sendError(res, 'Only authorized administrators can invalidate evidence.', 403, 'ADMIN_REQUIRED');
+    }
+    const evidenceId = decodeURIComponent(evidenceInvalidateMatch[1]);
+    const body = await readJsonBody(req, 64 * 1024);
+    const evidenceSecurityService = deps.evidenceSecurityService || require('../../services/evidenceSecurityService');
+    const invalidated = await evidenceSecurityService.invalidateEvidence({
+      evidenceId,
+      adminActor: authContext.actor.adminId || authContext.actor.email || 'admin',
+      reason: body.reason,
+    });
+    return sendSuccess(res, { evidence: invalidated });
+  }
+
   if (subPath === '/me/dcc-completions' && method === 'POST') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;

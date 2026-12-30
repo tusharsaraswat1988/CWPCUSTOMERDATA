@@ -1011,8 +1011,25 @@ async function startSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff =
   }
 
   let beforePhotoUrls = [];
+  let startCaptureSession = null;
+  if (isStaff) {
+    const evidenceSecurityService = deps.evidenceSecurityService || require('./evidenceSecurityService');
+    const evPolicy = evidenceSecurityService.getEvidencePolicy();
+    if (evidenceSecurityService.hasArbitraryExternalUrl(payload.beforePhotoUrls || [])) {
+      throw createHttpError('External photo URLs are not permitted. Capture a live photo inside the app.', 400, 'EXTERNAL_PHOTO_URL_FORBIDDEN');
+    }
+    if (evPolicy.requireCaptureSession) {
+      startCaptureSession = await evidenceSecurityService.validateCaptureSession({
+        captureSessionToken: payload.captureSessionToken,
+        staffId: staffId || existingJob.assigned_staff_id,
+        targetType: 'service_job',
+        targetId: String(jobId),
+        evidenceType: 'job_before',
+      });
+    }
+  }
   try {
-    beforePhotoUrls = await uploadListFn(payload, payload.beforePhotoUrls, 2);
+    beforePhotoUrls = await uploadListFn(payload, isStaff ? [] : payload.beforePhotoUrls, 2);
   } catch (uErr) {
     const errStatus = uErr && (uErr.statusCode === 400 || uErr.statusCode === 503) ? uErr.statusCode : 502;
     const errCode = (uErr && uErr.statusCode === 503 && uErr.code) ? uErr.code : 'PHOTO_UPLOAD_FAILED'; throw createHttpError('Photo upload failed: ' + uErr.message, errStatus, errCode);
@@ -1071,6 +1088,11 @@ async function startSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff =
     });
   }
 
+  if (startCaptureSession) {
+    const evidenceSecurityService = deps.evidenceSecurityService || require('./evidenceSecurityService');
+    await evidenceSecurityService.consumeCaptureSession(startCaptureSession.id, null).catch(() => null);
+  }
+
   return {
     success: true,
     job: startedJob,
@@ -1107,6 +1129,9 @@ async function uploadSpecialJobProofPhotos(jobId, payload = {}, { isStaff = fals
   const afterPhotoUrls = [];
   for (const photo of rawPhotos) {
     if (typeof photo === 'string' && (photo.startsWith('http') || photo.startsWith('/uploads/'))) {
+      if (isStaff) {
+        throw createHttpError('External photo URLs are not permitted. Capture a live photo inside the app.', 400, 'EXTERNAL_PHOTO_URL_FORBIDDEN');
+      }
       afterPhotoUrls.push(photo);
     } else {
       const norm = typeof photo === 'string' ? { base64: photo } : photo;
@@ -1150,8 +1175,25 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
   }
 
   let afterPhotoUrls = [];
+  let completeCaptureSession = null;
+  if (isStaff) {
+    const evidenceSecurityService = deps.evidenceSecurityService || require('./evidenceSecurityService');
+    const evPolicy = evidenceSecurityService.getEvidencePolicy();
+    if (evidenceSecurityService.hasArbitraryExternalUrl(payload.afterPhotoUrls || [])) {
+      throw createHttpError('External photo URLs are not permitted. Capture a live photo inside the app.', 400, 'EXTERNAL_PHOTO_URL_FORBIDDEN');
+    }
+    if (evPolicy.requireCaptureSession) {
+      completeCaptureSession = await evidenceSecurityService.validateCaptureSession({
+        captureSessionToken: payload.captureSessionToken,
+        staffId: staffId || existingJob.assigned_staff_id,
+        targetType: 'service_job',
+        targetId: String(jobId),
+        evidenceType: 'job_after',
+      });
+    }
+  }
   try {
-    afterPhotoUrls = await uploadListFn(payload, payload.afterPhotoUrls, 2);
+    afterPhotoUrls = await uploadListFn(payload, isStaff ? [] : payload.afterPhotoUrls, 2);
   } catch (uErr) {
     const errStatus = uErr && (uErr.statusCode === 400 || uErr.statusCode === 503) ? uErr.statusCode : 502;
     const errCode = (uErr && uErr.statusCode === 503 && uErr.code) ? uErr.code : 'PHOTO_UPLOAD_FAILED'; throw createHttpError('Photo upload failed: ' + uErr.message, errStatus, errCode);
@@ -1341,6 +1383,11 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
       clientEventId: payload.clientMutationId || jobId,
       logEvent: false,
     });
+  }
+
+  if (completeCaptureSession) {
+    const evidenceSecurityService = deps.evidenceSecurityService || require('./evidenceSecurityService');
+    await evidenceSecurityService.consumeCaptureSession(completeCaptureSession.id, null).catch(() => null);
   }
 
   return {

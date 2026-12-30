@@ -1,5 +1,5 @@
 import React, { Component, createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { prepareUploadPhoto } from '../lib/imageUpload';
+import { LiveCameraCaptureDialog } from './LiveCameraCaptureDialog';
 import { useI18n } from '../lib/i18n';
 
 /* ---------------- Toast Context ---------------- */
@@ -59,12 +59,20 @@ export function useToast() {
 
 /**
  * @typedef {Object} PreparedPhoto
- * @property {true} ok
+ * @property {true} [ok]
  * @property {string} base64
  * @property {string} mimeType
  * @property {string} previewUrl
  * @property {number} originalBytes
  * @property {number} compressedBytes
+ * @property {number | null} [imageWidth]
+ * @property {number | null} [imageHeight]
+ * @property {string | null} [perceptualHash]
+ * @property {string | null} [clientCapturedAt]
+ * @property {{ ok?: boolean, latitude?: number | null, longitude?: number | null, accuracyMeters?: number | null, capturedAt?: string | null, permissionStatus?: string } | null} [gps]
+ * @property {string | null} [captureSessionId]
+ * @property {string | null} [captureSessionToken]
+ * @property {string | null} [evidenceSource]
  */
 
 /* ---------------- Error Boundary ---------------- */
@@ -338,17 +346,21 @@ export function Dialog({ open, onClose = undefined, title = '', subtitle = '', e
   );
 }
 
-/* ---------------- Accessible Mobile Photo Capture & Optimizer Field ---------------- */
+/* ---------------- Live-Camera-Only Service Evidence Capture Field ---------------- */
 /**
+ * Strictly live-camera-only photo capture field backed by LiveCameraCaptureDialog.
+ * No <input type="file">, no gallery picker, no drag-and-drop, no clipboard paste.
+ *
  * @param {{
  *   label?: string,
  *   required?: boolean,
  *   captureMode?: string,
- *   photo?: PreparedPhoto | null,
- *   onChange?: (photo: PreparedPhoto | null) => void,
+ *   photo?: any | null,
+ *   onChange?: (photo: any | null) => void,
  *   onProcessingChange?: (processing: boolean) => void,
  *   externalError?: string,
- *   emptyHint?: string
+ *   emptyHint?: string,
+ *   evidenceContext?: { targetType: string, targetId: string, evidenceType: string, title?: string, subtitle?: string } | null
  * }} props
  */
 export function PhotoCaptureField({
@@ -360,80 +372,61 @@ export function PhotoCaptureField({
   onProcessingChange = undefined,
   externalError = '',
   emptyHint = '',
+  evidenceContext = null,
 }) {
-  const { t } = useI18n();
-  const inputRef = useRef(null);
-  const inputId = useId();
-  const [processing, setProcessing] = useState(false);
-  const [localError, setLocalError] = useState('');
+  const { t, lang } = useI18n();
+  const isHi = lang === 'hi';
+  const fieldId = useId();
+  const [cameraOpen, setCameraOpen] = useState(false);
 
-  const activeError = externalError || localError;
-  const resolvedEmptyHint = emptyHint || t('photo.emptyHint');
+  const activeError = externalError;
+  const resolvedEmptyHint = emptyHint || (isHi ? 'लाइव कैमरा से फोटो खींचें (गैलरी बंद है)' : 'Capture a live photo (gallery disabled)');
+  const defaultFacingMode = captureMode === 'user' ? 'user' : 'environment';
 
-  const triggerPicker = (useCamera) => {
-    const el = inputRef.current;
-    if (!el || processing) return;
-    if (useCamera && captureMode) {
-      el.setAttribute('capture', captureMode);
-    } else {
-      el.removeAttribute('capture');
-    }
-    el.click();
+  const openCamera = () => {
+    setCameraOpen(true);
+    onProcessingChange?.(true);
   };
 
-  const handleFileChange = async (e) => {
-    const el = e.target;
-    const file = el.files?.[0];
-    // Reset immediately so picking the same file after an error/retake still triggers onChange
-    el.value = '';
-    if (!file) return;
+  const closeCamera = () => {
+    setCameraOpen(false);
+    onProcessingChange?.(false);
+  };
 
-    setLocalError('');
-    setProcessing(true);
-    onProcessingChange?.(true);
-    try {
-      const result = await prepareUploadPhoto(file);
-      if (result.ok !== true) {
-        setLocalError(('error' in result && result.error) || 'Could not process the selected photo.');
-        onChange?.(null);
-        return;
-      }
-      onChange?.(result);
-    } catch (/** @type {any} */ err) {
-      setLocalError(err?.message || 'Could not read photo file.');
-      onChange?.(null);
-    } finally {
-      setProcessing(false);
-      onProcessingChange?.(false);
-    }
+  const handleConfirm = (capturedPhoto) => {
+    setCameraOpen(false);
+    onProcessingChange?.(false);
+    onChange?.(capturedPhoto);
   };
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between">
-        <label htmlFor={inputId} className="text-sm font-semibold text-slate-700">
+    <div
+      className="space-y-2"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => e.preventDefault()}
+      onPaste={(e) => e.preventDefault()}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <label id={fieldId} className="text-sm font-semibold text-slate-700">
           {label}
           {required && <span className="text-rose-600 ml-0.5">*</span>}
         </label>
-        {photo?.compressedBytes ? (
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-            <span className="material-symbols-outlined text-[13px]" aria-hidden="true">check_circle</span>
-            {t('photo.ready')}
+        <div className="flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-full">
+            <span className="material-symbols-outlined text-[12px]" aria-hidden="true">videocam</span>
+            {isHi ? 'लाइव मात्र' : 'Live Only'}
           </span>
-        ) : null}
+          {photo?.compressedBytes ? (
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+              <span className="material-symbols-outlined text-[13px]" aria-hidden="true">check_circle</span>
+              {t('photo.ready')}
+            </span>
+          ) : null}
+        </div>
       </div>
 
-      {/* Single hidden file input preserved for accessibility and automated testing */}
-      <input
-        id={inputId}
-        ref={inputRef}
-        type="file"
-        accept="image/*"
-        onChange={handleFileChange}
-        className="sr-only"
-      />
-
       <div
+        aria-labelledby={fieldId}
         className={`rounded-2xl border-2 border-dashed p-3.5 text-center transition-colors ${
           activeError
             ? 'border-rose-300 bg-rose-50/50'
@@ -442,18 +435,26 @@ export function PhotoCaptureField({
             : 'border-slate-300 bg-slate-50'
         }`}
       >
-        {processing ? (
-          <div className="py-5 flex flex-col items-center justify-center gap-2 text-slate-600" role="status">
-            <span className="material-symbols-outlined animate-spin text-2xl text-[#0E141B]" aria-hidden="true">progress_activity</span>
-            <span className="text-xs font-semibold">{t('photo.optimizing')}</span>
-          </div>
-        ) : photo?.previewUrl ? (
+        {photo?.previewUrl ? (
           <div className="space-y-2.5">
-            <img
-              src={photo.previewUrl}
-              alt={`${label}`}
-              className="w-full max-h-44 object-cover rounded-xl border border-slate-200 bg-white"
-            />
+            <div className="relative">
+              <img
+                src={photo.previewUrl}
+                alt={`${label}`}
+                className="w-full max-h-44 object-cover rounded-xl border border-slate-200 bg-white"
+              />
+              {photo.gps?.ok && (
+                <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-black/70 text-emerald-200">
+                  <span className="material-symbols-outlined text-[12px]" aria-hidden="true">my_location</span>
+                  {photo.gps.accuracyMeters != null ? `±${Math.round(photo.gps.accuracyMeters)}m` : 'GPS'}
+                </span>
+              )}
+              {photo.evidenceSource === 'offline_live_camera' && (
+                <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-600/90 text-white">
+                  {isHi ? 'ऑफलाइन' : 'Offline'}
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <Button
                 type="button"
@@ -461,19 +462,9 @@ export function PhotoCaptureField({
                 variant="secondary"
                 icon="photo_camera"
                 className="flex-1"
-                onClick={() => triggerPicker(true)}
+                onClick={openCamera}
               >
                 {t('photo.retake')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                icon="photo_library"
-                className="flex-1"
-                onClick={() => triggerPicker(false)}
-              >
-                {t('photo.gallery')}
               </Button>
               <Button
                 type="button"
@@ -481,39 +472,26 @@ export function PhotoCaptureField({
                 variant="ghost"
                 icon="delete"
                 aria-label={t('photo.remove')}
-                onClick={() => {
-                  setLocalError('');
-                  onChange?.(null);
-                }}
+                onClick={() => onChange?.(null)}
               />
             </div>
           </div>
         ) : (
           <div className="space-y-3 py-1">
             <div className="flex flex-col items-center">
-              <span className="material-symbols-outlined text-3xl text-slate-500" aria-hidden="true">add_a_photo</span>
+              <span className="material-symbols-outlined text-3xl text-slate-500" aria-hidden="true">photo_camera</span>
               <span className="text-sm font-semibold text-slate-700 mt-1">{resolvedEmptyHint}</span>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="primary"
-                icon="photo_camera"
-                onClick={() => triggerPicker(true)}
-              >
-                {t('photo.takePhoto')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                icon="photo_library"
-                onClick={() => triggerPicker(false)}
-              >
-                {t('photo.gallery')}
-              </Button>
-            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              icon="photo_camera"
+              className="w-full"
+              onClick={openCamera}
+            >
+              {isHi ? 'लाइव फोटो खींचें' : 'Capture Live Photo'}
+            </Button>
           </div>
         )}
       </div>
@@ -524,6 +502,17 @@ export function PhotoCaptureField({
           <span>{activeError}</span>
         </p>
       )}
+
+      <LiveCameraCaptureDialog
+        open={cameraOpen}
+        onClose={closeCamera}
+        onConfirm={handleConfirm}
+        title={evidenceContext?.title || label}
+        subtitle={evidenceContext?.subtitle || ''}
+        evidenceLabel={label}
+        defaultFacingMode={defaultFacingMode}
+        evidenceContext={evidenceContext}
+      />
     </div>
   );
 }

@@ -139,9 +139,9 @@ const DICT = {
     'login.accessDenied': 'Access denied. Please contact your supervisor or admin.',
 
     // Photo & Date Controls
-    'photo.emptyHint': 'Take a photo or choose from gallery',
+    'photo.emptyHint': 'Capture a live photo (gallery disabled)',
     'photo.autoOptimized': '',
-    'photo.takePhoto': 'Take Photo',
+    'photo.takePhoto': 'Capture Live Photo',
     'photo.gallery': 'Gallery',
     'photo.retake': 'Retake',
     'photo.remove': 'Remove photo',

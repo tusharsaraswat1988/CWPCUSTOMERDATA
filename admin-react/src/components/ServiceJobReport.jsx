@@ -187,6 +187,20 @@ export function ServiceJobReport({ job: selectedJob, status, overdue }) {
   const accounts = useMemo(() => (Array.isArray(data?.accounts) ? data.accounts : []), [data?.accounts]);
   const linkedAccountId = data?.accountId || null;
 
+  const evidenceSummary = data?.evidenceSummary || null;
+  const evidenceRecords = useMemo(
+    () => (Array.isArray(data?.evidenceRecords) ? data.evidenceRecords : []),
+    [data?.evidenceRecords]
+  );
+  const evidenceTone =
+    evidenceSummary?.status === 'checks_passed'
+      ? 'success'
+      : evidenceSummary?.status === 'suspicious_evidence' || evidenceSummary?.status === 'rejected_evidence'
+      ? 'danger'
+      : evidenceSummary?.status === 'location_unverified' || evidenceSummary?.status === 'offline_evidence'
+      ? 'warning'
+      : 'neutral';
+
   const beforePhotos = normalizePhotoUrls(actual?.beforePhotos ?? job.before_photos ?? job.beforePhotos, job.before_photo_url);
   const afterPhotos = normalizePhotoUrls(actual?.afterPhotos ?? job.after_photos ?? job.afterPhotos, job.after_photo_url);
   const galleryItems = useMemo(
@@ -460,11 +474,56 @@ export function ServiceJobReport({ job: selectedJob, status, overdue }) {
         title="Photographic & GPS evidence"
         subtitle="Side-by-side Before & After photos with click-to-zoom viewer and GPS verification status"
         badge={
-          galleryItems.length > 0 ? (
-            <StatusBadge label={`${beforePhotos.length} Before · ${afterPhotos.length} After`} tone="info" />
-          ) : null
+          <div className="flex flex-wrap items-center gap-1.5">
+            {evidenceSummary?.label ? (
+              <StatusBadge label={evidenceSummary.label} tone={evidenceTone} />
+            ) : null}
+            {galleryItems.length > 0 ? (
+              <StatusBadge label={`${beforePhotos.length} Before · ${afterPhotos.length} After`} tone="info" />
+            ) : null}
+          </div>
         }
       >
+        {evidenceRecords.length > 0 ? (
+          <div className="rounded-lg border border-[var(--cwp-border)] bg-[var(--cwp-surface-elevated)] p-2.5 text-[11px] space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="text-[var(--cwp-ink)]">Evidence Integrity Summary</strong>
+              <span className="text-slate-500">
+                Source: {evidenceSummary?.source === 'live_camera_pwa'
+                  ? 'Live Camera (PWA)'
+                  : evidenceSummary?.source === 'offline_live_camera'
+                  ? 'Offline Live Camera'
+                  : evidenceSummary?.source === 'admin_exception'
+                  ? 'Administrative Exception'
+                  : 'Legacy Evidence'}
+              </span>
+            </div>
+            {(evidenceSummary?.duplicateCount > 0 || evidenceSummary?.fraudFlagCount > 0) ? (
+              <p className="text-amber-700 font-medium">
+                {evidenceSummary.duplicateCount > 0 ? `Duplicate match detected (${evidenceSummary.duplicateCount}). ` : ''}
+                {evidenceSummary.fraudFlagCount > 0 ? `${evidenceSummary.fraudFlagCount} integrity flag(s) recorded.` : ''}
+              </p>
+            ) : null}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-0.5">
+              {evidenceRecords.slice(0, 4).map((rec) => (
+                <div key={rec.id} className="rounded border border-[var(--cwp-border)] bg-white/60 dark:bg-black/20 px-2 py-1 space-y-0.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-semibold text-[var(--cwp-ink)] capitalize">{String(rec.evidence_type || '').replace(/_/g, ' ')}</span>
+                    <span className="text-[10px] text-slate-500 tabular-nums">
+                      {rec.gps_accuracy_meters != null ? `±${Math.round(rec.gps_accuracy_meters)}m` : 'No GPS acc'}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    Captured: {rec.client_captured_at ? formatDateTime(rec.client_captured_at) : '—'} · Received: {rec.server_received_at ? formatDateTime(rec.server_received_at) : '—'}
+                  </div>
+                  {Array.isArray(rec.fraud_flags) && rec.fraud_flags.length > 0 ? (
+                    <div className="text-[10px] text-amber-700 truncate">Flags: {rec.fraud_flags.join(', ')}</div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {[
             { title: 'Before Service', timestamp: startedAt, items: beforePhotos, offset: 0 },

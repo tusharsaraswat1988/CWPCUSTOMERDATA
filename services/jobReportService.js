@@ -2,6 +2,17 @@
 const db = require('../db');
 const jobs = require('../db/repositories/serviceJobsRepo');
 const org = require('./orgScopeService');
+const evidenceSecurityService = require('./evidenceSecurityService');
+const EVIDENCE_STATUS_LABELS = {
+  checks_passed: 'Evidence Checks Passed',
+  pending_verification: 'Pending Verification',
+  location_unverified: 'Location Unverified',
+  suspicious_evidence: 'Suspicious Evidence',
+  offline_evidence: 'Offline Evidence',
+  admin_exception: 'Administrative Exception',
+  legacy_evidence: 'Legacy Evidence',
+  rejected_evidence: 'Rejected Evidence',
+};
 const same = (a,b) => a != null && b != null && String(a) === String(b);
 function error(message,statusCode,code){return Object.assign(new Error(message),{statusCode,code});}
 function summarizeLedger(events, accountId, completed){
@@ -112,7 +123,31 @@ async function getJobReport(id,scope,{database=db,repository=jobs}={}){
       completeGps: { lat: job.complete_gps_lat ?? null, lng: job.complete_gps_lng ?? null, verified: job.complete_gps_verified ?? null, distanceMeters: job.complete_gps_distance_meters ?? null },
       notes: job.completion_notes || job.notes || null,
     };
+    const evidenceRecords = await evidenceSecurityService.getEvidenceRecordsForTarget('service_job', id, client);
+    const hasEvidenceRecords = evidenceRecords.length > 0;
+    const latestStatus = hasEvidenceRecords
+      ? (evidenceRecords.some((r) => r.verification_status === 'rejected_evidence')
+          ? 'rejected_evidence'
+          : evidenceRecords.some((r) => r.verification_status === 'suspicious_evidence')
+          ? 'suspicious_evidence'
+          : evidenceRecords.some((r) => r.verification_status === 'offline_evidence')
+          ? 'offline_evidence'
+          : evidenceRecords.some((r) => r.verification_status === 'location_unverified')
+          ? 'location_unverified'
+          : evidenceRecords.every((r) => r.verification_status === 'checks_passed')
+          ? 'checks_passed'
+          : 'pending_verification')
+      : ((actualExecution.beforePhotos.length > 0 || actualExecution.afterPhotos.length > 0) ? 'legacy_evidence' : 'pending_verification');
+    const evidenceSummary = {
+      status: latestStatus,
+      label: EVIDENCE_STATUS_LABELS[latestStatus] || 'Pending Verification',
+      recordCount: evidenceRecords.length,
+      duplicateCount: evidenceRecords.filter((r) => r.duplicate_of_evidence_id != null).length,
+      fraudFlagCount: evidenceRecords.reduce((n, r) => n + (Array.isArray(r.fraud_flags) ? r.fraud_flags.length : 0), 0),
+      source: hasEvidenceRecords ? evidenceRecords[0].evidence_source : (actualExecution.afterPhotos.length > 0 ? 'legacy_migrated' : null),
+    };
     const response={job, audit, review, addons:addonRows.slice(0,100), addonsHasMore:addonRows.length>100,
+      evidenceRecords, evidenceSummary,
       packageRestricted:!canRead, financialRestricted:!canReadFinance,
       purchasedService:null, scheduledService, actualExecution, entitlementSummary:[], financialPosition:null,
       booking:null, accounts:[], linkage:'unlinked', ledger:null};

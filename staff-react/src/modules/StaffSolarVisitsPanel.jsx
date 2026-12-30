@@ -165,18 +165,27 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
           : createMutationId();
       attemptRef.current = { visitId, kind: 'solar_visit_complete', mutationId: stableMutId };
 
-      const gps = await getFastSoftGps(350);
+      const liveGps = proofPhoto.gps?.ok ? proofPhoto.gps : null;
+      const fallbackGps = liveGps ? null : await getFastSoftGps(350);
+      const lat = liveGps?.latitude ?? fallbackGps?.latitude ?? null;
+      const lng = liveGps?.longitude ?? fallbackGps?.longitude ?? null;
+      const acc = liveGps?.accuracyMeters ?? fallbackGps?.accuracyMeters ?? null;
+      const gpsCapturedAt = liveGps?.capturedAt ?? null;
       const meta = getClientTelemetryMeta();
       const payload = {
         visitId,
-        latitude: gps.latitude,
-        longitude: gps.longitude,
-        accuracyMeters: gps.accuracyMeters,
-        permissionStatus: gps.punchLocationStatus,
+        latitude: lat,
+        longitude: lng,
+        accuracyMeters: acc,
+        gpsCapturedAt,
+        permissionStatus: liveGps ? 'granted' : (fallbackGps?.punchLocationStatus || 'unavailable'),
+        captureSessionToken: proofPhoto.captureSessionToken || null,
         ...meta,
         completionProof: {
           photoBase64: proofPhoto.base64,
           mimeType: proofPhoto.mimeType || 'image/jpeg',
+          perceptualHash: proofPhoto.perceptualHash || null,
+          clientCapturedAt: proofPhoto.clientCapturedAt || new Date().toISOString(),
           notes: proofNotes.trim() || 'Solar visit completed by staff',
           clientMutationId: stableMutId,
         },
@@ -566,6 +575,13 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
               required
               captureMode="environment"
               photo={proofPhoto}
+              evidenceContext={completeTarget ? {
+                targetType: 'solar_visit',
+                targetId: String(completeTarget.id),
+                evidenceType: 'solar_after',
+                title: t('solar.completeTitle'),
+                subtitle: completeTarget.customer_name || 'Solar Site',
+              } : null}
               onChange={(next) => setProofPhoto(next)}
               onProcessingChange={setPhotoProcessing}
             />

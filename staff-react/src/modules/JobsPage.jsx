@@ -585,7 +585,13 @@ export default function JobsPage() {
 
     setBusyJobId(vehKey);
     try {
-      const gps = await getFastSoftGps(5000);
+      const liveGps = dccPhoto.gps?.ok ? dccPhoto.gps : null;
+      const fallbackGps = liveGps ? null : await getFastSoftGps(3000);
+      const lat = liveGps?.latitude ?? fallbackGps?.latitude ?? null;
+      const lng = liveGps?.longitude ?? fallbackGps?.longitude ?? null;
+      const acc = liveGps?.accuracyMeters ?? fallbackGps?.accuracyMeters ?? null;
+      const gpsCapturedAt = liveGps?.capturedAt ?? null;
+      const gpsStatus = liveGps ? 'captured' : (fallbackGps?.punchLocationStatus || 'gps_unavailable');
       const completedAtDevice = new Date().toISOString();
       const targetSnapshot = dccTarget;
       const wasCarNotPresent = carNotPresent;
@@ -598,19 +604,27 @@ export default function JobsPage() {
         staffId: staff.staffId,
         photoBase64: dccPhoto.base64,
         mimeType: dccPhoto.mimeType || 'image/jpeg',
+        perceptualHash: dccPhoto.perceptualHash || null,
+        clientCapturedAt: dccPhoto.clientCapturedAt || completedAtDevice,
+        imageWidth: dccPhoto.imageWidth || null,
+        imageHeight: dccPhoto.imageHeight || null,
+        captureSessionToken: dccPhoto.captureSessionToken || null,
+        captureSessionId: dccPhoto.captureSessionId || null,
+        evidenceSource: dccPhoto.evidenceSource || 'live_camera_pwa',
         requirePhoto: true,
         completedAtDevice,
         carNotPresent: wasCarNotPresent,
         tag: wasCarNotPresent ? 'car_not_present' : null,
         status: wasCarNotPresent ? 'car_not_present' : 'completed',
         notes,
-        latitude: gps.latitude,
-        longitude: gps.longitude,
-        accuracyMeters: gps.accuracyMeters,
-        punchLatitude: gps.punchLatitude,
-        punchLongitude: gps.punchLongitude,
-        punchAccuracyMeters: gps.punchAccuracyMeters,
-        punchLocationStatus: gps.punchLocationStatus,
+        latitude: lat,
+        longitude: lng,
+        accuracyMeters: acc,
+        punchLatitude: lat,
+        punchLongitude: lng,
+        punchAccuracyMeters: acc,
+        gpsCapturedAt,
+        punchLocationStatus: gpsStatus,
       };
 
       const outcome = await executeOrQueue({
@@ -716,19 +730,29 @@ export default function JobsPage() {
     const jId = String(specialStartTarget.jobId || specialStartTarget.id);
     setBusyJobId(jId);
     try {
-      const gps = await getFastSoftGps(250);
+      const primaryPhoto = specialBeforePhoto || specialBeforePhoto2;
+      const liveGps = primaryPhoto?.gps?.ok ? primaryPhoto.gps : null;
+      const fallbackGps = liveGps ? null : await getFastSoftGps(250);
+      const lat = liveGps?.latitude ?? fallbackGps?.latitude ?? null;
+      const lng = liveGps?.longitude ?? fallbackGps?.longitude ?? null;
+      const acc = liveGps?.accuracyMeters ?? fallbackGps?.accuracyMeters ?? null;
+      const gpsCapturedAt = liveGps?.capturedAt ?? null;
       /** @type {Record<string, any>} */
       const payload = {
         jobId: jId,
         staffId: staff.staffId,
         startedAtDevice: new Date().toISOString(),
-        latitude: gps.latitude,
-        longitude: gps.longitude,
-        accuracyMeters: gps.accuracyMeters,
-        punchLatitude: gps.punchLatitude,
-        punchLongitude: gps.punchLongitude,
-        punchAccuracyMeters: gps.punchAccuracyMeters,
-        punchLocationStatus: gps.punchLocationStatus,
+        captureSessionToken: specialBeforePhoto?.captureSessionToken || specialBeforePhoto2?.captureSessionToken || null,
+        perceptualHash: primaryPhoto?.perceptualHash || null,
+        clientCapturedAt: primaryPhoto?.clientCapturedAt || null,
+        latitude: lat,
+        longitude: lng,
+        accuracyMeters: acc,
+        punchLatitude: lat,
+        punchLongitude: lng,
+        punchAccuracyMeters: acc,
+        gpsCapturedAt,
+        punchLocationStatus: liveGps ? 'captured' : (fallbackGps?.punchLocationStatus || 'gps_unavailable'),
       };
       const beforePhotosList = [];
       if (specialBeforePhoto?.base64) {
@@ -791,14 +815,20 @@ export default function JobsPage() {
 
     setBusyJobId(jId);
     try {
-      const gps = await getFastSoftGps(250);
+      const liveGps = specialPhoto?.gps?.ok ? specialPhoto.gps : null;
+      const fallbackGps = liveGps ? null : await getFastSoftGps(250);
+      const lat = liveGps?.latitude ?? fallbackGps?.latitude ?? null;
+      const lng = liveGps?.longitude ?? fallbackGps?.longitude ?? null;
+      const acc = liveGps?.accuracyMeters ?? fallbackGps?.accuracyMeters ?? null;
+      const gpsCapturedAt = liveGps?.capturedAt ?? null;
+      const gpsStatus = liveGps ? 'captured' : (fallbackGps?.punchLocationStatus || 'gps_unavailable');
       const completedAtDevice = new Date().toISOString();
       const notes = specialNotes.trim();
       const photosList = [
-        { base64: specialPhoto.base64, mimeType: specialPhoto.mimeType || 'image/jpeg' },
+        { base64: specialPhoto.base64, mimeType: specialPhoto.mimeType || 'image/jpeg', perceptualHash: specialPhoto.perceptualHash || null },
       ];
       if (specialPhoto2?.base64) {
-        photosList.push({ base64: specialPhoto2.base64, mimeType: specialPhoto2.mimeType || 'image/jpeg' });
+        photosList.push({ base64: specialPhoto2.base64, mimeType: specialPhoto2.mimeType || 'image/jpeg', perceptualHash: specialPhoto2.perceptualHash || null });
       }
       const offlinePayload = {
         jobId: jId,
@@ -806,18 +836,22 @@ export default function JobsPage() {
         outcome: 'completed',
         photoBase64: photosList[0].base64,
         mimeType: photosList[0].mimeType,
+        perceptualHash: specialPhoto.perceptualHash || null,
+        clientCapturedAt: specialPhoto.clientCapturedAt || completedAtDevice,
+        captureSessionToken: specialPhoto.captureSessionToken || null,
         photos: photosList,
         requirePhoto: true,
         notes,
         performedAddonIds: selectedAddonIds,
         completedAtDevice,
-        latitude: gps.latitude,
-        longitude: gps.longitude,
-        accuracyMeters: gps.accuracyMeters,
-        punchLatitude: gps.punchLatitude,
-        punchLongitude: gps.punchLongitude,
-        punchAccuracyMeters: gps.punchAccuracyMeters,
-        punchLocationStatus: gps.punchLocationStatus,
+        latitude: lat,
+        longitude: lng,
+        accuracyMeters: acc,
+        punchLatitude: lat,
+        punchLongitude: lng,
+        punchAccuracyMeters: acc,
+        gpsCapturedAt,
+        punchLocationStatus: gpsStatus,
       };
 
       const outcome = await executeOrQueue({
@@ -825,35 +859,11 @@ export default function JobsPage() {
         label: `${specialCompleteTarget.customerName} (${specialCompleteTarget.serviceType || 'Job'})`,
         payload: offlinePayload,
         onlineExecutor: async (clientMutationId) => {
-          // Step 1: Upload and verify proof photo(s) while job remains in_progress.
-          // If upload fails, completeSpecialJob is never invoked.
-          const proofRes = await restStaffRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(jId)}/proof-photos`, {
-            method: 'POST',
-            body: { photos: photosList },
-          });
-          const uploadedUrls = Array.isArray(proofRes?.afterPhotos) ? proofRes.afterPhotos : [];
-          if (uploadedUrls.length === 0) {
-            throw new Error('Photo upload did not return a confirmed image URL.');
-          }
-          // Step 2: Complete job using the confirmed uploaded URL(s).
           return restStaffRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(jId)}/complete`, {
             method: 'POST',
             body: {
-              jobId: jId,
-              staffId: staff.staffId,
-              outcome: 'completed',
-              afterPhotoUrls: uploadedUrls,
-              notes,
-              performedAddonIds: selectedAddonIds,
-              completedAtDevice,
+              ...offlinePayload,
               clientMutationId,
-              latitude: gps.latitude,
-              longitude: gps.longitude,
-              accuracyMeters: gps.accuracyMeters,
-              punchLatitude: gps.punchLatitude,
-              punchLongitude: gps.punchLongitude,
-              punchAccuracyMeters: gps.punchAccuracyMeters,
-              punchLocationStatus: gps.punchLocationStatus,
             },
           });
         },
@@ -1710,6 +1720,13 @@ export default function JobsPage() {
             required
             captureMode="environment"
             photo={dccPhoto}
+            evidenceContext={dccTarget?.vehicleId ? {
+              targetType: 'dcc_job',
+              targetId: String(dccTarget.vehicleId),
+              evidenceType: carNotPresent ? 'dcc_car_not_present' : 'dcc_after',
+              title: dccTarget?.customerName || 'DCC Proof',
+              subtitle: dccTarget?.vehicle || t('today.dcc'),
+            } : null}
             onChange={(next) => {
               setDccPhoto(next);
               if (next) setDccFormError('');
@@ -1784,6 +1801,13 @@ export default function JobsPage() {
             required={isCarWashJob(specialStartTarget)}
             captureMode="environment"
             photo={specialBeforePhoto}
+            evidenceContext={specialStartTarget ? {
+              targetType: 'service_job',
+              targetId: String(specialStartTarget.jobId || specialStartTarget.id),
+              evidenceType: 'job_before',
+              title: t('jobs.startServiceTitle'),
+              subtitle: specialStartTarget.customerName || '',
+            } : null}
             onChange={(next) => {
               setSpecialBeforePhoto(next);
               if (next) setSpecialStartError('');
@@ -1850,6 +1874,13 @@ export default function JobsPage() {
             required
             captureMode="environment"
             photo={specialPhoto}
+            evidenceContext={specialCompleteTarget ? {
+              targetType: 'service_job',
+              targetId: String(specialCompleteTarget.jobId || specialCompleteTarget.id),
+              evidenceType: 'job_after',
+              title: t('jobs.completeServiceTitle'),
+              subtitle: specialCompleteTarget.customerName || '',
+            } : null}
             onChange={(next) => {
               setSpecialPhoto(next);
               if (next) setSpecialFormError('');

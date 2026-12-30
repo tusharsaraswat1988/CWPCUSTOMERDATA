@@ -863,7 +863,11 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
       const resolvePhotoRef = async (rawVal, mimeHint = 'image/jpeg') => {
         if (!rawVal || typeof rawVal !== 'string') return null;
         if (/^(https?:\/\/|\/uploads\/)/i.test(rawVal.trim())) {
-          return rawVal.trim();
+          throw createSolarLifecycleError(
+            'External photo URLs are not permitted. Capture a live photo inside the app.',
+            400,
+            'EXTERNAL_PHOTO_URL_FORBIDDEN'
+          );
         }
         const check = mediaSecurityService.validateUploadPayload({ base64: rawVal, mimeType: mimeHint }, { allowPdf: false });
         if (!check.valid) {
