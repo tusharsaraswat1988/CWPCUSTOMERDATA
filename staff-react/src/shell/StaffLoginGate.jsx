@@ -2,6 +2,7 @@ import BrandLogo from '../lib/BrandLogo';
 import React, { useState } from 'react';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
+import { isNativeContainer } from '../lib/platform';
 import { Button } from '../components/ui';
 
 export function StaffLoginGate() {
@@ -119,6 +120,18 @@ export function StaffLoginGate() {
           <Button type="submit" size="lg" variant="primary" loading={submitting} className="w-full" icon="login">{submitting?t('login.signingIn'):t('login.signIn')}</Button>
         </form>
         <div className="mt-5 text-center text-sm text-slate-600 leading-relaxed">{t('login.helpPin')}</div>
+        {!isNativeContainer() && (
+          <div className="mt-5 pt-4 border-t border-slate-200/80 dark:border-slate-700/80 text-center">
+            <a
+              href="/staff/download"
+              className="inline-flex items-center justify-center gap-1.5 min-h-11 px-3 rounded-xl text-sm font-medium text-[#007A85] dark:text-[#4FD1C5] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">smartphone</span>
+              <span>{t('login.downloadApp')}</span>
+            </a>
+            <div className="text-xs text-slate-500 dark:text-slate-400">{t('login.downloadAppMeta')}</div>
+          </div>
+        )}
       </section>
       <footer className="text-center text-xs text-slate-500 px-5 pb-5 pt-3">CWP Detailers &amp; Motors</footer>
     </main>
