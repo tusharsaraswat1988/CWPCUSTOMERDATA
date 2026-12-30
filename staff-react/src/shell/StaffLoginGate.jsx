@@ -113,7 +113,7 @@ export function StaffLoginGate() {
           <div>
             <label htmlFor="staff-pin" className="block text-sm font-semibold text-slate-800 mb-1.5">{t('login.pinLabel')}</label>
             <div className="flex items-center min-h-12 bg-slate-50 border border-slate-300 rounded-xl focus-within:ring-2 focus-within:ring-sky-600">
-              <input id="staff-pin" name="pin" type={showPin?'text':'password'} inputMode="numeric" pattern="[0-9]*" maxLength={6} enterKeyHint="go" autoComplete="current-password" required disabled={submitting} value={pin} onChange={e=>{setPin(e.target.value.replace(/\D/g,'').slice(0,6));setError('')}} placeholder={t('login.pinPlaceholder')} className="min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none"/>
+              <input id="staff-pin" name="pin" type="tel" inputMode="numeric" pattern="[0-9]*" maxLength={6} enterKeyHint="go" autoComplete="one-time-code" required disabled={submitting} value={pin} onChange={e=>{setPin(e.target.value.replace(/\D/g,'').slice(0,6));setError('')}} placeholder={t('login.pinPlaceholder')} className={'min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none'+(showPin?'':' cwp-pin-masked')}/>
               <button type="button" aria-label={showPin?t('login.hidePin'):t('login.showPin')} aria-pressed={showPin} onClick={()=>setShowPin(v=>!v)} className="size-12 shrink-0 flex items-center justify-center text-slate-600"><span className="material-symbols-outlined" aria-hidden="true">{showPin?'visibility_off':'visibility'}</span></button>
             </div>
           </div>

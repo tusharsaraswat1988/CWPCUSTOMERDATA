@@ -1378,9 +1378,9 @@ async function handleHttpRequest(req, res) {
   }
 
   // Signed Production Staff APK Download Endpoint (verified SHA-256 artifact)
-  const STAFF_APK_PATH = path.join(__dirname, 'downloads', 'CWP-Staff-v1.3.apk');
-  const STAFF_APK_VERSION = '1.3';
-  const STAFF_APK_SHA256 = 'BEC6FFF545A119191B73F80EAD22DAACAB2D1A1487F85869B71898552C217BF3';
+  const STAFF_APK_PATH = path.join(__dirname, 'downloads', 'CWP-Staff-v1.4.apk');
+  const STAFF_APK_VERSION = '1.4';
+  const STAFF_APK_SHA256 = 'DFA6EFDE3F254E5D367F2AC034F973CB12E0ADE9A40C2439E7B72F19C878C540';
   const staffApkGateOpen = String(process.env.STAFF_APK_DOWNLOAD_ENABLED || 'true').toLowerCase() !== 'false';
 
   if (req.method === 'GET' && pathname === '/staff/download/apk') {
@@ -1391,7 +1391,7 @@ async function handleHttpRequest(req, res) {
     const stat = fs.statSync(STAFF_APK_PATH);
     res.writeHead(200, {
       'Content-Type': 'application/vnd.android.package-archive',
-      'Content-Disposition': 'attachment; filename="CWP-Staff-v1.3.apk"',
+      'Content-Disposition': 'attachment; filename="CWP-Staff-v1.4.apk"',
       'Content-Length': stat.size,
       'Cache-Control': 'no-cache',
       'X-Content-Type-Options': 'nosniff',

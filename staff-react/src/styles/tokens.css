@@ -88,6 +88,11 @@ html, body {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* Numeric PIN masking that keeps Android/Gboard/Samsung numeric keypad open */
+.cwp-pin-masked {
+  -webkit-text-security: disc;
+}
+
 .material-symbols-outlined {
   font-family: 'Material Symbols Outlined';
   font-weight: normal;
