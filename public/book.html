@@ -367,6 +367,9 @@
                   <button type="button" id="enqMapSearchBtn" class="enq-btn-secondary enq-btn-sm">Search</button>
                 </div>
                 <div id="enqMapSearchResults" class="enq-map-search-results" hidden></div>
+                <div class="enq-map-actions">
+                  <button type="button" id="enqRecenterMapBtn" class="enq-btn-secondary enq-btn-sm">◎ Recenter to My Location</button>
+                </div>
 
                 <div class="enq-map-canvas-wrap">
                   <div id="enqMapCanvas" class="enq-map-canvas" role="application" aria-label="Interactive service location map"></div>
@@ -392,6 +395,11 @@
                 </div>
               </div>
               <p id="enqMapFeedback" class="enq-map-feedback" role="status" aria-live="polite" hidden></p>
+              <div id="enqGpsHelp" class="enq-map-detected" hidden>
+                <p>Android: turn on Location from Quick Settings and allow browser location access. iPhone: open Settings → Privacy &amp; Security → Location Services, then allow location access for your browser. Enable Precise Location if available.</p>
+                <button type="button" id="enqRetryGpsBtn" class="enq-btn-secondary enq-btn-sm">Try Again</button>
+                <p>You can also choose a pin manually or skip this optional step.</p>
+              </div>
             </div>
           </fieldset>
 
@@ -511,6 +519,6 @@
   <!-- Informational Toast Region (Coming Soon) -->
   <div id="enqToastRegion" class="enq-toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/js/book.js?v=1.0.1" defer></script>
+  <script src="/js/book.js?v=1.0.2" defer></script>
 </body>
 </html>

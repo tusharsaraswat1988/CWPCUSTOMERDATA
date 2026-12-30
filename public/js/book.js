@@ -30,6 +30,8 @@
       pendingPin: null,
       confirmedPin: null,
       detectedCity: null,
+      gpsRequest: 0,
+      gpsBusy: false,
     },
   };
 
@@ -481,12 +483,16 @@
         });
         state.map.marker.addListener('dragend', (ev) => {
           if (ev?.latLng) {
+            cancelGpsRequest();
+            updateMapFeedback('');
             setPendingPin(ev.latLng.lat(), ev.latLng.lng(), null, 'manual_pin');
           }
         });
         state.map.instance.addListener('click', (ev) => {
           if (ev?.latLng) {
             state.map.marker.setPosition(ev.latLng);
+            cancelGpsRequest();
+            updateMapFeedback('');
             setPendingPin(ev.latLng.lat(), ev.latLng.lng(), null, 'manual_pin');
           }
         });
@@ -516,6 +522,8 @@
       locality: '',
     };
 
+    const requestedPin = state.map.pendingPin;
+    state.map.detectedCity = null;
     const detectedEl = $('enqMapDetectedAddress');
     const mismatchBox = $('enqCityMismatchBox');
     if (detectedEl) detectedEl.textContent = `Looking up address for (${cleanLat.toFixed(5)}, ${cleanLng.toFixed(5)})...`;
@@ -526,7 +534,8 @@
       if (!res.ok) throw new Error('reverse failed');
       const json = await res.json();
       const info = json?.data?.result;
-      if (info && state.map.pendingPin) {
+      if (state.map.pendingPin !== requestedPin) return;
+      if (info) {
         state.map.pendingPin.formattedAddress = info.formattedAddress || '';
         state.map.pendingPin.locality = info.locality || '';
         state.map.detectedCity = info.matchedCity || null;
@@ -547,11 +556,14 @@
         detectedEl.textContent = `Selected coordinates: ${cleanLat.toFixed(5)}, ${cleanLng.toFixed(5)}`;
       }
     } catch {
+      if (state.map.pendingPin !== requestedPin) return;
       if (detectedEl) detectedEl.textContent = `Selected coordinates: ${cleanLat.toFixed(5)}, ${cleanLng.toFixed(5)}`;
     }
   }
 
   function confirmPendingPin() {
+    if (state.map.gpsBusy) return;
+    clearGpsHelp();
     if (!state.map.pendingPin) {
       $('enqMapPanel').hidden = true;
       return;
@@ -576,6 +588,7 @@
   }
 
   function removeConfirmedPin() {
+    cancelGpsRequest();
     state.map.confirmedPin = null;
     state.map.pendingPin = null;
     state.map.detectedCity = null;
@@ -618,6 +631,8 @@
         btn.textContent = r.formattedAddress;
         btn.addEventListener('click', async () => {
           box.hidden = true;
+          cancelGpsRequest();
+          updateMapFeedback('');
           await ensureMapInitialized(r.latitude, r.longitude);
           await setPendingPin(r.latitude, r.longitude, null, 'search_select');
         });
@@ -632,30 +647,78 @@
     }
   }
 
+  function setGpsBusy(busy) {
+    state.map.gpsBusy = busy;
+    for (const id of ['enqUseGpsBtn', 'enqRecenterMapBtn', 'enqRetryGpsBtn', 'enqConfirmPinBtn']) {
+      const btn = $(id);
+      if (btn) btn.disabled = busy;
+    }
+  }
+
+  function clearGpsHelp() {
+    const help = $('enqGpsHelp');
+    if (help) help.hidden = true;
+  }
+
+  function cancelGpsRequest() {
+    state.map.gpsRequest += 1;
+    setGpsBusy(false);
+    clearGpsHelp();
+  }
+
+  function showGpsHelp(message) {
+    updateMapFeedback(message);
+    const help = $('enqGpsHelp');
+    if (help) help.hidden = false;
+  }
+
   function requestCurrentGps() {
-    if (!navigator.geolocation) {
-      updateMapFeedback('Location is unavailable in this browser. You can enter your address manually above.');
+    if (state.map.gpsBusy) return;
+    clearGpsHelp();
+    if (!navigator.geolocation || window.isSecureContext === false) {
+      updateMapFeedback('Location is unavailable in this browser. Open this page in a secure browser, or choose a pin or enter your address manually.');
       return;
     }
-    const btn = $('enqUseGpsBtn');
-    if (btn) btn.disabled = true;
-    updateMapFeedback('Requesting your current location...');
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        if (btn) btn.disabled = false;
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        const acc = pos.coords.accuracy;
-        updateMapFeedback('Location detected. Confirm the pin on the map.');
-        await ensureMapInitialized(lat, lng);
-        await setPendingPin(lat, lng, acc, 'current_location');
-      },
-      () => {
-        if (btn) btn.disabled = false;
-        updateMapFeedback('Location access was denied or unavailable. You can still submit your enquiry without GPS.');
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-    );
+    const request = ++state.map.gpsRequest;
+    setGpsBusy(true);
+    updateMapFeedback('Requesting your current location. Allow location access if your browser asks.');
+    const fail = (error) => {
+      if (request !== state.map.gpsRequest) return;
+      setGpsBusy(false);
+      const message = error?.code === 1
+        ? 'Location permission is blocked. Enable device Location and allow location access for this website in your browser settings, then tap Try Again.'
+        : error?.code === 3
+          ? 'Location took too long. Turn on device Location (GPS), enable precise location if available, and tap Try Again.'
+          : 'Current location is unavailable. Turn on device Location (GPS), allow browser location access, and tap Try Again.';
+      showGpsHelp(message);
+    };
+    try {
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          if (request !== state.map.gpsRequest) return;
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          const acc = pos.coords.accuracy;
+          try {
+            const available = await ensureMapInitialized(lat, lng);
+            if (request !== state.map.gpsRequest) return;
+            await setPendingPin(lat, lng, acc, 'current_location');
+            if (request !== state.map.gpsRequest) return;
+            updateMapFeedback(available
+              ? 'Current location detected. Check the pin and confirm your service location.'
+              : 'Current coordinates detected. You can confirm them even though the interactive map is unavailable.');
+          } catch {
+            fail({ code: 2 });
+          } finally {
+            if (request === state.map.gpsRequest) setGpsBusy(false);
+          }
+        },
+        fail,
+        { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
+      );
+    } catch {
+      fail({ code: 2 });
+    }
   }
 
   /* ========================================================================
@@ -1079,13 +1142,27 @@
 
     // Map controls
     $('enqOpenMapBtn')?.addEventListener('click', async () => {
+      if (state.map.gpsBusy) return;
       const pin = state.map.confirmedPin;
-      await ensureMapInitialized(pin?.latitude ?? state.selectedCity?.lat, pin?.longitude ?? state.selectedCity?.lng);
+      const available = await ensureMapInitialized(pin?.latitude ?? state.selectedCity?.lat, pin?.longitude ?? state.selectedCity?.lng);
+      state.map.pendingPin = pin ? { ...pin } : null;
+      state.map.detectedCity = null;
+      $('enqCityMismatchBox').hidden = true;
+      $('enqMapDetectedAddress').textContent = pin ? (pin.formattedAddress || 'Previously selected location') : (available ? 'Tap the map or move the pin to select your service location, or use Recenter to My Location.' : 'You can use your current location or enter your address manually.');
     });
     $('enqUseGpsBtn')?.addEventListener('click', requestCurrentGps);
+    $('enqRecenterMapBtn')?.addEventListener('click', requestCurrentGps);
+    $('enqRetryGpsBtn')?.addEventListener('click', requestCurrentGps);
     $('enqRemovePinBtn')?.addEventListener('click', removeConfirmedPin);
     $('enqConfirmPinBtn')?.addEventListener('click', confirmPendingPin);
-    $('enqSkipMapBtn')?.addEventListener('click', () => { $('enqMapPanel').hidden = true; });
+    $('enqSkipMapBtn')?.addEventListener('click', () => {
+      cancelGpsRequest();
+      state.map.pendingPin = null;
+      state.map.detectedCity = null;
+      $('enqCityMismatchBox').hidden = true;
+      $('enqMapPanel').hidden = true;
+      updateMapFeedback('');
+    });
     $('enqMapSearchBtn')?.addEventListener('click', runMapSearch);
     $('enqMapSearchInput')?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
