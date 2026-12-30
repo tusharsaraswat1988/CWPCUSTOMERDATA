@@ -96,6 +96,12 @@ function buildEnquiryNoteLine(data, enquiryRef, coverageStatus) {
   if (data.registrationNo) parts.push(`Reg: ${data.registrationNo}`);
   if (data.panelCount) parts.push(`Panels: ${data.panelCount}`);
   if (data.kwLoad) parts.push(`Capacity: ${data.kwLoad} kW`);
+  if (data.leadSource) {
+    const srcText = data.leadSource === 'other' && data.otherSourceName
+      ? `other (${data.otherSourceName})`
+      : data.leadSource;
+    parts.push(`Source: ${srcText}`);
+  }
   if (data.notes) parts.push(`Notes: ${data.notes}`);
   return parts.join(' | ');
 }
@@ -230,21 +236,23 @@ async function submitPublicEnquiry(validatedData, {
       // 4. Create new CRM lead in public.customers
       const leadCode = await customersRepo.allocateNextCustomerCode(true, client);
       const interestedService = SERVICE_LABELS[validatedData.serviceChoice] || 'Car Care';
+      const resolvedLeadSource = validatedData.leadSource || 'website';
+      const resolvedOtherSource = resolvedLeadSource === 'other' ? (validatedData.otherSourceName || null) : null;
       const insertCust = await client.query(
         `INSERT INTO public.customers (
            customer_code, name, phone, email, notes, lead_notes,
-           is_active, is_lead, lead_status, lead_stage, lead_source,
+           is_active, is_lead, lead_status, lead_stage, lead_source, other_source_name,
            interested_service, preferred_seater_type, panel_count, solar_kw_load,
            enquiry_city_id, enquiry_city_name, enquiry_state_name, city_confirmed_by_user,
            service_coverage_status, enquiry_source_channel, campaign_attribution,
            last_enquiry_ref
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
-           TRUE, TRUE, 'open', 'new', 'website',
-           $7, $8, $9, $10,
-           $11, $12, $13, $14,
-           $15, 'public_web_book', $16::jsonb,
-           $17
+           TRUE, TRUE, 'open', 'new', $7, $8,
+           $9, $10, $11, $12,
+           $13, $14, $15, $16,
+           $17, 'public_web_book', $18::jsonb,
+           $19
          )
          RETURNING id`,
         [
@@ -254,6 +262,8 @@ async function submitPublicEnquiry(validatedData, {
           validatedData.email,
           validatedData.notes || null,
           noteLine,
+          resolvedLeadSource,
+          resolvedOtherSource,
           interestedService,
           validatedData.seaterType && validatedData.seaterType !== 'not_sure' ? validatedData.seaterType : null,
           validatedData.panelCount,

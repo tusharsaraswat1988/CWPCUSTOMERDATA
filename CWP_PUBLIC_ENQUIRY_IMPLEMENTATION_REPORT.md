@@ -57,3 +57,11 @@
 - Set `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` in Railway production before cutover (production fails closed without them).
 - Run `migrations/115_public_enquiry_and_coverage.sql` on production DB with owner authorization.
 - Commit/push/deploy remains owner-reserved per `AGENTS.md`.
+
+## Optional Lead Source Integration (2026-12-30)
+
+- Added optional **"How did you hear about us? (Optional)"** selector (`website`, `facebook`, `instagram`, `google`, `justdial`, `reference`, `other`) with conditional **"Please specify"** input for `other`.
+- Updated `utils/leadValidation.js`, `services/publicEnquiryService.js`, `public/book.html`, `public/js/book.js`, `admin-react/src/modules/LeadsPage.jsx`, and `tests/test_public_enquiry_suite.js`.
+- Rebuilt `public/admin-react/` (`npm run build:admin`).
+- **Database migrations:** None required (reuses `customers.lead_source` and `customers.other_source_name`).
+- **Verification:** `node tests/test_public_enquiry_suite.js` (**19 / 19 passed**) + Playwright UI check across `320×568`, `360×800`, `390×844`, `430×932`, and `1440×900`.

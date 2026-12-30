@@ -121,10 +121,25 @@ async function run() {
     assert.equal(out.data.panelCount, null);
     assert.equal(out.data.kwLoad, null);
   });
-  await test('Boat Care, invalid cityId, honeypot rejected', () => {
+  await test('Boat Care, invalid cityId, invalid leadSource, honeypot rejected', () => {
     assert.equal(validatePublicLeadPayload({ serviceChoice: 'boat', name: 'Test', phone: '9876543210' }).valid, false);
     assert.equal(validatePublicLeadPayload({ serviceChoice: 'car', name: 'Test', phone: '9876543210', cityId: 'fake-city' }).valid, false);
+    assert.equal(validatePublicLeadPayload({ serviceChoice: 'car', name: 'Test', phone: '9876543210', leadSource: 'unknown_source' }).valid, false);
     assert.equal(validatePublicLeadPayload({ serviceChoice: 'car', name: 'Test', phone: '9876543210', website: 'http://spam.example' }).botDetected, true);
+  });
+  await test('Optional leadSource & conditional otherSourceName rules', () => {
+    const o1 = validatePublicLeadPayload({ serviceChoice: 'car', name: 'Src Test', phone: '9876543210', leadSource: 'instagram', otherSourceName: 'ShouldBeIgnored' });
+    assert.equal(o1.valid, true);
+    assert.equal(o1.data.leadSource, 'instagram');
+    assert.equal(o1.data.otherSourceName, null);
+    const o2 = validatePublicLeadPayload({ serviceChoice: 'car', name: 'Src Test', phone: '9876543210', leadSource: 'other', otherSourceName: '  Newspaper Advertisement  ' });
+    assert.equal(o2.valid, true);
+    assert.equal(o2.data.leadSource, 'other');
+    assert.equal(o2.data.otherSourceName, 'Newspaper Advertisement');
+    const o3 = validatePublicLeadPayload({ serviceChoice: 'car', name: 'Src Test', phone: '9876543210', leadSource: 'other', otherSourceName: '   ' });
+    assert.equal(o3.valid, true);
+    assert.equal(o3.data.leadSource, 'other');
+    assert.equal(o3.data.otherSourceName, null);
   });
 
   console.log('--- 4. Security & Anti-Bot Tests ---');
@@ -203,6 +218,9 @@ async function run() {
         addressLine: 'House 42, Vibhuti Khand',
         panelCount: 10,
         kwLoad: 5.2,
+        leadSource: 'other',
+        otherSourceName: 'Newspaper Advertisement',
+        campaignAttribution: { utm_source: 'meta', utm_campaign: 'lko_launch' },
         idempotencyKey: `test_enq_lko_${suffix}`,
       });
       const r = await enquirySvc.submitPublicEnquiry(v.data, { clientIp: '127.0.0.1' });
@@ -210,6 +228,11 @@ async function run() {
       assert.equal(r.status, 'interest_registered');
       assert.equal(r.cityName, 'Lucknow');
       assert.equal(r.stateName, 'Uttar Pradesh');
+      const row = await db.query('SELECT lead_source, other_source_name, enquiry_source_channel, campaign_attribution FROM public.customers WHERE phone = $1', [p2]);
+      assert.equal(row.rows[0].lead_source, 'other');
+      assert.equal(row.rows[0].other_source_name, 'Newspaper Advertisement');
+      assert.equal(row.rows[0].enquiry_source_channel, 'public_web_book');
+      assert.equal(row.rows[0].campaign_attribution.utm_source, 'meta');
     });
 
     await test('Concurrent submissions with same phone produce only 1 lead row', async () => {

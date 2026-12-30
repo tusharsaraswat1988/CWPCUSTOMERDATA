@@ -57,3 +57,14 @@ Before enabling `/book` in production:
 1. Apply `migrations/115_public_enquiry_and_coverage.sql` to production DB (requires separate owner authorization).
 2. Set `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` in Railway production environment variables (required — production fails closed without them).
 3. Verify `TRUST_PROXY` / `ALLOWED_ORIGINS` / `GOOGLE_MAPS_API_KEY` referrer restrictions on `cwpdetailers.in`.
+
+## Optional Customer-Reported Lead Source (2026-12-30 Enhancement)
+
+- **No schema migration required** — reuses canonical `public.customers.lead_source` and `public.customers.other_source_name` (Migration `092`).
+- Strictly separates:
+  - `enquiry_source_channel` (`public_web_book`): actual submission channel.
+  - `lead_source` / `other_source_name`: optional customer-reported source (`website`, `facebook`, `instagram`, `google`, `justdial`, `reference`, `other`; defaults to `'website'` when omitted on new lead insert).
+  - `campaign_attribution`: UTM / campaign query parameters.
+- `otherSourceName` is validated, trimmed, length-capped (`120`), and accepted only when `leadSource === 'other'`.
+- Repeat enquiries do not overwrite historical `lead_source` / `other_source_name`.
+- Admin Leads displays `Other: <custom text>` in the existing **Source** column.

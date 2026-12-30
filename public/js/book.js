@@ -831,6 +831,11 @@
     const kRaw = ($('enqKwLoad')?.value || '').trim();
     const pin = state.map.confirmedPin;
 
+    const leadSource = ($('enqLeadSource')?.value || '').trim().toLowerCase() || null;
+    const otherSourceName = leadSource === 'other'
+      ? (($('enqOtherSourceName')?.value || '').trim().slice(0, 120) || null)
+      : null;
+
     const payload = {
       serviceChoice: svc,
       name: ($('enqName')?.value || '').trim(),
@@ -845,6 +850,8 @@
       longitude: pin ? pin.longitude : null,
       locationAccuracyM: pin ? pin.locationAccuracyM : null,
       locationSource: pin ? pin.locationSource : null,
+      leadSource,
+      otherSourceName,
       notes: ($('enqNotes')?.value || '').trim() || null,
       website: ($('enqWebsite')?.value || '').trim(),
       idempotencyKey: state.idempotencyKey,
@@ -969,6 +976,10 @@
     removeConfirmedPin();
     updateSeaterPills('');
     selectService('');
+    const otherWrap = $('enqOtherSourceWrap');
+    const otherInput = $('enqOtherSourceName');
+    if (otherWrap) otherWrap.hidden = true;
+    if (otherInput) otherInput.value = '';
     showBannerError('');
     if (state.config?.defaultCity) {
       applyCitySelection(state.config.defaultCity, { confirmedByUser: false, triggerToast: false });
@@ -1090,6 +1101,16 @@
     });
     $('enqKeepSelectedCityBtn')?.addEventListener('click', () => {
       $('enqCityMismatchBox').hidden = true;
+    });
+
+    // Optional lead source & conditional Other text input
+    const leadSourceEl = $('enqLeadSource');
+    const otherSourceWrap = $('enqOtherSourceWrap');
+    const otherSourceInput = $('enqOtherSourceName');
+    leadSourceEl?.addEventListener('change', () => {
+      const isOther = leadSourceEl.value === 'other';
+      if (otherSourceWrap) otherSourceWrap.hidden = !isOther;
+      if (!isOther && otherSourceInput) otherSourceInput.value = '';
     });
 
     // Submit & Done

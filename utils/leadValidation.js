@@ -6,6 +6,7 @@ const { getCityById } = require('../services/indianCityDirectoryService');
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_SERVICE_CHOICES = Object.freeze(['car', 'solar', 'both']);
 const ALLOWED_SEATER_TYPES = Object.freeze(['5_seater', '5_plus_seater', 'not_sure']);
+const ALLOWED_LEAD_SOURCES = Object.freeze(['website', 'facebook', 'instagram', 'google', 'justdial', 'reference', 'other']);
 const ALLOWED_LOCATION_SOURCES = Object.freeze(['manual_pin', 'current_location', 'maps_url', 'search_select']);
 const MAX_FIELD_LEN = Object.freeze({
   name: 120,
@@ -14,6 +15,7 @@ const MAX_FIELD_LEN = Object.freeze({
   locality: 160,
   address: 500,
   notes: 1000,
+  otherSourceName: 120,
   googleMapsUrl: 500,
   idempotencyKey: 128,
   campaignValue: 120,
@@ -248,6 +250,21 @@ function validatePublicLeadPayload(payload = {}, { strictLegacyService = false }
     }
   }
 
+  // Optional customer-reported lead source (distinct from actual submission channel & campaign UTM)
+  const rawLeadSource = sanitizeText(payload.leadSource ?? payload.lead_source ?? '', 40).toLowerCase();
+  let leadSource = null;
+  let otherSourceName = null;
+  if (rawLeadSource) {
+    if (!ALLOWED_LEAD_SOURCES.includes(rawLeadSource)) {
+      errors.leadSource = 'Please select a valid source option.';
+    } else {
+      leadSource = rawLeadSource;
+      if (leadSource === 'other') {
+        otherSourceName = sanitizeText(payload.otherSourceName ?? payload.other_source_name ?? '', MAX_FIELD_LEN.otherSourceName) || null;
+      }
+    }
+  }
+
   // Optional notes / additional requirements
   const notes = sanitizeText(payload.notes ?? payload.remark ?? payload.requirements ?? '', MAX_FIELD_LEN.notes) || null;
 
@@ -290,6 +307,8 @@ function validatePublicLeadPayload(payload = {}, { strictLegacyService = false }
       panelCount: wantsSolar ? panelCount : null,
       kwLoad: wantsSolar ? kwLoad : null,
       notes,
+      leadSource,
+      otherSourceName,
       idempotencyKey,
       campaignAttribution,
     },
@@ -299,6 +318,7 @@ function validatePublicLeadPayload(payload = {}, { strictLegacyService = false }
 module.exports = {
   ALLOWED_SERVICE_CHOICES,
   ALLOWED_SEATER_TYPES,
+  ALLOWED_LEAD_SOURCES,
   normalizeLeadServiceChoice,
   normalizeSeaterType,
   validatePublicLeadPayload,

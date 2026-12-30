@@ -395,7 +395,39 @@
             </div>
           </fieldset>
 
-          <!-- SECTION 5: Additional Requirements -->
+          <!-- SECTION 5: Optional Lead Source -->
+          <fieldset class="enq-section">
+            <legend class="enq-legend">How did you hear about us? <span class="enq-opt">Optional</span></legend>
+            <div class="enq-field">
+              <label class="enq-sr-only" for="enqLeadSource">How did you hear about us?</label>
+              <select id="enqLeadSource" name="leadSource" class="enq-input">
+                <option value="">Select source</option>
+                <option value="website">Website</option>
+                <option value="facebook">Facebook</option>
+                <option value="instagram">Instagram</option>
+                <option value="google">Google</option>
+                <option value="justdial">Justdial</option>
+                <option value="reference">Reference / Recommendation</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+            <div class="enq-field enq-mt-sm" id="enqOtherSourceWrap" hidden>
+              <label class="enq-label" for="enqOtherSourceName">
+                Please specify <span class="enq-opt">Optional</span>
+              </label>
+              <input
+                type="text"
+                id="enqOtherSourceName"
+                name="otherSourceName"
+                class="enq-input"
+                maxlength="120"
+                autocomplete="off"
+                placeholder="Where did you hear about us?"
+              >
+            </div>
+          </fieldset>
+
+          <!-- SECTION 6: Additional Requirements -->
           <fieldset class="enq-section">
             <legend class="enq-legend">Additional Requirements <span class="enq-opt">Optional</span></legend>
             <label class="enq-sr-only" for="enqNotes">Additional Requirements</label>
@@ -479,6 +511,6 @@
   <!-- Informational Toast Region (Coming Soon) -->
   <div id="enqToastRegion" class="enq-toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/js/book.js?v=1.0.0" defer></script>
+  <script src="/js/book.js?v=1.0.1" defer></script>
 </body>
 </html>
