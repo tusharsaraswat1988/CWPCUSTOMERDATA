@@ -1,5 +1,26 @@
 # CWP Implementation Changelog — Product Architecture V2 & Engineering Audit
 
+## 0B. Phase 2 Comprehensive UI/UX Consolidation, Design System & Cross-Portal Enhancements (30 December 2026)
+
+**Scope:** Complete Admin Portal (`admin-react/`), Staff PWA (`staff-react/`), and Public Lead Capture (`public/home.html`, `public/css/home.css`, `public/js/home.js`). Consolidated onto baseline `7e8453a` plus final entrypoint LF normalization (`admin-react/index.html`, `staff-react/index.html`, `public/admin-react/index.html`, `public/staff-react/index.html`) and UI error copy test alignment (`tests/test_admin_rendering_and_reliability_e2e.js`).
+
+- **Global Design System & Business Language (`admin-react/`, `staff-react/`):**
+  - Unified Light/Dark/System theme boot scripts, `themeContext.jsx`, semantic CSS custom properties (`tokens.css`), and Staff Tailwind `@custom-variant dark` binding; defined `--cwp-ink` on Staff tokens so active cyan/emerald bottom-nav icons & labels maintain accessible contrast in both themes.
+  - Added `admin-react/src/lib/businessLanguage.js` (`formatBusinessStatus`, `getDomainStatusMeta`, `sanitizeBusinessError`) replacing raw enums, `Entity ID`, `Entitlement Accounts`, `Ledger Events`, `Work occurrence`, `D-10`, and DB table/view identifiers across Admin UI.
+  - Standardized `AsyncStates.jsx` (`Records could not be loaded`), `.cwp-icon-action` (`32×32px`), `DataTable.jsx` sort targets (`min-h-[28px]`), and mobile `max-sm` `<Tabs>` spacing (`Tabs.jsx`).
+- **Admin Navigation, Command Centre & Core Modules (`UX-01`–`UX-09`):**
+  - Removed duplicate `WorkspaceNav` and sidebar group collapsing in `AdminShell.jsx`; scoped duplicate sidebar `Appearance` toggle to `sm:hidden`; enforced single `<h1>` per route (`DashboardPage.jsx`, `CustomersPage.jsx`, `RoutesPage.jsx`) and deleted dead files `CustomerProfileDrawer.jsx` and `WorkforceOpsPanel.jsx`.
+  - Updated Command Centre (`commandCentre/`) with immediate backend metrics (`Daily Decision Summary`), semantic dark tokens, dark-safe charts, and human alert contexts.
+  - Rebuilt `LeadsPage.jsx` conversion modal into 4 grouped fieldsets with live phone duplicate customer check (`UX-06`); added mobile Filter `<Drawer>` in `BookingsPage.jsx` (`UX-07`) & `OperationsPage.jsx`; redesigned `ServiceJobReport.jsx` with Sections A–F, structured checklist, gallery/lightbox, D-17 redaction & print sheet (`UX-04`).
+  - Rewrote `ReportsPage.jsx` to drive previews, numeric INR totals, and CSV exports through unified `/api/v1/reports/export` filters (`UX-01`); added `getLocationFreshnessMeta` in `StaffTrackingPage.jsx`; added `Portal Appearance` selector & fixed `390px` `w-60` overflow in `CwpSettingsPage.jsx`.
+- **Staff PWA (`staff-react/`, `services/staffPortalService.js`, `UX-08`):**
+  - Attached read-only `service_job_addons` (`addons`) on special jobs; wired tactile add-on checkboxes (`performedAddonIds`); separated `pending_sync` vs server `completed` counts (`TodayPage.jsx`); surfaced `sync_conflict` (`409`) recovery & Refresh/Remove controls (`syncEngine.jsx`, `StaffShell.jsx`); centered Language/Theme `<select>` controls (`ProfilePage.jsx`).
+- **Public Lead Capture (`public/home.html`, `public/css/home.css`, `public/js/home.js`, `UX-05`):**
+  - Fixed hero `<h1>`, hid `#menuToggleBtn` above `1024px`, fixed Silver/Gold DCC flex wrapping, upgraded `.btn-phone` (`44×44px`), added opaque accessible `#bookingModal` with `aria-invalid` validation focus routing and Maps Pin Preview/Clear controls, and replaced overlapping mobile FAB with a 3-button sticky bottom bar (`Call Now`, `WhatsApp`, `Book Service`).
+- **Phase 2 Deliverables Added:** `CWP_PHASE2_COMPREHENSIVE_UI_UX_AUDIT_REPORT.md`, `CWP_PHASE2_DESIGN_SYSTEM_AND_COMPONENT_REGISTER.md`, `CWP_PHASE2_SCREEN_ACCEPTANCE_MATRIX.md`, `CWP_PHASE3_REGRESSION_HANDOVER_REGISTER.md`.
+
+---
+
 ## 0. Phase 1 End-to-End Business Functionality Audit & Remediation (30 December 2026)
 
 **Baseline Commit:** `dbb992b` (`origin/main`) | **Environment Used:** Development only (`DB-DEV`, host `ep-weathered-frost-bi6gwflo`, database `neondb`), 82 migrations (`000`–`112` applied cleanly, including `112_ai_whatsapp_dispatch.sql`). Zero production reads/writes, zero Railway changes, zero owner-reserved Git commit/push actions executed (`AGENTS.md`).

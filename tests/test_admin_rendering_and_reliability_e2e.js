@@ -192,7 +192,7 @@ async function run() {
       return route.continue();
     });
     await page.goto(`${base}/admin/pricing`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('text=Failed to load data', { timeout: 10000 });
+    await page.waitForSelector('text=Records could not be loaded', { timeout: 10000 });
     assert(await page.locator('button:has-text("Retry")').isVisible(), 'Retry button missing on 500 error');
     failMode = false;
     await page.click('button:has-text("Retry")');
@@ -245,7 +245,7 @@ async function run() {
       });
     });
     await page.goto(`${base}/admin/pricing`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('text=Failed to load data', { timeout: 10000 });
+    await page.waitForSelector('text=Records could not be loaded', { timeout: 10000 });
     await page.waitForTimeout(500);
     assert.strictEqual(hitCount403, 1, `Expected 1 request on 403 (no retry loop), got ${hitCount403}`);
     await page.unroute('**/api/v1/catalogue/packages*');
