@@ -56,7 +56,7 @@ function SectionHeader({ icon, title, subtitle, badge, actionHref, actionLabel }
       {actionHref && (
         <Link
           href={actionHref}
-          className="inline-flex items-center gap-1 min-h-[28px] px-1.5 rounded text-xs font-semibold text-blue-600 hover:text-blue-700 shrink-0"
+          className="inline-flex items-center gap-1 min-h-[28px] px-1.5 rounded text-xs font-semibold text-[var(--cwp-interactive-ink)] hover:underline shrink-0"
         >
           <span>{actionLabel || 'Open'}</span>
           <AppIcon name="arrow_forward" size={14} />

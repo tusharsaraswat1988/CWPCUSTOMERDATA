@@ -53,6 +53,9 @@ let inflight = null;
 let timer = null;
 let channel = null;
 let refreshAgain = false;
+let lastFetchedAt = 0;
+const MIN_REFRESH_INTERVAL_MS = 15000;
+const BACKGROUND_POLL_MS = 5 * 60 * 1000;
 const listeners = new Set();
 
 function refresh(force = false) {
@@ -60,12 +63,16 @@ function refresh(force = false) {
     if (force) refreshAgain = true;
     return inflight;
   }
+  if (!force && lastFetchedAt > 0 && Date.now() - lastFetchedAt < MIN_REFRESH_INTERVAL_MS) {
+    return Promise.resolve();
+  }
   inflight = fetch('/api/v1/branding/public', { cache: force ? 'no-cache' : 'default' })
     .then((r) => (r.ok ? r.json() : null))
     .then((envelope) => {
       if (!envelope || envelope.success === false) return;
       const payload = envelope.data && typeof envelope.data === 'object' ? envelope.data : null;
       if (!payload || !Number.isInteger(payload.version)) return;
+      lastFetchedAt = Date.now();
       if (config && payload.version < config.version) return;
       config = payload;
       applyBrowserIcons(config);
@@ -125,7 +132,7 @@ function subscribe(fn) {
     }
     timer = setInterval(() => {
       if (document.visibilityState === 'visible') refresh(false);
-    }, 30000);
+    }, BACKGROUND_POLL_MS);
     refresh(false);
   }
   return () => {

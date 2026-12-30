@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'wouter';
 import {
@@ -19,6 +19,7 @@ import {
   Drawer,
   Input,
   KpiCard,
+  LoadingState,
   Select,
   StatusBadge,
   Tabs,
@@ -29,17 +30,35 @@ import {
   DatabaseUnavailableCard,
 } from '../components/OperationalStatePanel';
 import { CompactKpiStrip } from '../components/CompactKpiStrip';
-import { PhotoCropDialog } from '../components/PhotoCropDialog';
-import StaffFormDialog from './StaffFormDialog';
-import { StaffKycDocumentsTab } from './StaffKycPanel';
-import WorkforceRosterTrainingTab from './WorkforceRosterTrainingTab';
-import { AttendanceVerificationPanel, attendanceTone } from './AttendanceVerificationPanel';
-import { MonthlyAttendanceReportPanel } from './MonthlyAttendanceReportPanel';
 import {
   StaffCollectionsHeldPanel,
   StaffPerformancePanel,
   StaffSalaryAndAdvancesPanel,
 } from './Staff360Panels';
+
+const PhotoCropDialog = lazy(() =>
+  import('../components/PhotoCropDialog').then((m) => ({ default: m.PhotoCropDialog }))
+);
+const StaffFormDialog = lazy(() => import('./StaffFormDialog'));
+const StaffKycDocumentsTab = lazy(() =>
+  import('./StaffKycPanel').then((m) => ({ default: m.StaffKycDocumentsTab }))
+);
+const WorkforceRosterTrainingTab = lazy(() => import('./WorkforceRosterTrainingTab'));
+const AttendanceVerificationPanel = lazy(() =>
+  import('./AttendanceVerificationPanel').then((m) => ({ default: m.AttendanceVerificationPanel }))
+);
+const MonthlyAttendanceReportPanel = lazy(() =>
+  import('./MonthlyAttendanceReportPanel').then((m) => ({ default: m.MonthlyAttendanceReportPanel }))
+);
+
+function attendanceTone(status) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'present' || s === 'verified') return 'success';
+  if (s === 'late' || s === 'half_day' || s === 'pending' || s === 'exception' || s === 'overridden') return 'warning';
+  if (s === 'absent' || s === 'rejected') return 'danger';
+  if (s === 'leave' || s === 'on_leave' || s === 'weekly_off') return 'info';
+  return 'neutral';
+}
 
 function normalizeCapabilities(staff) {
   const raw = staff?.capabilities || staff?.serviceCapabilities || staff?.skills || [];
@@ -729,7 +748,7 @@ export default function StaffPage() {
             ) : null}
           </div>
         ) : (
-          <span className="text-xs text-slate-400">{row.isSupervisory ? 'Supervisory' : 'Standard'}</span>
+          <span className="text-xs text-slate-500">{row.isSupervisory ? 'Supervisory' : 'Standard'}</span>
         ),
     },
     {
@@ -985,29 +1004,32 @@ export default function StaffPage() {
             </button>
           </div>
           {attendanceSubView === 'monthly' ? (
-            <MonthlyAttendanceReportPanel
-              staffRows={staffRows}
-              canVerifyOnly={canVerifyOnly}
-              canOverrideAttendance={canOverrideAttendance}
-              verifyMutation={verifyAttendanceMutation}
-              overrideMutation={updateAttendanceMutation}
-              revertMutation={revertOverrideMutation}
-              toast={toast}
-            />
+            <Suspense fallback={<LoadingState message="Loading monthly attendance report..." rows={4} />}>
+              <MonthlyAttendanceReportPanel
+                staffRows={staffRows}
+                canVerifyOnly={canVerifyOnly}
+                canOverrideAttendance={canOverrideAttendance}
+                verifyMutation={verifyAttendanceMutation}
+                overrideMutation={updateAttendanceMutation}
+                revertMutation={revertOverrideMutation}
+                toast={toast}
+              />
+            </Suspense>
           ) : (
-            <AttendanceVerificationPanel
-              rows={attendanceRows}
-              staffRows={staffRows}
-              loading={attendanceQuery.isLoading}
-              error={attendanceQuery.isError ? attendanceQuery.error : null}
-              onRetry={() => attendanceQuery.refetch()}
-              attStartDate={attStartDate}
-              attEndDate={attEndDate}
-              onDateRangeChange={({ startDate, endDate }) => {
-                if (startDate) setAttStartDate(startDate);
-                if (endDate) setAttEndDate(endDate);
-              }}
-              attStaffId={attStaffId}
+            <Suspense fallback={<LoadingState message="Loading attendance verification..." rows={4} />}>
+              <AttendanceVerificationPanel
+                rows={attendanceRows}
+                staffRows={staffRows}
+                loading={attendanceQuery.isLoading}
+                error={attendanceQuery.isError ? attendanceQuery.error : null}
+                onRetry={() => attendanceQuery.refetch()}
+                attStartDate={attStartDate}
+                attEndDate={attEndDate}
+                onDateRangeChange={({ startDate, endDate }) => {
+                  if (startDate) setAttStartDate(startDate);
+                  if (endDate) setAttEndDate(endDate);
+                }}
+                attStaffId={attStaffId}
               onStaffIdChange={setAttStaffId}
               attGeofence={attGeofence}
               onGeofenceChange={setAttGeofence}
@@ -1017,7 +1039,8 @@ export default function StaffPage() {
               overrideMutation={updateAttendanceMutation}
               revertMutation={revertOverrideMutation}
               toast={toast}
-            />
+              />
+            </Suspense>
           )}
         </div>
       ) : null}
@@ -1155,7 +1178,7 @@ export default function StaffPage() {
                         </Button>
                       </div>
                     ) : (
-                      <span className="text-xs text-slate-400">Approval restricted</span>
+                      <span className="text-xs text-slate-500">Approval restricted</span>
                     ),
                 },
               ]}
@@ -1168,7 +1191,9 @@ export default function StaffPage() {
             />
           </Card>
 
-          <WorkforceRosterTrainingTab staffList={staffRows} />
+          <Suspense fallback={<LoadingState message="Loading roster and training..." rows={4} />}>
+            <WorkforceRosterTrainingTab staffList={staffRows} />
+          </Suspense>
         </div>
       ) : null}
 
@@ -1498,15 +1523,17 @@ export default function StaffPage() {
             ) : null}
 
             {detailTab === 'documents' ? (
-              <StaffKycDocumentsTab
-                staff={selectedStaff}
-                canViewKyc={canViewKyc}
-                canManageStaff={canManageStaff}
-                kycQuery={kycQuery}
-                uploadingDocKey={uploadingKycDocKey}
-                onUploadDocument={handleUploadKycDocument}
-                onError={(msg) => toast.error(msg)}
-              />
+              <Suspense fallback={<LoadingState message="Loading KYC documents..." rows={3} />}>
+                <StaffKycDocumentsTab
+                  staff={selectedStaff}
+                  canViewKyc={canViewKyc}
+                  canManageStaff={canManageStaff}
+                  kycQuery={kycQuery}
+                  uploadingDocKey={uploadingKycDocKey}
+                  onUploadDocument={handleUploadKycDocument}
+                  onError={(msg) => toast.error(msg)}
+                />
+              </Suspense>
             ) : null}
 
             {detailTab === 'audit' ? (
@@ -1631,14 +1658,18 @@ export default function StaffPage() {
       </Dialog>
 
       {/* Add / Edit Staff Dialog */}
-      <StaffFormDialog
-        open={formModal.open}
-        mode={formModal.mode}
-        staff={formModal.staff}
-        allStaff={staffRows}
-        onClose={() => setFormModal({ open: false, mode: 'add', staff: null })}
-        onSaved={handleSavedStaff}
-      />
+      {formModal.open ? (
+        <Suspense fallback={null}>
+          <StaffFormDialog
+            open={formModal.open}
+            mode={formModal.mode}
+            staff={formModal.staff}
+            allStaff={staffRows}
+            onClose={() => setFormModal({ open: false, mode: 'add', staff: null })}
+            onSaved={handleSavedStaff}
+          />
+        </Suspense>
+      ) : null}
 
       {/* Reset PIN Dialog */}
       <Dialog
@@ -1844,20 +1875,24 @@ export default function StaffPage() {
         </div>
       </Dialog>
 
-      <PhotoCropDialog
-        open={photoModalOpen && Boolean(selectedStaff)}
-        onClose={() => setPhotoModalOpen(false)}
-        saving={uploadStaffPhotoMutation.isPending}
-        title={`Staff Photo: ${selectedStaff?.name || ''}`}
-        onSave={({ base64, mimeType }) => {
-          if (!selectedStaff) return;
-          uploadStaffPhotoMutation.mutate({
-            staffId: selectedStaff.dbId || selectedStaff.staffCode || selectedStaff.id,
-            photoBase64: base64,
-            mimeType,
-          });
-        }}
-      />
+      {photoModalOpen && Boolean(selectedStaff) ? (
+        <Suspense fallback={null}>
+          <PhotoCropDialog
+            open={photoModalOpen && Boolean(selectedStaff)}
+            onClose={() => setPhotoModalOpen(false)}
+            saving={uploadStaffPhotoMutation.isPending}
+            title={`Staff Photo: ${selectedStaff?.name || ''}`}
+            onSave={({ base64, mimeType }) => {
+              if (!selectedStaff) return;
+              uploadStaffPhotoMutation.mutate({
+                staffId: selectedStaff.dbId || selectedStaff.staffCode || selectedStaff.id,
+                photoBase64: base64,
+                mimeType,
+              });
+            }}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

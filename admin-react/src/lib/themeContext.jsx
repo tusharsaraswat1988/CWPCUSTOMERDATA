@@ -73,6 +73,23 @@ export function ThemeProvider({ children }) {
 
   const setMode = useCallback((nextMode) => {
     const safe = VALID_MODES.has(nextMode) ? nextMode : 'system';
+    // Briefly disable CSS color transitions while swapping themes so buttons
+    // with `transition-colors` do not flash light against already-dark cards.
+    if (typeof document !== 'undefined') {
+      const root = document.documentElement;
+      root.dataset.themeSwitching = '1';
+      applyThemeToDocument(safe, systemIsDark);
+      void root.offsetHeight;
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => {
+            delete root.dataset.themeSwitching;
+          });
+        });
+      } else {
+        delete root.dataset.themeSwitching;
+      }
+    }
     setModeState(safe);
     try {
       if (safe === 'system') {
@@ -83,7 +100,7 @@ export function ThemeProvider({ children }) {
     } catch {
       // ignore storage restrictions while keeping in-memory preference active
     }
-  }, []);
+  }, [systemIsDark]);
 
   const value = useMemo(
     () => ({ mode, resolvedTheme, systemTheme, setMode }),

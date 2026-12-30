@@ -145,7 +145,7 @@ export default function DashboardPage() {
 
       {/* Loading Skeleton State */}
       {isLoading && !overview && (
-        <div className="space-y-4" aria-busy="true" aria-label="Loading Command Centre">
+        <div className="space-y-4" role="status" aria-busy="true" aria-label="Loading Command Centre">
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
             {Array.from({ length: 6 }).map((_, idx) => (
               <div key={idx} className="h-24 rounded-xl bg-slate-200/70 animate-pulse" />

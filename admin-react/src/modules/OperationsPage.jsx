@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearch } from 'wouter';
 import {
@@ -28,6 +28,7 @@ import {
   Drawer,
   Input,
   IssueCountIndicator,
+  LoadingState,
   Select,
   StatusBadge,
   Tabs,
@@ -43,9 +44,15 @@ import {
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
 import { CompactKpiStrip } from '../components/CompactKpiStrip';
-import { ServiceJobReport } from '../components/ServiceJobReport';
-import { DCCJobDetailDrawer } from '../components/DCCJobDetailDrawer';
-import { CustomerContextPanel } from '../components/CustomerContextPanel';
+const ServiceJobReport = lazy(() =>
+  import('../components/ServiceJobReport').then((m) => ({ default: m.ServiceJobReport }))
+);
+const DCCJobDetailDrawer = lazy(() =>
+  import('../components/DCCJobDetailDrawer').then((m) => ({ default: m.DCCJobDetailDrawer }))
+);
+const CustomerContextPanel = lazy(() =>
+  import('../components/CustomerContextPanel').then((m) => ({ default: m.CustomerContextPanel }))
+);
 
 export function classifyDccStatus(record) {
   const raw = String(record?.status || '').toLowerCase().trim();
@@ -1479,14 +1486,18 @@ export default function OperationsPage() {
       ) : null}
 
       {/* Dedicated DCC Job Detail Drawer (with Service-Month Vehicle History Calendar) */}
-      <DCCJobDetailDrawer
-        job={selectedDcc}
-        open={Boolean(selectedDcc)}
-        onClose={() => setSelectedDcc(null)}
-        canVerifyWork={canVerifyWork}
-        isUpdatingStatus={updateDccStatusMutation.isPending}
-        onUpdateStatus={(payload) => updateDccStatusMutation.mutate(payload)}
-      />
+      {selectedDcc ? (
+        <Suspense fallback={null}>
+          <DCCJobDetailDrawer
+            job={selectedDcc}
+            open={Boolean(selectedDcc)}
+            onClose={() => setSelectedDcc(null)}
+            canVerifyWork={canVerifyWork}
+            isUpdatingStatus={updateDccStatusMutation.isPending}
+            onUpdateStatus={(payload) => updateDccStatusMutation.mutate(payload)}
+          />
+        </Suspense>
+      ) : null}
 
       {/* Non-DCC Service Job + Full Customer Context Drawer */}
       <Drawer
@@ -1549,30 +1560,34 @@ export default function OperationsPage() {
       >
         {selectedJob ? (
           <div className="space-y-3">
-            <ServiceJobReport job={selectedJob} status={classifyServiceJobStatus(selectedJob, todayIst)} overdue={classifyServiceJobStatus(selectedJob, todayIst).isOverdue}/>
+            <Suspense fallback={<LoadingState message="Loading job report..." rows={6} />}>
+              <ServiceJobReport job={selectedJob} status={classifyServiceJobStatus(selectedJob, todayIst)} overdue={classifyServiceJobStatus(selectedJob, todayIst).isOverdue}/>
+            </Suspense>
             {selectedJob.customer_id ? (
-              <details className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-                <summary className="cursor-pointer px-3 py-2 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 flex items-center justify-between select-none">
+              <details className="rounded-lg border border-[var(--cwp-border)] bg-[var(--cwp-surface)] overflow-hidden">
+                <summary className="cursor-pointer px-3 py-2 bg-[var(--cwp-section)] hover:bg-[var(--cwp-interactive)] text-xs font-semibold text-[var(--cwp-text-primary)] flex items-center justify-between select-none">
                   <span className="inline-flex items-center gap-1.5">
                     <AppIcon name="folder_shared" size={14} />
                     <span>Customer Context, Assets, Plans &amp; Payment Summary</span>
                   </span>
-                  <AppIcon name="expand_more" size={15} className="text-slate-500" />
+                  <AppIcon name="expand_more" size={15} className="text-[var(--cwp-text-muted)]" />
                 </summary>
-                <div className="px-3 py-2.5 border-t border-slate-200">
-                  <CustomerContextPanel
-                    customerId={selectedJob.customer_id}
-                    customerNameFallback={selectedJob.customer_name}
-                    customerPhoneFallback={selectedJob.customer_phone}
-                    activeJob={selectedJob}
-                    onAssignStaff={(job) => {
-                      setAssignModalJob(job);
-                      setAssignStaffId(job?.assigned_staff_id || '');
-                    }}
-                    onPaymentRecorded={() => {
-                      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
-                    }}
-                  />
+                <div className="px-3 py-2.5 border-t border-[var(--cwp-border)]">
+                  <Suspense fallback={<LoadingState message="Loading customer context..." rows={4} />}>
+                    <CustomerContextPanel
+                      customerId={selectedJob.customer_id}
+                      customerNameFallback={selectedJob.customer_name}
+                      customerPhoneFallback={selectedJob.customer_phone}
+                      activeJob={selectedJob}
+                      onAssignStaff={(job) => {
+                        setAssignModalJob(job);
+                        setAssignStaffId(job?.assigned_staff_id || '');
+                      }}
+                      onPaymentRecorded={() => {
+                        queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+                      }}
+                    />
+                  </Suspense>
                 </div>
               </details>
             ) : null}

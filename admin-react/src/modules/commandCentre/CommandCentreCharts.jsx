@@ -11,8 +11,8 @@ export function SegmentedProgressBar({ segments = [], total = 0, heightClass = '
   if (safeTotal <= 0) {
     return (
       <div className="space-y-1.5">
-        <div className={`w-full ${heightClass} rounded-full bg-slate-100 overflow-hidden`} aria-label={emptyLabel} />
-        <p className="text-[11px] text-slate-400">{emptyLabel}</p>
+        <div className={`w-full ${heightClass} rounded-full bg-slate-100 overflow-hidden`} role="img" aria-label={emptyLabel} />
+        <p className="text-[11px] text-[var(--cwp-text-muted)]">{emptyLabel}</p>
       </div>
     );
   }

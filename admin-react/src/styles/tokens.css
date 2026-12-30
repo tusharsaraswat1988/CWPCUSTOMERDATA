@@ -50,7 +50,7 @@
   --cwp-text-primary-dark: #f1f5f9;
   --cwp-text-secondary-light: #475569;
   --cwp-text-secondary-dark: #cbd5e1;
-  --cwp-text-muted-light: #64748b;
+  --cwp-text-muted-light: #526074; /* >= 6.1:1 on #f4f6f9 canvas and #ffffff surface */
   --cwp-text-muted-dark: #94a3b8;
 
   --cwp-border-light: #dbe2ea;
@@ -225,6 +225,15 @@
   /* Native browser UI accent & scrollbars */
   accent-color: var(--md-sys-color-primary);
   scrollbar-color: var(--cwp-scrollbar-thumb) var(--cwp-scrollbar-track);
+}
+
+/* Suppress color transitions during an explicit Light/Dark theme switch to prevent flashes */
+:root[data-theme-switching="1"] *,
+:root[data-theme-switching="1"] *::before,
+:root[data-theme-switching="1"] *::after {
+  transition-property: none;
+  transition-duration: 0ms;
+  transition-delay: 0ms;
 }
 
 /* Fallback for browsers without light-dark() or explicit attribute resolution */
@@ -1634,7 +1643,7 @@ html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-
 html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.bg-sky-50, .bg-sky-50\/90, .bg-sky-50\/50, .bg-blue-50, .bg-blue-50\/80) {
   background-color: var(--cwp-status-info-bg);
 }
-html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.text-blue-700, .text-blue-800, .text-sky-900, .text-sky-800, .text-sky-700) {
+html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.text-blue-600, .text-blue-700, .text-blue-800, .text-sky-900, .text-sky-800, .text-sky-700) {
   color: var(--cwp-status-info-ink);
 }
 html[data-resolved-theme="dark"] :is(.cwp-admin-shell > div, dialog, .cwp-login-card) :is(.border-rose-200, .border-amber-200, .border-amber-200\/80, .border-emerald-200, .border-sky-200, .border-blue-200) {

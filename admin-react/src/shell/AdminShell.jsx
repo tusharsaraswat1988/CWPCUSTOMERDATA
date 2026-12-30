@@ -86,13 +86,50 @@ export function AdminShell({ activeRoute, children }) {
   useEffect(() => {
     if (typeof window.EventSource !== 'function') return undefined;
     let es;
+    let disconnectTimer = null;
+    let hasConnectedOnce = false;
+    let wasDisconnected = false;
     const handleNotificationEvent = () => {
       queryClient.invalidateQueries({ queryKey: ['admin-notifications'] });
     };
+    const clearDisconnectTimer = () => {
+      if (disconnectTimer) {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = null;
+      }
+    };
+    const markDisconnectedDebounced = () => {
+      clearDisconnectTimer();
+      // Debounce transient blips so the Live indicator doesn't flicker on short drops
+      disconnectTimer = setTimeout(() => {
+        wasDisconnected = true;
+        setSseConnected(false);
+      }, 1500);
+    };
+    const onOffline = () => {
+      clearDisconnectTimer();
+      wasDisconnected = true;
+      setSseConnected(false);
+    };
+    const onOnline = () => {
+      if (wasDisconnected) {
+        queryClient.invalidateQueries({ queryKey: ['admin-notifications'] });
+        window.dispatchEvent(new CustomEvent('cwp:sse-reconnected'));
+      }
+    };
     try {
       es = new window.EventSource('/api/admin-realtime-stream', { withCredentials: true });
-      es.onopen = () => setSseConnected(true);
-      es.onerror = () => setSseConnected(false);
+      es.onopen = () => {
+        clearDisconnectTimer();
+        setSseConnected(true);
+        if (hasConnectedOnce && wasDisconnected) {
+          wasDisconnected = false;
+          queryClient.invalidateQueries({ queryKey: ['admin-notifications'] });
+          window.dispatchEvent(new CustomEvent('cwp:sse-reconnected'));
+        }
+        hasConnectedOnce = true;
+      };
+      es.onerror = markDisconnectedDebounced;
       es.addEventListener('ADMIN_NOTIFICATION', handleNotificationEvent);
       es.onmessage = (evt) => {
         try {
@@ -107,7 +144,12 @@ export function AdminShell({ activeRoute, children }) {
     } catch {
       setSseConnected(false);
     }
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
     return () => {
+      clearDisconnectTimer();
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
       try {
         es?.removeEventListener('ADMIN_NOTIFICATION', handleNotificationEvent);
         es?.close();
@@ -528,10 +570,11 @@ export function AdminShell({ activeRoute, children }) {
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
-                aria-label="Open global search"
-                className="inline-flex items-center justify-center gap-1.5 w-10 h-10 sm:w-auto sm:h-7 sm:px-2.5 rounded-lg sm:rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] text-slate-600 cursor-pointer whitespace-nowrap shrink-0"
+                title="Search customers, leads, and pages (Ctrl+K)"
+                className="inline-flex items-center justify-center gap-1.5 w-10 h-10 sm:w-auto sm:h-7 sm:px-2.5 rounded-lg sm:rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] text-slate-700 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <AppIcon name="search" size={16} />
+                <span className="sr-only sm:hidden">Search</span>
                 <span className="hidden sm:inline lg:hidden">Search</span>
                 <span className="hidden lg:inline">Search customers, leads...</span>
                 <kbd className="hidden xl:inline px-1 py-0 text-[9.5px] bg-white border border-slate-200 rounded">
@@ -559,7 +602,7 @@ export function AdminShell({ activeRoute, children }) {
                     className={`w-6 h-6 inline-flex items-center justify-center rounded transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
-                        : 'text-slate-500 hover:text-slate-800'
+                        : 'text-slate-700 hover:text-slate-900'
                     }`}
                   >
                     <AppIcon name={opt.icon} size={13} />
@@ -586,7 +629,7 @@ export function AdminShell({ activeRoute, children }) {
                     className={`px-1.5 h-6 rounded text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                       isSelected
                         ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
-                        : 'text-slate-500 hover:text-slate-800'
+                        : 'text-slate-700 hover:text-slate-900'
                     }`}
                   >
                     {preset.shortLabel}

@@ -84,7 +84,7 @@ function ReportSection({ code, title, subtitle, badge, children }) {
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--cwp-border)]">
         <div className="flex items-center gap-2 min-w-0">
           {code ? (
-            <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#05EAF5]/20 text-[#007D87] border border-[#05EAF5]/35 shrink-0">
+            <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-[var(--cwp-status-info-bg)] text-[var(--cwp-status-info-ink)] border border-[var(--cwp-status-info-border)] shrink-0">
               {code}
             </span>
           ) : null}

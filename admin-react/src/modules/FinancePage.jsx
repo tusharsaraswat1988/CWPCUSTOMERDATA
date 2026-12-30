@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useSearch } from 'wouter';
 import { parseDrillDownSearch } from '../lib/drillDown';
@@ -20,6 +20,7 @@ import {
   Drawer,
   Input,
   KpiCard,
+  LoadingState,
   Select,
   StatusBadge,
   Tabs,
@@ -37,8 +38,12 @@ import {
   invalidatePaymentQueries,
 } from '../lib/paymentFormHelpers';
 import { CustomerSearchSelector } from '../components/CustomerSearchSelector';
-import { BillingDocumentsTab } from './billing/BillingDocumentsTab';
-import { CustomerCreditsAndRefundsTab } from './billing/CustomerCreditsAndRefundsTab';
+const BillingDocumentsTab = lazy(() =>
+  import('./billing/BillingDocumentsTab').then((m) => ({ default: m.BillingDocumentsTab }))
+);
+const CustomerCreditsAndRefundsTab = lazy(() =>
+  import('./billing/CustomerCreditsAndRefundsTab').then((m) => ({ default: m.CustomerCreditsAndRefundsTab }))
+);
 
 export function isPaymentConfirmed(payment) {
   const vs = String(payment?.verification_status || payment?.verificationStatus || payment?.status || '')
@@ -1398,12 +1403,16 @@ export default function FinancePage() {
               </Button>
             </div>
           ) : null}
-          <BillingDocumentsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
+          <Suspense fallback={<LoadingState message="Loading billing documents..." rows={5} />}>
+            <BillingDocumentsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
+          </Suspense>
         </div>
       ) : null}
 
       {activeTab === 'credits' ? (
-        <CustomerCreditsAndRefundsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
+        <Suspense fallback={<LoadingState message="Loading credits and refunds..." rows={4} />}>
+          <CustomerCreditsAndRefundsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
+        </Suspense>
       ) : null}
 
       {activeTab === 'billing' ? (
