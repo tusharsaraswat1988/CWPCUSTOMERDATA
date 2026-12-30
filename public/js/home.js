@@ -1450,12 +1450,34 @@
     btn.addEventListener('click', () => setVehicleTab(btn.dataset.tab));
   });
 
+  // Auto-open Quick-Book Lead Modal for direct share links (/book, /lead, ?book=1, ?lead=1, #book, #lead)
+  function maybeAutoOpenBookingModal() {
+    const path = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
+    const hash = (window.location.hash || '').toLowerCase();
+    const params = new URLSearchParams(window.location.search || '');
+    const shouldOpen =
+      path === '/book' ||
+      path === '/lead' ||
+      hash === '#book' ||
+      hash === '#lead' ||
+      params.has('book') ||
+      params.has('lead');
+    if (!shouldOpen || typeof window.openBookingModal !== 'function') return;
+    const rawService = (params.get('service') || '').trim().toLowerCase();
+    let serviceName = 'Daily Car Cleaning';
+    if (rawService === 'solar') serviceName = 'Solar Panel Cleaning';
+    else if (rawService === 'both') serviceName = 'Car & Solar Cleaning (Both)';
+    const pkgName = (params.get('plan') || '').trim() || 'Direct Booking Link';
+    window.openBookingModal(pkgName, serviceName);
+  }
+
   // Init
   document.addEventListener('DOMContentLoaded', () => {
     setServiceMode('car');
     initBeforeAfterSlider();
     initFaq();
     loadConfig();
+    maybeAutoOpenBookingModal();
   });
 
 })();

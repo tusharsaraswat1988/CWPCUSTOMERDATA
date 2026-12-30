@@ -2710,10 +2710,11 @@ async function handleHttpRequest(req, res) {
     }
   }
 
-  // 2. Customer Homepage Route (/ and /home, /terms, /privacy, /refund)
+  // 2. Customer Homepage & Direct Lead Route (/, /home, /book, /lead)
   // Non-portal visitors at root receive the modern M3 Customer Homepage
   const isInternalPortal = isStaffRoute || isReactStaffRoute || staffParam || isAdminRoute || isReactAdminRoute;
-  if (!isInternalPortal && (normPath === '' || normPath === '/home')) {
+  const isDirectLeadRoute = normPath === '/book' || normPath === '/lead';
+  if (!isInternalPortal && (normPath === '' || normPath === '/home' || isDirectLeadRoute)) {
     const homePath = path.join(__dirname, 'public', 'home.html');
     if (fs.existsSync(homePath)) {
       let content = fs.readFileSync(homePath, 'utf8');
