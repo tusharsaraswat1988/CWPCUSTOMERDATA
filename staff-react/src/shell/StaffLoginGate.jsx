@@ -107,13 +107,13 @@ export function StaffLoginGate() {
             <label htmlFor="staff-mobile" className="block text-sm font-semibold text-slate-800 mb-1.5">{t('login.mobileLabel')}</label>
             <div className="flex items-center min-h-12 bg-slate-50 border border-slate-300 rounded-xl focus-within:ring-2 focus-within:ring-sky-600">
               <span className="pl-3 pr-3 text-sm font-semibold text-slate-700 border-r border-slate-300">+91</span>
-              <input id="staff-mobile" name="phone" type="tel" inputMode="numeric" autoComplete="tel-national" required disabled={submitting} value={phone} onChange={e=>{const digits=e.target.value.replace(/\D/g,'');setPhone(digits.length===12&&digits.startsWith('91')?digits.slice(2):digits.slice(0,10));setError('')}} placeholder={t('login.mobilePlaceholder')} className="min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none"/>
+              <input id="staff-mobile" name="phone" type="tel" inputMode="numeric" pattern="[0-9]*" maxLength={10} enterKeyHint="next" autoComplete="tel-national" required disabled={submitting} value={phone} onChange={e=>{const digits=e.target.value.replace(/\D/g,'');setPhone(digits.length===12&&digits.startsWith('91')?digits.slice(2):digits.slice(0,10));setError('')}} placeholder={t('login.mobilePlaceholder')} className="min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none"/>
             </div>
           </div>
           <div>
             <label htmlFor="staff-pin" className="block text-sm font-semibold text-slate-800 mb-1.5">{t('login.pinLabel')}</label>
             <div className="flex items-center min-h-12 bg-slate-50 border border-slate-300 rounded-xl focus-within:ring-2 focus-within:ring-sky-600">
-              <input id="staff-pin" name="pin" type={showPin?'text':'password'} inputMode="numeric" autoComplete="current-password" required disabled={submitting} value={pin} onChange={e=>{setPin(e.target.value.replace(/\D/g,'').slice(0,6));setError('')}} placeholder={t('login.pinPlaceholder')} className="min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none"/>
+              <input id="staff-pin" name="pin" type={showPin?'text':'password'} inputMode="numeric" pattern="[0-9]*" maxLength={6} enterKeyHint="go" autoComplete="current-password" required disabled={submitting} value={pin} onChange={e=>{setPin(e.target.value.replace(/\D/g,'').slice(0,6));setError('')}} placeholder={t('login.pinPlaceholder')} className="min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none"/>
               <button type="button" aria-label={showPin?t('login.hidePin'):t('login.showPin')} aria-pressed={showPin} onClick={()=>setShowPin(v=>!v)} className="size-12 shrink-0 flex items-center justify-center text-slate-600"><span className="material-symbols-outlined" aria-hidden="true">{showPin?'visibility_off':'visibility'}</span></button>
             </div>
           </div>

@@ -160,6 +160,8 @@ export default function ProfilePage() {
               <Input
                 label={t('prof.distanceKm')}
                 type="number"
+                inputMode="decimal"
+                enterKeyHint="next"
                 min="0.5"
                 step="0.5"
                 placeholder={t('prof.distancePlaceholder')}

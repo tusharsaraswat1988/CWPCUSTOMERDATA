@@ -1380,7 +1380,7 @@ async function handleHttpRequest(req, res) {
   // Signed Production Staff APK Download Endpoint (verified SHA-256 artifact)
   const STAFF_APK_PATH = path.join(__dirname, 'downloads', 'CWP-Staff-v1.3.apk');
   const STAFF_APK_VERSION = '1.3';
-  const STAFF_APK_SHA256 = '0B103CC9BD0AB16019CEDC9C368D5F5A56AF2A3F90B600675A85BFE165DC2973';
+  const STAFF_APK_SHA256 = 'BEC6FFF545A119191B73F80EAD22DAACAB2D1A1487F85869B71898552C217BF3';
   const staffApkGateOpen = String(process.env.STAFF_APK_DOWNLOAD_ENABLED || 'true').toLowerCase() !== 'false';
 
   if (req.method === 'GET' && pathname === '/staff/download/apk') {
