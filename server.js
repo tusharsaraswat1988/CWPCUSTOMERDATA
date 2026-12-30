@@ -1391,7 +1391,7 @@ async function handleHttpRequest(req, res) {
     const stat = fs.statSync(STAFF_APK_PATH);
     res.writeHead(200, {
       'Content-Type': 'application/vnd.android.package-archive',
-      'Content-Disposition': 'attachment; filename="CWP-Staff-v1.4.apk"',
+      'Content-Disposition': `attachment; filename="CWP-Staff-v${STAFF_APK_VERSION}.apk"`,
       'Content-Length': stat.size,
       'Cache-Control': 'no-cache',
       'X-Content-Type-Options': 'nosniff',
