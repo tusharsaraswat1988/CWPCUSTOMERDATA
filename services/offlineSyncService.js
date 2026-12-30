@@ -79,7 +79,7 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
         if (!photoCheck.valid) {
           throw new Error(photoCheck.error);
         }
-        const serverAnalysis = evidenceSecurityService.inspectEvidenceImage(photoCheck, { requireMinDimensions: true });
+        const serverAnalysis = await evidenceSecurityService.inspectEvidenceImageAsync(photoCheck, { requireMinDimensions: true });
         const dupCheck = await evidenceSecurityService.detectDuplicates({
           sha256Hash: serverAnalysis.strippedSha256,
           perceptualHash: serverAnalysis.serverPerceptualHash,

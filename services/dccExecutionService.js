@@ -204,7 +204,7 @@ async function recordDailyCleanWithPhoto({
     if (!validatedPhoto.valid) {
       throw createHttpError(validatedPhoto.error, 400, 'INVALID_IMAGE');
     }
-    serverImageAnalysis = evidenceSecurityService.inspectEvidenceImage(validatedPhoto, { requireMinDimensions: !isAdmin });
+    serverImageAnalysis = await evidenceSecurityService.inspectEvidenceImageAsync(validatedPhoto, { requireMinDimensions: !isAdmin });
     if (!isAdmin) {
       duplicateCheck = await evidenceSecurityService.detectDuplicates({
         sha256Hash: serverImageAnalysis.strippedSha256,
@@ -306,7 +306,12 @@ async function recordDailyCleanWithPhoto({
         gpsEvaluation: punchLoc,
         evidenceSource: isAdmin ? 'admin_exception' : 'live_camera_pwa',
         duplicateResult: serverDup,
-        auditMetadata: { mutationId, serviceDate: istDate, rawSha256: validatedPhoto.sha256 },
+        auditMetadata: {
+          mutationId,
+          serviceDate: istDate,
+          rawSha256: validatedPhoto.sha256,
+          perceptualHashMethod: serverImageAnalysis?.perceptualHashMethod || 'none',
+        },
         client,
       });
       if (validatedSession) {

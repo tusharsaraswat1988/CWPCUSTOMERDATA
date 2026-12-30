@@ -788,6 +788,21 @@ function inspectEvidenceImage(validatedPayload, opts = {}) {
   return analysis;
 }
 
+async function inspectEvidenceImageAsync(validatedPayload, opts = {}) {
+  if (!validatedPayload || !validatedPayload.buffer || !validatedPayload.mimeType) {
+    throw createEvidenceError('Valid decoded image buffer is required.', 400, 'INVALID_IMAGE');
+  }
+  const analysis = await imageIntegrityService.inspectValidatedImageAsync(
+    validatedPayload.buffer,
+    validatedPayload.mimeType,
+    opts
+  );
+  if (!analysis.valid) {
+    throw createEvidenceError(analysis.error, 400, analysis.code || 'INVALID_IMAGE');
+  }
+  return analysis;
+}
+
 module.exports = {
   getEvidencePolicy,
   createEvidenceError,
@@ -795,6 +810,7 @@ module.exports = {
   normalizePerceptualHash,
   computeHammingDistance,
   inspectEvidenceImage,
+  inspectEvidenceImageAsync,
   issueCaptureSession,
   validateCaptureSession,
   consumeCaptureSession,

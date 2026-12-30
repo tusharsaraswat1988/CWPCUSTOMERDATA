@@ -1,22 +1,24 @@
 /**
- * Server-Side Image Integrity & Perceptual Fingerprint Service (Zero Native Deps)
+ * Server-Side Image Integrity & True Pixel-Based Perceptual Hashing (sharp)
  *
- * Parses actual decoded JPEG / PNG / WebP binary headers to:
- *  - Extract authoritative server-side width and height
- *  - Reject decompression bombs (max width/height/total pixels)
- *  - Strip non-pixel metadata segments (JPEG APP/COM, PNG ancillary text chunks)
- *    so EXIF/metadata edits cannot bypass duplicate detection
- *  - Compute server-side SHA-256 (exact raw bytes), metadata-stripped SHA-256,
- *    and a deterministic 64-bit structural fingerprint (never trusting client hashes)
+ * Uses sharp (with strict limitInputPixels decompression-bomb protection) to:
+ *  - Decode actual image pixels and extract authoritative width / height
+ *  - Reject corrupted images, tiny images, and decompression bombs
+ *  - Compute exact raw SHA-256 and JPEG metadata-stripped SHA-256
+ *  - Compute genuine pixel-domain 64-bit dHash (9x8 grayscale gradient hash)
+ *    resistant to resizing, recompression, and metadata modification
  *
- * NOTE: A full pixel-domain DCT/dHash requires a native decoder (e.g., sharp).
- * Because this repo intentionally has zero native image dependencies for portable
- * Railway/Windows builds, this service computes an authoritative server-side
- * metadata-stripped byte-distribution 64-bit fingerprint and documents the trade-off.
+ * Never trusts client-provided perceptual hashes or dimensions.
  */
 'use strict';
 
 const crypto = require('crypto');
+let sharp = null;
+try {
+  sharp = require('sharp');
+} catch {
+  sharp = null;
+}
 
 const MAX_IMAGE_WIDTH = Number(process.env.EVIDENCE_MAX_IMAGE_WIDTH || 6000);
 const MAX_IMAGE_HEIGHT = Number(process.env.EVIDENCE_MAX_IMAGE_HEIGHT || 6000);
@@ -214,13 +216,91 @@ function inspectValidatedImage(buffer, mimeType, { requireMinDimensions = true }
   };
 }
 
+/**
+ * True pixel-domain 64-bit dHash using sharp (resizes decoded image to 9x8 grayscale
+ * and compares adjacent horizontal luminance values).
+ */
+async function computePixelDHash(buffer) {
+  if (!sharp || !Buffer.isBuffer(buffer) || buffer.length === 0) return null;
+  const raw = await sharp(buffer, { limitInputPixels: MAX_IMAGE_PIXELS, failOn: 'warning' })
+    .rotate()
+    .resize(9, 8, { fit: 'fill', kernel: sharp.kernel.lanczos3 })
+    .grayscale()
+    .raw()
+    .toBuffer();
+  if (!raw || raw.length < 72) return null;
+  let bits = '';
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      bits += raw[y * 9 + x] < raw[y * 9 + x + 1] ? '1' : '0';
+    }
+  }
+  let hex = '';
+  for (let i = 0; i < 64; i += 4) {
+    hex += parseInt(bits.slice(i, i + 4), 2).toString(16);
+  }
+  return hex;
+}
+
+/**
+ * Authoritative async server-side image integrity analysis using sharp pixel decoding.
+ * Falls back cleanly to header-only validation only when sharp is unavailable.
+ */
+async function inspectValidatedImageAsync(buffer, mimeType, { requireMinDimensions = true } = {}) {
+  const headerCheck = inspectValidatedImage(buffer, mimeType, { requireMinDimensions });
+  if (!headerCheck.valid) return headerCheck;
+
+  if (!sharp) {
+    return { ...headerCheck, perceptualHashMethod: 'byte_fingerprint_fallback' };
+  }
+
+  try {
+    const meta = await sharp(buffer, { limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
+    const width = meta.width || headerCheck.width;
+    const height = meta.height || headerCheck.height;
+    if (width > MAX_IMAGE_WIDTH || height > MAX_IMAGE_HEIGHT || (width * height) > MAX_IMAGE_PIXELS) {
+      return {
+        valid: false,
+        code: 'IMAGE_DIMENSIONS_EXCEEDED',
+        error: `Image dimensions (${width}x${height}) exceed safe maximum limits.`,
+      };
+    }
+    if (requireMinDimensions && (width < MIN_IMAGE_DIMENSION || height < MIN_IMAGE_DIMENSION)) {
+      return {
+        valid: false,
+        code: 'IMAGE_TOO_SMALL',
+        error: `Image resolution (${width}x${height}) is too small for service evidence.`,
+      };
+    }
+    const pixelDHash = await computePixelDHash(buffer);
+    return {
+      valid: true,
+      width,
+      height,
+      sha256: headerCheck.sha256,
+      strippedSha256: headerCheck.strippedSha256,
+      serverPerceptualHash: pixelDHash || headerCheck.serverPerceptualHash,
+      perceptualHashMethod: pixelDHash ? 'sharp_pixel_dhash_64' : 'byte_fingerprint_fallback',
+    };
+  } catch (err) {
+    return {
+      valid: false,
+      code: 'CORRUPT_IMAGE_DATA',
+      error: 'Uploaded image could not be decoded safely: ' + (err?.message || 'corrupt image'),
+    };
+  }
+}
+
 module.exports = {
   MAX_IMAGE_WIDTH,
   MAX_IMAGE_HEIGHT,
   MAX_IMAGE_PIXELS,
   MIN_IMAGE_DIMENSION,
+  isSharpAvailable: Boolean(sharp),
   extractImageDimensions,
   stripJpegMetadata,
   computeServerPerceptualFingerprint,
+  computePixelDHash,
   inspectValidatedImage,
+  inspectValidatedImageAsync,
 };

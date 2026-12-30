@@ -284,6 +284,39 @@ test('evaluateGpsEvidence rejects future, stale, invalid, and missing GPS timest
   assert.equal(nullIslandRes.geofenceResult, 'missing_gps');
 });
 
+test('sharp pixel-based dHash detects resized and recompressed copies with low Hamming distance', async () => {
+  assert.equal(imageIntegrityService.isSharpAvailable, true);
+  const sharp = require('sharp');
+  const w = 480;
+  const h = 360;
+  const rawPixels = Buffer.alloc(w * h * 3);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 3;
+      rawPixels[i] = Math.round((x / w) * 255);
+      rawPixels[i + 1] = Math.round((y / h) * 255);
+      rawPixels[i + 2] = Math.round((((x + y) % 120) / 120) * 255);
+    }
+  }
+  const origJpeg = await sharp(rawPixels, { raw: { width: w, height: h, channels: 3 } })
+    .jpeg({ quality: 92 })
+    .toBuffer();
+  const resizedLowQ = await sharp(origJpeg)
+    .resize(240, 180)
+    .jpeg({ quality: 55 })
+    .toBuffer();
+
+  const a = await imageIntegrityService.inspectValidatedImageAsync(origJpeg, 'image/jpeg');
+  const b = await imageIntegrityService.inspectValidatedImageAsync(resizedLowQ, 'image/jpeg');
+  assert.equal(a.valid, true);
+  assert.equal(b.valid, true);
+  assert.equal(a.perceptualHashMethod, 'sharp_pixel_dhash_64');
+  assert.equal(b.perceptualHashMethod, 'sharp_pixel_dhash_64');
+  assert.notEqual(a.sha256, b.sha256);
+  const dist = evidenceSecurityService.computeHammingDistance(a.serverPerceptualHash, b.serverPerceptualHash);
+  assert.equal(dist !== null && dist <= 4, true, `Expected near-duplicate Hamming distance <= 4, got ${dist}`);
+});
+
 test('workflow files contain no gallery pickers or file inputs in service evidence paths', () => {
   const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
   for (const rel of [

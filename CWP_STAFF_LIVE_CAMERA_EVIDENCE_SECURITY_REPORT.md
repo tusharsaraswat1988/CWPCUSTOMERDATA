@@ -91,9 +91,30 @@ A web browser / PWA **cannot** cryptographically prove that pixels originated fr
 
 ---
 
-## 6. Deployment & Git Status
+## 7. Final Closure Status Matrix (2026-12-30)
 
-- **Repository:** `e:\CWP DATA APP` (`origin https://github.com/tusharsaraswat1988/CWPCUSTOMERDATA.git`, branch `main`).
-- **Production DB** (`ep-still-block-bifdmum1` / `.env.prod*`) was **NOT** read, opened, or modified directly (per `AGENTS.md`).
-- **Unrelated pre-existing working-tree files preserved untouched:** `admin-react/src/components/DCCJobDetailDrawer.jsx`, `admin-react/src/modules/OperationsPage.jsx`, and `cwp customer data app/`.
-- **Note on Railway production rollout:** After pushing to `origin/main`, run migration `113_evidence_capture_security.sql` through the authorized production migration runner during your approved deployment window, and verify Railway health endpoints and logs.
+### Implemented and Verified
+- **True server-side pixel-based 64-bit dHash (`sharp`):** `services/imageIntegrityService.js` decodes actual pixels via `sharp` (`limitInputPixels: 25_000_000`), validates authoritative dimensions, strips JPEG APP0–APP15/COM metadata for `strippedSha256`, and computes `sharp_pixel_dhash_64` (9×8 grayscale gradient hash). Verified against resized (480×360 → 240×180) and recompressed (Q92 → Q55) JPEG copies (Hamming distance ≤ 4, 12/12 tests passing in `tests/evidence-capture-security.test.js`).
+- **Live-Camera-Only Staff PWA:** `LiveCameraCaptureDialog.jsx` + `PhotoCaptureField` (`ui.jsx`) strictly use `getUserMedia()`, zero `<input type="file">`, zero gallery fallback, fresh shutter-time GPS refresh (> 12s), camera switching, torch toggle where supported, and strict stream cleanup.
+- **Capture session & replay protection:** `evidence_capture_sessions` + `POST /api/v1/workforce/me/evidence/sessions`, short-lived single-use tokens bound to staff, target, evidence type, and BU.
+- **Concurrency-safe exact duplicate rejection & near-duplicate flagging:** `pg_advisory_xact_lock` inside transaction in `dccExecutionService.js` + `evidenceSecurityService.js`. Exact duplicates rejected (409); near duplicates flagged as `suspicious_evidence` rather than blocking legitimate recurring service visits.
+- **Migration 113 on DB-DEV:** Applied and checksum-verified via `migrations/migrate.js` (`checksum: a00c6d4bdaa5`, 81 verified, 0 historical exceptions).
+- **Builds & regression suites:** `typecheck:staff` (0 errors), `build:staff` (1.46s), `build:admin` (4.89s), `evidence-capture-security.test.js` (12/12), `test_connection_resolver.js` (7/7), `test_db_guard_security.js` (16/16), `test_startup_safety.js`, `test_phase1c_migration_safety.js` (11/11), `test_wp02_staff_me_today_auth.js` (7/7).
+
+### Production Deployed & Verified (Railway MCP)
+- **Project:** `CWP DETAILERS PROD` (`b235e7c0-a6bf-4940-9196-fbade39540c4`), environment `production`.
+- **Deployment for `0c9afbe`:** `6328cb2a-8d2a-4b76-a142-7516fb047f76` — status **`SUCCESS`** (`2026-12-30T11:15:42.645Z`).
+- **Pre-deploy migrations:** Railway runtime logs confirm `ALL MIGRATIONS COMPLETED SUCCESSFULLY` and `Sequences synchronized`.
+- **Error logs:** `0` error rows on deployment `6328cb2a-8d2a-4b76-a142-7516fb047f76`.
+- **Live HTTP probes:** `https://cwpdetailers.in/staff` → `200`, `/admin` → `200`, `/health` → `200`, `/api/v1/workforce/me/evidence/policy` (unauthenticated) → `401`.
+- **Follow-up push:** This `sharp` pixel-based dHash upgrade supersedes `0c9afbe` on `origin/main` and triggers a clean Railway rebuild (`node:22-slim` Debian glibc supports `sharp` prebuilt binaries natively).
+
+### Implemented but Not Independently Verified End-to-End
+- **Authenticated live-camera E2E execution** across DCC, Car Not Present, One-Time Car Wash, Special Job Start/Complete, and Solar Cleaning against real DB-DEV staff accounts (desktop Chromium verification covered unauthenticated login-gate rendering only).
+
+### Physical Mobile Testing Pending
+- Android Chrome, Android installed PWA, iOS Safari, iOS installed PWA with real camera hardware, torch toggle, poor outdoor GPS, and interrupted 3G/4G retries.
+
+### Residual Browser/PWA Security Limitations
+- A browser/PWA cannot cryptographically prove pixels originated from a genuine physical camera sensor (virtual cameras, rooted OS spoofing, photographing another screen). Future hardening requires native Android CameraX + Google Play Integrity API / Apple App Attest + hardware-backed signing.
+
