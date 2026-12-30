@@ -1084,15 +1084,15 @@ export default function BookingsPage() {
                 icon="inventory_2"
                 onClick={() => setNewBookingState({ open: true, flow: 'package', customerId: '', date: '', time: '', staffId: '' })}
               >
-                New Package
+                Purchase a Package
               </Button>
               <Button
                 size="sm"
                 variant="primary"
-                icon="add"
+                icon="calendar_add_on"
                 onClick={() => setNewBookingState({ open: true, flow: '', customerId: '', date: '', time: '', staffId: '' })}
               >
-                New Booking
+                Book a Service
               </Button>
             </>
           ) : null}
@@ -1411,7 +1411,7 @@ export default function BookingsPage() {
             emptyDescription={
               hasActiveFilters && (kpis.oneTimeTotal > 0 || kpis.plansTotal > 0)
                 ? `There are ${kpis.oneTimeTotal} one-time booking${kpis.oneTimeTotal === 1 ? '' : 's'} and ${kpis.plansTotal} plan${kpis.plansTotal === 1 ? '' : 's'} in total. Clear filters or check the Plans tab.`
-                : 'Click New Booking to schedule a single Car Wash, Detailing, or Solar service.'
+                : 'Click Book a Service to schedule a single Car Wash, Detailing, or Solar service.'
             }
             ariaLabel="One-time bookings registry"
           />

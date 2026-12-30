@@ -703,17 +703,17 @@ export function NewBookingModal({
       onClose={() => !isBusy && onClose?.()}
       title={
         !flow
-          ? 'New Booking'
+          ? 'Book a Service'
           : flow === 'package'
-            ? 'New Package / Subscription'
-            : 'Book One-Time Service'
+            ? 'Purchase Package / Subscription'
+            : 'Book an Individual Service'
       }
       subtitle={
         !flow
-          ? 'Sell a package/plan or book a single service visit.'
+          ? 'Book an individual service or purchase a package with multiple services or recurring visits.'
           : flow === 'package'
-            ? 'Pricing and validity are applied automatically.'
-            : 'Select a service, date, available time slot, and optional eligible staff member.'
+            ? 'Purchase a package with multiple services or recurring visits.'
+            : 'Book an individual service without purchasing a package.'
       }
       size={flow ? 'lg' : 'md'}
       footer={
@@ -767,10 +767,10 @@ export function NewBookingModal({
             >
               <div className="flex items-center gap-2 text-slate-900">
                 <AppIcon name="inventory_2" size={18} className="text-blue-600" />
-                <span className="text-[13px] font-semibold">New Package / Subscription</span>
+                <span className="text-[13px] font-semibold">Purchase Package / Subscription</span>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Sell a new recurring cleaning plan, wash-credit package or Solar AMC. Do not use this option for a visit already included in a plan.
+                Purchase a package with multiple services or recurring visits. Do not use this option for a visit already included in a plan.
               </p>
             </button>
 
@@ -783,11 +783,11 @@ export function NewBookingModal({
               className="text-left rounded-md border border-slate-200 hover:border-blue-600 bg-white hover:bg-slate-50 p-3.5 transition-colors cursor-pointer space-y-1.5"
             >
               <div className="flex items-center gap-2 text-slate-900">
-                <AppIcon name="event_available" size={18} className="text-emerald-700" />
-                <span className="text-[13px] font-semibold">One-Time Service Booking</span>
+                <AppIcon name="calendar_add_on" size={18} className="text-emerald-700" />
+                <span className="text-[13px] font-semibold">Book an Individual Service</span>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Book a separate paid appointment with a service, date, available time and optional staff assignment.
+                Book an individual service without purchasing a package.
               </p>
             </button>
           </div>
@@ -1128,22 +1128,13 @@ export function NewBookingModal({
                     label: packagesLoading
                       ? 'Loading packages…'
                       : vehiclePackages.length
-                        ? 'Select package…'
+                        ? 'Select Package / Subscription'
                         : 'No active vehicle packages available for this city',
                   },
-                  ...vehiclePackages.map((p) => {
-                    const cls = classifyPackage(p);
-                    const catTag = cls.domains.length
-                      ? cls.domains.map((d) => DOMAIN_LABELS[d] || d).join(' + ')
-                      : '';
-                    const priceInfo = resolveItemPricing(p, { kind: 'package', vehicle: selectedVehicle });
-                    const meta = [
-                      p.validity_days ? `${p.validity_days} days` : '30 days',
-                      priceInfo.status === 'resolved' ? priceInfo.label : null,
-                      catTag,
-                    ].filter(Boolean).join(' · ');
-                    return { value: p.id, label: `${p.name} (${meta})` };
-                  }),
+                  ...vehiclePackages.map((p) => ({
+                    value: p.id,
+                    label: p.name,
+                  })),
                 ]}
                 onChange={(e) => setForm((f) => ({ ...f, packageId: e.target.value }))}
               />
@@ -1325,22 +1316,13 @@ export function NewBookingModal({
                       label: servicesLoading
                         ? 'Loading services…'
                         : oneTimeServices.length
-                          ? 'Select service…'
-                          : 'No active one-time services available for this city',
+                          ? 'Select an individual service'
+                          : 'No active individual services available for this city',
                     },
-                    ...oneTimeServices.map((s) => {
-                      const cls = classifyService(s);
-                      const priceInfo = resolveItemPricing(s, { kind: 'service', vehicle: selectedVehicle });
-                      const meta = [
-                        DOMAIN_LABELS[cls.domain] || null,
-                        s.duration_minutes ? `${s.duration_minutes} min` : null,
-                        priceInfo.status === 'resolved' ? priceInfo.label : null,
-                      ].filter(Boolean).join(' · ');
-                      return {
-                        value: s.id,
-                        label: meta ? `${s.name} (${meta})` : s.name,
-                      };
-                    }),
+                    ...oneTimeServices.map((s) => ({
+                      value: s.id,
+                      label: s.name,
+                    })),
                   ]}
                   onChange={(e) => setForm((f) => ({ ...f, serviceId: e.target.value, scheduledTime: '', assignedStaffId: '' }))}
                 />
@@ -1356,11 +1338,15 @@ export function NewBookingModal({
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
                   <span>
                     <strong>{selectedService.name}</strong>
+                    {(() => {
+                      const catLabel = DOMAIN_LABELS[classifyService(selectedService).domain];
+                      return catLabel ? ` · ${catLabel}` : '';
+                    })()}
                     {selectedService.duration_minutes ? ` · ${selectedService.duration_minutes} min` : ' · Duration not configured'}
                   </span>
-                  {servicePriceDisplay !== null ? (
+                  {servicePriceMeta?.status === 'resolved' ? (
                     <span className="font-bold text-emerald-900 tabular-nums">
-                      {formatCurrency(servicePriceDisplay)} (catalogue)
+                      {servicePriceMeta.label}
                     </span>
                   ) : null}
                 </div>

@@ -706,11 +706,11 @@ export function CustomerDetailPanel({
                 <Button
                   size="sm"
                   variant="primary"
-                  icon="event_available"
+                  icon="calendar_add_on"
                   onClick={() => onAssignJob?.(customerSummary || customer)}
                   className="justify-center text-xs px-2.5 whitespace-nowrap"
                 >
-                  New booking
+                  Book a Service
                 </Button>
               ) : null}
 
@@ -742,11 +742,11 @@ export function CustomerDetailPanel({
                 <Button
                   size="sm"
                   variant="secondary"
-                  icon="loyalty"
+                  icon="inventory_2"
                   onClick={() => onAssignJob(customerSummary || customer, 'package')}
                   className="justify-center text-xs px-2.5 whitespace-nowrap"
                 >
-                  Add package
+                  Purchase a Package
                 </Button>
               ) : null}
             </div>
@@ -1148,8 +1148,8 @@ export function CustomerDetailPanel({
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-slate-800">Service purchases &amp; subscriptions</h3>
                   {canShowPlanAction ? (
-                    <Button size="sm" variant="primary" icon="add_card" onClick={() => onAssignJob(customerSummary || customer, 'package')}>
-                      Add package
+                    <Button size="sm" variant="primary" icon="inventory_2" onClick={() => onAssignJob(customerSummary || customer, 'package')}>
+                      Purchase a Package
                     </Button>
                   ) : null}
                 </div>
