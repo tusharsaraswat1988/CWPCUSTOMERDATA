@@ -108,6 +108,9 @@ async function handlePublicSubmit({ req, res, deps = {} }) {
     res.setHeader('Cache-Control', 'no-store');
     return sendSuccess(res, { enquiry }, 201);
   } catch (err) {
+    if (err && err.code === 'IDEMPOTENCY_CONFLICT') {
+      return sendError(res, err.message, 409, 'IDEMPOTENCY_CONFLICT');
+    }
     logger.error('public_enquiry_submit_error', { error: err?.message || 'db_error' });
     return sendError(res, 'We could not save your enquiry right now. Please try again.', 500, 'ENQUIRY_SAVE_FAILED');
   }

@@ -210,6 +210,19 @@ async function verifyChallengeToken(token, remoteIp, { repo = authRateLimitsRepo
         logger.warn('public_enquiry_turnstile_failed', { ipHash: sha256(remoteIp).slice(0, 12), codes: data?.['error-codes'] || [] });
         return { ok: false, statusCode: 400, error: 'Security verification failed or expired. Please try again.', code: 'CAPTCHA_INVALID' };
       }
+      // Optional hostname & action binding when returned by Turnstile Siteverify
+      if (data.action && data.action !== 'public_service_enquiry') {
+        logger.warn('public_enquiry_turnstile_action_mismatch', { action: String(data.action).slice(0, 40) });
+        return { ok: false, statusCode: 400, error: 'Security verification action mismatch. Please refresh and try again.', code: 'CAPTCHA_INVALID' };
+      }
+      const allowedHostsEnv = String(process.env.TURNSTILE_ALLOWED_HOSTNAMES || '').trim();
+      const allowedHosts = allowedHostsEnv
+        ? allowedHostsEnv.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
+        : [process.env.CUSTOM_DOMAIN, process.env.RAILWAY_PUBLIC_DOMAIN].filter(Boolean).map((h) => String(h).trim().toLowerCase());
+      if (allowedHosts.length > 0 && data.hostname && !allowedHosts.includes(String(data.hostname).trim().toLowerCase())) {
+        logger.warn('public_enquiry_turnstile_hostname_mismatch', { hostname: String(data.hostname).slice(0, 80) });
+        return { ok: false, statusCode: 400, error: 'Security verification hostname mismatch. Please try again.', code: 'CAPTCHA_INVALID' };
+      }
       return { ok: true, provider: 'turnstile' };
     } catch (err) {
       logger.error('public_enquiry_turnstile_error', { error: err?.message || 'verify_error' });

@@ -1049,22 +1049,18 @@
     });
   }
 
-  // Booking Modal
+  // Redirect homepage booking/enquiry CTAs to standalone hardened /book page
   window.openBookingModal = function (packageName = '', serviceName = '') {
-    if (bookingModal) {
-      lastFocusedBeforeModal = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      document.getElementById('modalServiceInput').value = serviceName || 'Daily Car Cleaning';
-      document.getElementById('modalPlanInput').value = packageName || 'Standard Plan';
-      const inferredChoice = /both/i.test(serviceName)
-        ? 'both'
-        : (/solar/i.test(serviceName) || /solar/i.test(packageName) ? 'solar' : 'car');
-      clearBookingInvalidStates();
-      syncModalServiceFields(inferredChoice);
-      bookingModal.classList.add('open');
-      setTimeout(() => {
-        document.getElementById('modalServiceChoice')?.focus();
-      }, 20);
+    const combined = `${serviceName || ''} ${packageName || ''}`.toLowerCase();
+    const service = /both/.test(combined)
+      ? 'both'
+      : (/solar/.test(combined) ? 'solar' : 'car');
+    const qs = new URLSearchParams();
+    qs.set('service', service);
+    if (packageName && String(packageName).trim()) {
+      qs.set('ref', String(packageName).trim().slice(0, 80));
     }
+    window.location.href = `/book?${qs.toString()}`;
   };
 
   window.closeBookingModal = function () {

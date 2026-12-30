@@ -130,7 +130,14 @@ async function submitPublicEnquiry(validatedData, {
         [validatedData.idempotencyKey]
       );
       if (existingIdem.rows[0]) {
-        return buildSafePublicResponse(existingIdem.rows[0], whatsappNumber, true);
+        const row = existingIdem.rows[0];
+        if (row.submitted_phone !== validatedData.phone || row.service_choice !== validatedData.serviceChoice) {
+          throw Object.assign(new Error('Idempotency key was already used for a different enquiry payload.'), {
+            statusCode: 409,
+            code: 'IDEMPOTENCY_CONFLICT',
+          });
+        }
+        return buildSafePublicResponse(row, whatsappNumber, true);
       }
     }
 
@@ -144,7 +151,14 @@ async function submitPublicEnquiry(validatedData, {
         [validatedData.idempotencyKey]
       );
       if (existingIdem2.rows[0]) {
-        return buildSafePublicResponse(existingIdem2.rows[0], whatsappNumber, true);
+        const row2 = existingIdem2.rows[0];
+        if (row2.submitted_phone !== validatedData.phone || row2.service_choice !== validatedData.serviceChoice) {
+          throw Object.assign(new Error('Idempotency key was already used for a different enquiry payload.'), {
+            statusCode: 409,
+            code: 'IDEMPOTENCY_CONFLICT',
+          });
+        }
+        return buildSafePublicResponse(row2, whatsappNumber, true);
       }
     }
 

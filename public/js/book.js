@@ -672,6 +672,7 @@
       state.turnstileWidgetId = window.turnstile.render(container, {
         sitekey: siteKey,
         theme: 'light',
+        action: 'public_service_enquiry',
         callback: (token) => { state.turnstileToken = token || ''; },
         'expired-callback': () => { state.turnstileToken = ''; },
         'error-callback': () => { state.turnstileToken = ''; },
