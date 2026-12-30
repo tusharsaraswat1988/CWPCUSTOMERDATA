@@ -181,6 +181,8 @@ export function maskSensitiveStaffView(staff = {}) {
     hasPin: Boolean(staff.hasPin),
     isLocked: Boolean(staff.isLocked),
     failedAttempts: Number(staff.failedAttempts || 0),
+    hasActiveSession: Boolean(staff.hasActiveSession),
+    activeDeviceId: staff.activeDeviceId || null,
     capabilities: normalizeCapabilities(staff),
     can_dcc: Boolean(staff.can_dcc),
     can_car_wash: Boolean(staff.can_car_wash),
@@ -523,12 +525,21 @@ export default function StaffPage() {
           active: nextActive,
         },
       }),
-    onSuccess: (_res, vars) => {
-      toast.success(`${vars.staff.name} marked ${vars.nextActive ? 'active' : 'inactive'}.`);
+    onSuccess: (res, vars) => {
+      const revokedCount = Number(res?.staff?.sessionsRevoked || 0);
+      toast.success(
+        vars.nextActive
+          ? `${vars.staff.name} marked active.`
+          : `${vars.staff.name} marked inactive${revokedCount > 0 ? ` (${revokedCount} active session${revokedCount === 1 ? '' : 's'} revoked)` : ' & active sessions revoked'}.`
+      );
       setDeactivateTarget(null);
       queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] });
       if (selectedStaff && selectedStaff.id === vars.staff.id) {
-        setSelectedStaff({ ...selectedStaff, active: vars.nextActive });
+        setSelectedStaff({
+          ...selectedStaff,
+          active: vars.nextActive,
+          ...(vars.nextActive ? {} : { hasActiveSession: false, activeDeviceId: null }),
+        });
       }
     },
     onError: (err) => toast.error(err.message || 'Failed to update staff status.'),
@@ -560,7 +571,13 @@ export default function StaffPage() {
       toast.success(res?.message || `${staff.name}'s account unlocked.`);
       queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] });
       if (selectedStaff && selectedStaff.id === staff.id) {
-        setSelectedStaff({ ...selectedStaff, isLocked: false, failedAttempts: 0 });
+        setSelectedStaff({
+          ...selectedStaff,
+          isLocked: false,
+          failedAttempts: 0,
+          hasActiveSession: false,
+          activeDeviceId: null,
+        });
       }
     },
     onError: (err) => toast.error(err.message || 'Failed to unlock staff account.'),
@@ -782,9 +799,10 @@ export default function StaffPage() {
       cellClassName: 'hidden lg:table-cell',
       render: (row) => (
         <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 flex-wrap">
             <StatusBadge label={row.hasPin ? 'PIN Set' : 'No PIN'} tone={row.hasPin ? 'success' : 'warning'} dot />
             {row.isLocked ? <StatusBadge label="Locked" tone="danger" /> : null}
+            {!row.isLocked && row.hasActiveSession ? <StatusBadge label="Signed In" tone="info" /> : null}
           </div>
           <span className="text-[11px] text-slate-500">{row.kycStatus}</span>
         </div>
@@ -1294,14 +1312,14 @@ export default function StaffPage() {
                     Reset PIN
                   </Button>
                 ) : null}
-                {canManageStaff && selectedStaff.isLocked ? (
+                {canManageStaff && (selectedStaff.isLocked || selectedStaff.hasActiveSession) ? (
                   <Button
                     size="sm"
                     variant="secondary"
                     loading={unlockMutation.isPending}
                     onClick={() => unlockMutation.mutate(selectedStaff)}
                   >
-                    Unlock Account
+                    {selectedStaff.isLocked ? 'Unlock Account' : 'Unlock / Reset Device'}
                   </Button>
                 ) : null}
               </div>

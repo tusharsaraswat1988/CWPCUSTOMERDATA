@@ -913,6 +913,17 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         [staff.id, newStatus, newStatus === 'terminated' ? resolvedExitDate : null]
       );
 
+      let sessionsRevoked = 0;
+      if (!isActiveBool) {
+        const revRes = await client.query(
+          `UPDATE public.auth_sessions
+           SET revoked_at = CURRENT_TIMESTAMP, revoked_by = $2
+           WHERE staff_id = $1::uuid AND revoked_at IS NULL`,
+          [staff.id, `status_${newStatus}_by_${actor}`]
+        );
+        sessionsRevoked = revRes.rowCount || 0;
+      }
+
       await client.query(
         `INSERT INTO public.staff_employment_audit_events (
            staff_id, event_type, before_state, after_state, actor, reason
@@ -921,13 +932,13 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
           staff.id,
           newStatus === 'terminated' ? 'staff_terminated' : 'staff_status_changed',
           JSON.stringify({ status: staff.status, accessRevoked: staff.accessRevoked }),
-          JSON.stringify({ status: updated.status, accessRevoked: updated.accessRevoked, exitDate: updated.exitDate }),
+          JSON.stringify({ status: updated.status, accessRevoked: updated.accessRevoked, exitDate: updated.exitDate, sessionsRevoked }),
           actor,
           reason
         ]
       );
 
-      return updated;
+      return { ...updated, sessionsRevoked };
     });
   }
 

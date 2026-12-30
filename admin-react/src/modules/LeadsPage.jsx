@@ -671,7 +671,7 @@ export default function LeadsPage() {
         const otherName = r.otherSourceName || r.other_source_name || '';
         const refName = r.referrerNameSnapshot || r.referrer_name_snapshot || '';
         const srcLabel = src === 'other' && otherName
-          ? toTitleCase(otherName)
+          ? `Other: ${otherName}`
           : (LEAD_SOURCE_LABELS[src] || (src ? toTitleCase(src) : ''));
         if (!srcLabel) {
           return <span className="text-xs text-slate-500">—</span>;
