@@ -338,7 +338,7 @@ export default function CwpSettingsPage() {
           ) : (
             filteredGroups.map((group) => (
               <div key={group.group} className="space-y-1">
-                <div className="px-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                <div className="px-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                   {group.group}
                 </div>
                 {group.items.map((item) => {

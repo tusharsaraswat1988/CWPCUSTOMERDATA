@@ -903,6 +903,10 @@ export default function CustomersPage() {
             }
             packages={packages}
             services={services}
+            packagesLoading={bookingModal.open && packages.length === 0 && !refErrors.packages}
+            servicesLoading={bookingModal.open && services.length === 0 && !refErrors.services}
+            catalogueError={refErrors.packages || refErrors.services || ''}
+            onRetryCatalogue={() => setRefReloadKey((k) => k + 1)}
             staffList={staffList}
           />
         </Suspense>

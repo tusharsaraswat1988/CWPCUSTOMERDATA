@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AppIcon, Button, Dialog, Input, Select, StatusBadge, Textarea } from '../components/ui';
 import { restRequest } from '../lib/apiClient';
+import { isPackageEligible, resolveItemPricing } from '../lib/serviceClassification';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { normalizeServiceOutcome } from '../lib/customerDisplay';
 
@@ -397,26 +398,32 @@ export function QuickUpdatePlanModal({
 }) {
   const [packages, setPackages] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     setLoading(true);
+    setLoadError('');
     restRequest('/api/v1/catalogue/packages')
       .then((res) => {
         if (!cancelled) {
           const list = Array.isArray(res?.packages) ? res.packages : [];
-          setPackages(list.filter((p) => p.is_active !== false && String(p.status || 'published').toLowerCase() !== 'archived'));
+          setPackages(list.filter((p) => isPackageEligible(p, { cityId: customer?.city_id || '' })));
         }
       })
-      .catch(() => {
-        if (!cancelled) setPackages([]);
+      .catch((err) => {
+        if (!cancelled) {
+          setPackages([]);
+          setLoadError(err?.message || 'Unable to load packages. Please try again.');
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [open]);
+  }, [open, customer?.city_id, reloadKey]);
 
   const activeBookings = bookings.filter((b) => String(b.status || '').toLowerCase() === 'active');
   const activeContracts = contracts.filter((c) => String(c.status || '').toLowerCase() === 'active');
@@ -489,16 +496,23 @@ export function QuickUpdatePlanModal({
 
         <section className="space-y-2">
           <h4 className="font-semibold uppercase tracking-wider text-[11px] text-slate-500">
-            Canonical Catalogue Packages
+            Available Packages &amp; Subscriptions
           </h4>
           {loading ? (
-            <p className="text-slate-500">Loading catalogue packages...</p>
+            <p className="text-slate-500">Loading available packages...</p>
+          ) : loadError ? (
+            <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800 flex items-center justify-between gap-2">
+              <span>{loadError}</span>
+              <Button type="button" size="xs" variant="secondary" onClick={() => setReloadKey((k) => k + 1)}>
+                Retry
+              </Button>
+            </div>
           ) : packages.length === 0 ? (
-            <p className="text-slate-500">No published catalogue packages found.</p>
+            <p className="text-slate-500">No active, published packages are currently available for this customer&apos;s city.</p>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
               {packages.map((pkg) => {
-                const price = pkg.base_price ?? pkg.price ?? pkg.amount;
+                const pricing = resolveItemPricing(pkg, { kind: 'package' });
                 return (
                   <div key={pkg.id} className="rounded-lg border border-slate-200 p-2.5 flex items-center justify-between gap-2 bg-slate-50/50">
                     <div className="min-w-0">
@@ -508,11 +522,9 @@ export function QuickUpdatePlanModal({
                         {pkg.validity_days ? ` · ${pkg.validity_days} days` : ''}
                       </p>
                     </div>
-                    {price !== undefined && price !== null && Number(price) > 0 ? (
-                      <span className="font-semibold text-slate-900 shrink-0 tabular-nums">{fmtMoney(price)}</span>
-                    ) : (
-                      <span className="text-[11px] text-slate-400 shrink-0">Quote</span>
-                    )}
+                    <span className={`shrink-0 tabular-nums text-[11px] ${pricing.status === 'resolved' ? 'font-semibold text-slate-900' : 'text-slate-500'}`}>
+                      {pricing.label}
+                    </span>
                   </div>
                 );
               })}

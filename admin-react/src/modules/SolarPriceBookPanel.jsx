@@ -136,7 +136,7 @@ function buildAutoLabel(minP, maxP) {
 }
 
 function renderSlabPills(slabs, isLoading) {
-  if (isLoading) return <span className="text-xs text-slate-400">Loading slabs…</span>;
+  if (isLoading) return <span className="text-xs text-slate-500">Loading slabs…</span>;
   if (!Array.isArray(slabs) || slabs.length === 0) {
     return <span className="text-xs text-amber-700">No slabs configured</span>;
   }
@@ -837,7 +837,7 @@ export default function SolarPriceBookPanel({
                       <StatusBadge label="No Rate Card" tone="neutral" />
                     </td>
                     <td className="py-3 pr-4 text-xs text-slate-500">Rates abhi configure nahi kiye gaye hain.</td>
-                    <td className="py-3 pr-4 text-xs text-slate-400">—</td>
+                    <td className="py-3 pr-4 text-xs text-slate-500">—</td>
                     <td className="py-3 text-right whitespace-nowrap">
                       {canManageCatalogue && (
                         <Button

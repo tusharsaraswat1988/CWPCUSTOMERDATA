@@ -4,7 +4,9 @@
 **Audit Date:** 30 December 2026 | **Phase 2 Updated:** 30 December 2026  
 **Evidence Basis:** Source-code verification (`admin-react/src/`, `services/`, `routes/v1/`) + Live Chromium inspection (`http://localhost:3005/admin`). Zero customer PII included.
 
-> **Phase 2 Disposition Update:** All 3 P0 issues (`AUD-01`–`AUD-03`), 13 of 15 P1 issues, and 12 P2 issues are now **Implemented & Verified** (see full `AUD-01`–`AUD-36` closure matrix in [CWP_ADMIN_PANEL_PHASE2_IMPLEMENTATION_AND_VERIFICATION_REPORT.md](CWP_ADMIN_PANEL_PHASE2_IMPLEMENTATION_AND_VERIFICATION_REPORT.md)). Remaining open items: `AUD-15` (automated `axe-core` package not installed), `AUD-18` (5 monolithic pages >115 kB), `AUD-33` (optional stepped Lead Conversion drawer), `AUD-36` (optional KPI micro-sparklines).
+> **Phase 3 / 3.1 Final Disposition Update (30 Dec 2026):** See [CWP_ADMIN_PANEL_PHASE3_REGRESSION_AND_VERIFICATION_REPORT.md](CWP_ADMIN_PANEL_PHASE3_REGRESSION_AND_VERIFICATION_REPORT.md) (weighted score **8.86/10**). Closed/upgraded in Phase 3 / 3.1: **`AUD-15`** (`@axe-core/playwright` installed; **22/22 Light & Dark scans = `0` critical / `0` serious violations**; manual NVDA/VoiceOver pass remains optional before formal WCAG certification), **`AUD-18`** (lazy-split `CustomersPage` −77%, `StaffPage` −59%, `OperationsPage` −50%, `FinancePage` −47%), **`AUD-29`** (15s cooldown + 5-min branding poll, debounced SSE disconnect, reconnect invalidation, 45/45 1:1 ratio, offline/online recovery), **`AUD-31`/`AUD-32`** (live populated `ServiceJobReport` & `CustomerContextPanel` verified Light & Dark via isolated `DB-DEV` fixture, cleaned up post-test), **`AUD-34`** (`CollapsibleFilterBar` adopted in `CustomersPage.jsx`). Deferred optional enhancements: `AUD-33` (Stepped Lead Conversion drawer), `AUD-36` (Dashboard micro-sparklines).
+
+> **Phase 2 Disposition Update (Historical):** All 3 P0 issues (`AUD-01`–`AUD-03`), 13 of 15 P1 issues, and 12 P2 issues were **Implemented & Verified** (see [CWP_ADMIN_PANEL_PHASE2_IMPLEMENTATION_AND_VERIFICATION_REPORT.md](CWP_ADMIN_PANEL_PHASE2_IMPLEMENTATION_AND_VERIFICATION_REPORT.md)).
 
 ---
 

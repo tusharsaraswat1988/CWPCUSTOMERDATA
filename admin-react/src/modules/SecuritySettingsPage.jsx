@@ -330,7 +330,7 @@ export default function SecuritySettingsPage() {
                     label: 'Action',
                     render: (s) =>
                       s.isCurrent ? (
-                        <span className="text-xs text-slate-400">Current</span>
+                        <span className="text-xs text-slate-500">Current</span>
                       ) : (
                         <Button
                           size="sm"
@@ -576,7 +576,7 @@ export default function SecuritySettingsPage() {
                             </Button>
                           )}
                         </div>
-                      ) : <span className="text-xs text-slate-400">Read-only</span>,
+                      ) : <span className="text-xs text-slate-500">Read-only</span>,
                     },
                   ]}
                   rows={businessUnits}
@@ -630,7 +630,7 @@ export default function SecuritySettingsPage() {
                             </Button>
                           )}
                         </div>
-                      ) : <span className="text-xs text-slate-400">Read-only</span>,
+                      ) : <span className="text-xs text-slate-500">Read-only</span>,
                     },
                   ]}
                   rows={cities}
@@ -678,7 +678,7 @@ export default function SecuritySettingsPage() {
                             </Button>
                           )}
                         </div>
-                      ) : <span className="text-xs text-slate-400">Read-only</span>,
+                      ) : <span className="text-xs text-slate-500">Read-only</span>,
                     },
                   ]}
                   rows={zones}
@@ -736,7 +736,7 @@ export default function SecuritySettingsPage() {
                             </Button>
                           )}
                         </div>
-                      ) : <span className="text-xs text-slate-400">Read-only</span>,
+                      ) : <span className="text-xs text-slate-500">Read-only</span>,
                     },
                   ]}
                   rows={teams}

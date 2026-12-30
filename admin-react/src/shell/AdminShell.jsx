@@ -649,23 +649,25 @@ export function AdminShell({ activeRoute, children }) {
             </span>
 
             {canReadNotifications && (
-              <button
-                type="button"
-                onClick={() => {
-                  setNotificationsOpen(true);
-                  notificationsQuery.refetch();
-                }}
-                aria-label="Open notifications"
-                title="Notifications"
-                className="relative w-10 h-10 sm:w-7 sm:h-7 inline-flex items-center justify-center rounded-lg sm:rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer shrink-0"
-              >
-                <AppIcon name="notifications" size={18} />
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotificationsOpen(true);
+                    notificationsQuery.refetch();
+                  }}
+                  aria-label={unreadCount > 0 ? `Open notifications (${unreadCount > 99 ? '99+' : unreadCount} unread)` : 'Open notifications'}
+                  title="Notifications"
+                  className="w-10 h-10 sm:w-7 sm:h-7 inline-flex items-center justify-center rounded-lg sm:rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer shrink-0"
+                >
+                  <AppIcon name="notifications" size={18} />
+                </button>
                 {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-0.5 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center">
+                  <span aria-hidden="true" className="pointer-events-none absolute -top-1 -right-1 min-w-[16px] h-[16px] px-0.5 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center">
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
-              </button>
+              </div>
             )}
 
             <div className="hidden sm:flex items-center gap-1.5 pl-1.5 border-l border-slate-200">

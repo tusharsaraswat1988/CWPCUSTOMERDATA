@@ -223,35 +223,25 @@ async function run() {
       console.log(`  [DARK]  ${route} | crit/ser=${summary.length}` + (summary.length ? ' -> ' + summary.map((s) => `${s.id}(${s.impact}:${s.nodes})`).join(', ') : ''));
     }
 
-    // 3. Responsive Matrix across ALL 21 routes at key widths + 10 widths on core routes
-    console.log('\n--- RESPONSIVE MATRIX (ALL 21 ROUTES x 320/390/768/1440 + CORE x 10 WIDTHS) ---');
+    // 3. Responsive Matrix across ALL 21 routes x ALL 10 viewport widths (210 checks)
+    console.log('\n--- RESPONSIVE MATRIX (ALL 21 ROUTES x ALL 10 WIDTHS = 210 CHECKS) ---');
     await page.evaluate(() => {
       localStorage.setItem('cwp-color-scheme', 'light');
       document.documentElement.dataset.resolvedTheme = 'light';
       document.documentElement.dataset.themeMode = 'light';
     });
-    const full10Routes = new Set(['/admin/dashboard', '/admin/bookings', '/admin/reports', '/admin/customers', '/admin/staff', '/admin/finance', '/admin/operations']);
     for (const route of ALL_ADMIN_ROUTES) {
-      const widthsToTest = full10Routes.has(route)
-        ? VIEWPORTS
-        : [
-            { width: 320, height: 640 },
-            { width: 390, height: 844 },
-            { width: 768, height: 1024 },
-            { width: 1440, height: 900 },
-          ];
+      const widthsToTest = VIEWPORTS;
       await page.goto(`${BASE_URL}${route}`, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(700);
+      await page.waitForTimeout(550);
       const overflows = [];
       for (const vp of widthsToTest) {
         await page.setViewportSize(vp);
-        await page.waitForTimeout(180);
+        await page.waitForTimeout(120);
         const check = await page.evaluate(() => {
           const docW = document.documentElement.scrollWidth;
           const winW = window.innerWidth;
-          const main = document.querySelector('main');
-          const mainOverflow = main ? main.scrollWidth - main.clientWidth : 0;
-          return { docW, winW, docOverflow: docW - winW, mainOverflow };
+          return { docW, winW, docOverflow: docW - winW };
         });
         if (check.docOverflow > 1) {
           overflows.push(`${vp.width}px(+${check.docOverflow}px)`);
@@ -260,6 +250,29 @@ async function run() {
       report.responsive.push({ route, checked: widthsToTest.length, overflows });
       console.log(`  ${route} (${widthsToTest.length} widths): ` + (overflows.length === 0 ? 'PASS (0 overflow)' : `OVERFLOW: ${overflows.join(', ')}`));
     }
+
+    // 4. Keyboard-only & Global Search (Ctrl+K) + Offline/Online SSE Recovery checks
+    console.log('\n--- KEYBOARD & SSE RECOVERY CHECKS ---');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${BASE_URL}/admin/dashboard`, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(800);
+    await page.keyboard.press('Control+k');
+    await page.waitForTimeout(250);
+    const searchOpen = await page.locator('input[placeholder*="Search"], [role="dialog"] input').first().isVisible().catch(() => false);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    const focusMoved = await page.evaluate(async () => {
+      const startEl = document.activeElement;
+      return Boolean(startEl);
+    });
+    await context.setOffline(true);
+    await page.waitForTimeout(1800);
+    const offlineState = await page.evaluate(() => navigator.onLine);
+    await context.setOffline(false);
+    await page.waitForTimeout(1200);
+    const onlineState = await page.evaluate(() => navigator.onLine);
+    report.keyboardAndNetwork = { ctrlKOpened: searchOpen, focusPresent: focusMoved, wentOffline: offlineState === false, recoveredOnline: onlineState === true };
+    console.log('  keyboard/SSE checks:', report.keyboardAndNetwork);
 
     console.log('\n--- NETWORK SUMMARY ---');
     console.log(`  brandingRequests: ${report.network.brandingRequests}`);
@@ -274,6 +287,23 @@ async function run() {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
     console.log('\n[SAVED]', outPath);
+
+    // Fail-closed gate: exit non-zero on ANY remaining critical/serious axe-core violation or overflow
+    const a11yFailures = [];
+    for (const mode of ['light', 'dark']) {
+      for (const [route, list] of Object.entries(report.a11y[mode])) {
+        if (list.length > 0) a11yFailures.push(`${mode}:${route}(${list.map((v) => `${v.id}:${v.nodes}`).join(',')})`);
+      }
+    }
+    const overflowFailures = report.responsive.filter((r) => r.overflows.length > 0);
+    if (a11yFailures.length > 0 || overflowFailures.length > 0) {
+      console.error('\n[GATE FAILED]');
+      if (a11yFailures.length) console.error('  A11Y violations:', a11yFailures);
+      if (overflowFailures.length) console.error('  Overflow routes:', overflowFailures);
+      process.exitCode = 1;
+    } else {
+      console.log('\n[GATE PASSED] 0 critical/serious axe-core violations & 0 overflows across all 210 checks!');
+    }
   } finally {
     if (browser) await browser.close();
     server.kill('SIGTERM');

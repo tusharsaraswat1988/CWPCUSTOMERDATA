@@ -1,8 +1,9 @@
 # CWP Phase 3 — Regression & Release Handover Register
 
-**Prepared At:** Phase 2 Completion  
-**Git Status at Handover:** Baseline commit `7e8453a` (`origin/main`) + working-tree fixes (`admin-react/index.html`, `staff-react/index.html`, `public/admin-react/index.html`, `public/staff-react/index.html` LF normalization for clean `git diff --check`, and `tests/test_admin_rendering_and_reliability_e2e.js` business error text alignment).  
-**Production Environment:** Active Production (`ep-still-block`), `.env.prod*`, Railway, Google Sheets, and `git commit`/`git push` remain **UNTOUCHED / OWNER-RESERVED** per `AGENTS.md`.
+**Status:** **Phase 3 & 3.1 Verification Complete** (30 December 2026) — see [CWP_ADMIN_PANEL_PHASE3_REGRESSION_AND_VERIFICATION_REPORT.md](CWP_ADMIN_PANEL_PHASE3_REGRESSION_AND_VERIFICATION_REPORT.md).  
+**Final Automated Results:** `npm run build:admin` PASS, `npm run typecheck:staff` PASS, `npm run build:staff` PASS, `npm test` PASS (`exit 0`, `1m33s`), `node tests/test_admin_phase3_a11y_and_responsive.cjs` PASS (**22/22 Light & Dark scans = `0` critical / `0` serious violations; 210/210 responsive checks `0px` overflow; exact 1:1 `brandingRequests` (45) & `sseRequests` (45)**), `node scratch/verify_job_report_fixture.cjs` PASS (fixture cleaned up).  
+**Prepared At (Historical Phase 2 Handover):** Baseline commit `7e8453a` (`origin/main`) → `53551c4` → `58322d7` → `aecef7f`.  
+**Production Environment:** Active Production (`ep-still-block`), `.env.prod*`, and Google Sheets remain **UNTOUCHED** per `AGENTS.md`. Railway deployment inspection awaits `railway_mcp` sign-in.
 
 ---
 

@@ -105,23 +105,11 @@ export default function CataloguePage() {
 
   const addonsQuery = useQuery({
     queryKey: ['addons'],
-    queryFn: () => restRequest('/api/v1/catalogue/addons'),
+    queryFn: () => restRequest('/api/v1/catalogue/addons?includeInactive=true'),
     staleTime: 60_000,
   });
 
   const citiesQuery = useCitiesQuery();
-
-  const serviceVersionsQuery = useQuery({
-    queryKey: ['catalogueServiceVersions'],
-    queryFn: () => restRequest('/api/v1/catalogue/services').catch(() => ({ services: [] })),
-    staleTime: 60_000,
-  });
-
-  const addonVersionsQuery = useQuery({
-    queryKey: ['catalogueAddonVersions'],
-    queryFn: () => restRequest('/api/v1/catalogue/addons').catch(() => ({ addons: [] })),
-    staleTime: 60_000,
-  });
 
   const services = servicesQuery.data?.services || servicesQuery.data?.data || [];
   const addons = addonsQuery.data?.addons || addonsQuery.data?.data || [];
@@ -134,9 +122,8 @@ export default function CataloguePage() {
   }, [cities]);
 
   const flattenedServiceVersions = useMemo(() => {
-    const list = serviceVersionsQuery.data?.services || [];
     const rows = [];
-    for (const s of list) {
+    for (const s of services) {
       for (const v of Array.isArray(s.versions) ? s.versions : []) {
         rows.push({
           ...v,
@@ -148,12 +135,11 @@ export default function CataloguePage() {
       }
     }
     return rows;
-  }, [serviceVersionsQuery.data]);
+  }, [services]);
 
   const flattenedAddonVersions = useMemo(() => {
-    const list = addonVersionsQuery.data?.addons || [];
     const rows = [];
-    for (const a of list) {
+    for (const a of addons) {
       for (const v of Array.isArray(a.versions) ? a.versions : []) {
         rows.push({
           ...v,
@@ -164,7 +150,7 @@ export default function CataloguePage() {
       }
     }
     return rows;
-  }, [addonVersionsQuery.data]);
+  }, [addons]);
 
   const filteredServices = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -223,7 +209,7 @@ export default function CataloguePage() {
     onSuccess: () => {
       toast.success('Draft service version created.');
       setSvcVerOpen(false);
-      queryClient.invalidateQueries({ queryKey: ['catalogueServiceVersions'] });
+      queryClient.invalidateQueries({ queryKey: ['services'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to create service version.'),
   });
@@ -232,7 +218,7 @@ export default function CataloguePage() {
     mutationFn: (versionId) => restRequest(`/api/v1/catalogue/services/${encodeURIComponent(versionId)}/publish`, { method: 'POST', body: {} }),
     onSuccess: () => {
       toast.success('Service version published.');
-      queryClient.invalidateQueries({ queryKey: ['catalogueServiceVersions'] });
+      queryClient.invalidateQueries({ queryKey: ['services'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to publish service version.'),
   });
@@ -242,7 +228,7 @@ export default function CataloguePage() {
     onSuccess: () => {
       toast.success('Draft add-on version created.');
       setAddonVerOpen(false);
-      queryClient.invalidateQueries({ queryKey: ['catalogueAddonVersions'] });
+      queryClient.invalidateQueries({ queryKey: ['addons'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to create add-on version.'),
   });
@@ -251,7 +237,7 @@ export default function CataloguePage() {
     mutationFn: (versionId) => restRequest(`/api/v1/catalogue/addons/${encodeURIComponent(versionId)}/publish`, { method: 'POST', body: {} }),
     onSuccess: () => {
       toast.success('Add-on version published.');
-      queryClient.invalidateQueries({ queryKey: ['catalogueAddonVersions'] });
+      queryClient.invalidateQueries({ queryKey: ['addons'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to publish add-on version.'),
   });
@@ -731,9 +717,9 @@ export default function CataloguePage() {
           <DataTable
             columns={serviceVersionColumns}
             rows={flattenedServiceVersions}
-            loading={serviceVersionsQuery.isLoading}
-            error={serviceVersionsQuery.error}
-            onRetry={() => serviceVersionsQuery.refetch()}
+            loading={servicesQuery.isLoading}
+            error={servicesQuery.error}
+            onRetry={() => servicesQuery.refetch()}
             emptyTitle="No service versions created yet"
           />
         )}
@@ -741,9 +727,9 @@ export default function CataloguePage() {
           <DataTable
             columns={addonVersionColumns}
             rows={flattenedAddonVersions}
-            loading={addonVersionsQuery.isLoading}
-            error={addonVersionsQuery.error}
-            onRetry={() => addonVersionsQuery.refetch()}
+            loading={addonsQuery.isLoading}
+            error={addonsQuery.error}
+            onRetry={() => addonsQuery.refetch()}
             emptyTitle="No add-on versions created yet"
           />
         )}

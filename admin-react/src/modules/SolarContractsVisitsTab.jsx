@@ -391,10 +391,10 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
                           <div>Panels: <strong>{r.verified_panel_count}</strong> · Difficulty: <strong className="capitalize">{r.cleaning_difficulty || '—'}</strong></div>
                           <div>Roof: {r.roof_access_type || '—'} · Water: {r.water_available === true ? 'Yes' : r.water_available === false ? 'No' : '—'} · Inverter: {r.inverter_condition || '—'}</div>
                           {r.survey_notes && <div className="text-slate-600 italic">“{r.survey_notes}”</div>}
-                          <div className="text-[11px] text-slate-400">By {r.survey_submitted_by || 'staff'}</div>
+                          <div className="text-[11px] text-slate-500">By {r.survey_submitted_by || 'staff'}</div>
                         </div>
                       ) : (
-                        <span className="text-slate-400">Waiting for survey</span>
+                        <span className="text-slate-500">Waiting for survey</span>
                       )}
                     </td>
                     <td className="py-2.5 pr-3">

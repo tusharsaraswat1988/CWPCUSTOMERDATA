@@ -338,13 +338,13 @@ export function DatePicker({
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-invalid={error ? 'true' : undefined}
-          aria-label={ariaLabel || label || placeholder}
+          aria-label={`${ariaLabel || label || 'Date'}: ${displayValue || placeholder}`}
           onClick={() => !disabled && setOpen((o) => !o)}
           className={`cwp-field ${TRIGGER_BASE} ${error ? 'border-rose-500' : ''}`}
         >
           <span className="flex items-center gap-2 min-w-0 truncate">
             <AppIcon name="calendar_today" size={18} className="text-slate-400" />
-            <span className={`truncate ${displayValue ? 'text-slate-900 font-medium' : 'text-slate-400'}`}>
+            <span className={`truncate ${displayValue ? 'text-slate-900 font-medium' : 'text-slate-500'}`}>
               {displayValue || placeholder}
             </span>
           </span>
@@ -545,13 +545,13 @@ export function TimePicker({
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-invalid={error ? 'true' : undefined}
-          aria-label={ariaLabel || label || placeholder}
+          aria-label={`${ariaLabel || label || 'Date'}: ${displayValue || placeholder}`}
           onClick={() => !disabled && setOpen((o) => !o)}
           className={`cwp-field ${TRIGGER_BASE} ${error ? 'border-rose-500' : ''}`}
         >
           <span className="flex items-center gap-2 min-w-0 truncate">
             <AppIcon name="schedule" size={18} className="text-slate-400" />
-            <span className={`truncate ${displayValue ? 'text-slate-900 font-medium' : 'text-slate-400'}`}>
+            <span className={`truncate ${displayValue ? 'text-slate-900 font-medium' : 'text-slate-500'}`}>
               {displayValue || placeholder}
             </span>
           </span>
@@ -922,7 +922,7 @@ export function DateRangePicker({
         >
           <span className="flex items-center gap-2 min-w-0 truncate">
             <AppIcon name="date_range" size={18} className="text-slate-400" />
-            <span className={`truncate ${startKey ? 'text-slate-900 font-medium' : 'text-slate-400'}`}>
+            <span className={`truncate ${startKey ? 'text-slate-900 font-medium' : 'text-slate-500'}`}>
               {displayText}
             </span>
           </span>

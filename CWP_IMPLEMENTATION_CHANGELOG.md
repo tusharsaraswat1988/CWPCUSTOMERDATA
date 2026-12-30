@@ -1,5 +1,19 @@
 # CWP Implementation Changelog — Product Architecture V2 & Engineering Audit
 
+## 0C. Phase 3 & 3.1 Regression Closure, WCAG 2.2 AA Gate, 21×10 Responsive Matrix & Performance (30 December 2026)
+
+**Scope:** Admin Portal (`admin-react/`), Staff PWA verification (`staff-react/`), accessibility gate (`tests/test_admin_phase3_a11y_and_responsive.cjs`), and final documentation reconciliation. Baseline: `53551c4` → `58322d7` → `aecef7f`.
+
+- **Accessibility (`AUD-15` — Zero-Violation Automated Gate):** Added `@axe-core/playwright` and `axe-core` as `devDependencies`; implemented strict fail-closed WCAG 2.2 AA gate across 11 core routes × Light & Dark modes (`22/22` scans = **`0` critical, `0` serious violations**). Fixed `--color-slate-500: #4f5e73` in `@theme`, remaining `text-slate-400` → `text-slate-500` across `CustomersPage`, `StaffPage`, `LeadsPage`, `CwpSettingsPage`, `SecuritySettingsPage`, `SolarContractsVisitsTab`, `SolarPriceBookPanel`, and `DateTimeControls`; moved Notifications unread badge outside `<button>` with `aria-hidden="true"`; included visible date/time strings in `DatePicker`/`TimePicker` `aria-label`s; added `role="img"` on `SegmentedProgressBar` and `role="status"` on `DashboardPage` loading skeleton. *(Manual NVDA/VoiceOver pass remains optional prior to formal WCAG certification.)*
+- **Responsive Matrix:** Verified **21/21 Admin routes × all 10 widths (`320–1920px`) = `210/210 PASS (0px overflow)`** and `h1=1` on all 11 core routes.
+- **Performance (`AUD-18`):** Applied `React.lazy()` + `<Suspense>` on secondary tabs, drawers, and modals across `CustomersPage` (`115.0→26.6 KB`, **−77%**), `StaffPage` (`138.9→57.3 KB`, **−59%**), `OperationsPage` (`92.7→46.4 KB`, **−50%**), and `FinancePage` (`121.2→64.0 KB`, **−47%**).
+- **Theme Transitions & SSE Reliability (`AUD-29`):** Added `data-theme-switching="1"` transition suppression during Light/Dark switches (`themeContext.jsx`, `tokens.css`); added 15s cooldown & 5-min poll in `BrandLogo.jsx`; added `1500ms` debounced disconnect indicator, `online`/`offline` listeners, and reconnect query invalidation (`cwp:sse-reconnected`) in `AdminShell.jsx`. Verified exact `1:1` `brandingRequests` (45) & `sseRequests` (45), `0` 404s, `0` unexpected HTTP errors.
+- **Customer Context & Job Report (`AUD-31`, `AUD-32`):** Verified live populated `ServiceJobReport` + expanded `CustomerContextPanel` in Light & Dark modes via an isolated `DB-DEV` fixture (cleaned up immediately after test); updated `Section` badge tokens for stronger Dark Mode contrast.
+- **Shared Filters (`AUD-23`, `AUD-34`):** Adopted `CollapsibleFilterBar` with removable active chips and `Clear All` in `CustomersPage.jsx`.
+- **Report:** `CWP_ADMIN_PANEL_PHASE3_REGRESSION_AND_VERIFICATION_REPORT.md` (evidence-backed weighted score **8.86/10**).
+
+---
+
 ## 0B. Phase 2 Comprehensive UI/UX Consolidation, Design System & Cross-Portal Enhancements (30 December 2026)
 
 **Scope:** Complete Admin Portal (`admin-react/`), Staff PWA (`staff-react/`), and Public Lead Capture (`public/home.html`, `public/css/home.css`, `public/js/home.js`). Consolidated onto baseline `7e8453a` plus final entrypoint LF normalization (`admin-react/index.html`, `staff-react/index.html`, `public/admin-react/index.html`, `public/staff-react/index.html`) and UI error copy test alignment (`tests/test_admin_rendering_and_reliability_e2e.js`).

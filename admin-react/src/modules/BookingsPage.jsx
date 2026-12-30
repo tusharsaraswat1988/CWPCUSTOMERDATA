@@ -1771,6 +1771,19 @@ export default function BookingsPage() {
         initialStaffId={newBookingState.staffId}
         packages={packages}
         services={services}
+        packagesLoading={packagesQuery.isLoading}
+        servicesLoading={servicesQuery.isLoading}
+        catalogueError={
+          packagesQuery.isError
+            ? (packagesQuery.error?.message || 'Unable to load packages.')
+            : servicesQuery.isError
+              ? (servicesQuery.error?.message || 'Unable to load services.')
+              : ''
+        }
+        onRetryCatalogue={() => {
+          packagesQuery.refetch();
+          servicesQuery.refetch();
+        }}
         staffList={staffList}
         existingJobs={jobs}
         existingBookings={bookings}

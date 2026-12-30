@@ -605,7 +605,7 @@ export default function LeadsPage() {
           ? toTitleCase(otherName)
           : (LEAD_SOURCE_LABELS[src] || (src ? toTitleCase(src) : ''));
         if (!srcLabel) {
-          return <span className="text-xs text-slate-400">—</span>;
+          return <span className="text-xs text-slate-500">—</span>;
         }
         return (
           <div>
@@ -638,7 +638,7 @@ export default function LeadsPage() {
               ) : qDiscussed ? (
                 <span className="text-amber-700">Quoted</span>
               ) : (
-                <span className="text-slate-400 font-normal">No quote</span>
+                <span className="text-slate-500 font-normal">No quote</span>
               )}
             </div>
             <div className="text-[11px] text-slate-500 mt-0.5">{createdLabel}</div>
@@ -773,7 +773,7 @@ export default function LeadsPage() {
                 value={customDateFrom}
                 onChange={(e) => setCustomDateFrom(e.target.value)}
               />
-              <span className="text-xs text-slate-400">to</span>
+              <span className="text-xs text-slate-500">to</span>
               <Input
                 type="date"
                 aria-label="To date"

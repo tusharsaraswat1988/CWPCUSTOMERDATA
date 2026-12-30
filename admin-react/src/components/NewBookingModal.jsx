@@ -5,6 +5,14 @@ import { AppIcon, Button, DatePicker, Dialog, Input, Select, StatusBadge, Textar
 import { restRequest, formatCurrency, extractIstDate, formatIstDate } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
 import { isStaffActive, staffMatchesCategory } from '../lib/staffFilters';
+import {
+  isPackageEligible,
+  isServiceEligible,
+  classifyPackage,
+  classifyService,
+  resolveItemPricing,
+  DOMAIN_LABELS,
+} from '../lib/serviceClassification';
 import { useAuth } from '../lib/authContext';
 import { EmbeddedSlotPicker } from './EmbeddedSlotPicker';
 
@@ -118,6 +126,10 @@ export function NewBookingModal({
   handoffQueueMeta = null,
   packages = [],
   services = [],
+  packagesLoading = false,
+  servicesLoading = false,
+  catalogueError = '',
+  onRetryCatalogue = null,
   staffList = [],
   existingJobs = [],
   existingBookings = [],
@@ -309,63 +321,58 @@ export function NewBookingModal({
   const vehiclePackages = useMemo(
     () =>
       packages.filter((p) => {
-        if (p.is_active === false || p.status === 'retired') return false;
-        const items = Array.isArray(p.items) ? p.items : [];
-        const hasSolar = Boolean(
-          p.includes_solar ||
-            p.asset_type === 'solar' ||
-            p.category === 'solar' ||
-            items.some((it) => it.service_category === 'solar' || it.category === 'solar') ||
-            /\bsolar\b/i.test(p.name || '')
-        );
-        return !hasSolar;
+        if (!isPackageEligible(p, { cityId: customerCityId })) return false;
+        const cls = classifyPackage(p);
+        return cls.requiresVehicle || cls.unresolvedComposition;
       }),
-    [packages]
+    [packages, customerCityId]
   );
 
   const oneTimeServices = useMemo(
-    () => services.filter((s) => s.is_active !== false && s.category !== 'dcc' && s.category !== 'solar'),
-    [services]
+    () =>
+      services.filter((s) => {
+        if (!isServiceEligible(s, { cityId: customerCityId })) return false;
+        const cls = classifyService(s);
+        return cls.domain !== 'dcc' && cls.domain !== 'solar';
+      }),
+    [services, customerCityId]
   );
 
   const publishedSolarOptions = useMemo(() => {
     const out = [];
     for (const p of packages) {
-      if (p.is_active === false || p.status === 'retired') continue;
-      const isSolarPkg = Boolean(
-        p.includes_solar ||
-          p.asset_type === 'solar' ||
-          p.category === 'solar' ||
-          /\bsolar\b/i.test(p.name || '') ||
-          (Array.isArray(p.versions) && p.versions.some((v) => v?.pricing_json?.assetType === 'solar'))
-      );
-      if (!isSolarPkg) continue;
+      if (!isPackageEligible(p, { cityId: customerCityId })) continue;
+      const cls = classifyPackage(p);
+      const hasSolarVer = Array.isArray(p.versions) && p.versions.some((v) => v?.pricing_json?.assetType === 'solar');
+      if (!cls.requiresSolar && !hasSolarVer) continue;
       const pubVer = (p.versions || []).find((v) => v.status === 'published');
       if (pubVer) {
         const cfg = pubVer.pricing_json?.planConfig || {};
         out.push({
           value: `package:${pubVer.id}`,
-          label: `${p.name} (v${pubVer.version_number || 1} · ${cfg.validity_days || pubVer.validity_days || 365}d)`,
+          label: `${p.name} (${cfg.validity_days || pubVer.validity_days || 365} days)`,
           cfg,
           validityDays: Number(cfg.validity_days || pubVer.validity_days || 365),
         });
       }
     }
     for (const s of services) {
-      if (s.is_active === false || s.category !== 'solar') continue;
+      if (!isServiceEligible(s, { cityId: customerCityId })) continue;
+      const cls = classifyService(s);
+      if (cls.domain !== 'solar') continue;
       const pubVer = (s.versions || []).find((v) => v.status === 'published');
       if (pubVer) {
         const cfg = pubVer.config_json || {};
         out.push({
           value: `service:${pubVer.id}`,
-          label: `${s.name} — One-Time (v${pubVer.version_number || 1})`,
+          label: `${s.name} — One-Time`,
           cfg,
           validityDays: Number(cfg.validity_days || 30),
         });
       }
     }
     return out;
-  }, [packages, services]);
+  }, [packages, services, customerCityId]);
 
   const selectedPackage = vehiclePackages.find((p) => String(p.id) === String(form.packageId)) || null;
   const selectedService = oneTimeServices.find((s) => String(s.id) === String(form.serviceId)) || null;
@@ -377,30 +384,23 @@ export function NewBookingModal({
     return new Date(Date.parse(`${form.startDate}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
   }, [selectedPackage, form.startDate]);
 
-  const packagePriceDisplay = useMemo(() => {
-    if (!selectedPackage) return null;
-    if (selectedVehicle?.seater_type === '5_plus_seater' && selectedPackage.price_5_plus_seater != null) {
-      return Number(selectedPackage.price_5_plus_seater);
-    }
-    if (selectedPackage.price_5_seater != null) return Number(selectedPackage.price_5_seater);
-    return null;
-  }, [selectedPackage, selectedVehicle]);
+  const packagePriceMeta = useMemo(
+    () => (selectedPackage ? resolveItemPricing(selectedPackage, { kind: 'package', vehicle: selectedVehicle }) : null),
+    [selectedPackage, selectedVehicle]
+  );
 
-  const servicePriceDisplay = useMemo(() => {
-    if (!selectedService) return null;
-    if (selectedVehicle?.seater_type === '5_plus_seater' && selectedService.price_5_plus_seater != null) {
-      return Number(selectedService.price_5_plus_seater);
-    }
-    if (selectedService.price_5_seater != null) return Number(selectedService.price_5_seater);
-    return null;
-  }, [selectedService, selectedVehicle]);
+  const packagePriceDisplay = packagePriceMeta?.status === 'resolved' ? packagePriceMeta.amount : null;
+
+  const servicePriceMeta = useMemo(
+    () => (selectedService ? resolveItemPricing(selectedService, { kind: 'service', vehicle: selectedVehicle }) : null),
+    [selectedService, selectedVehicle]
+  );
+
+  const servicePriceDisplay = servicePriceMeta?.status === 'resolved' ? servicePriceMeta.amount : null;
 
   const packageHasDcc = useMemo(() => {
     if (!selectedPackage) return false;
-    return Boolean(
-      selectedPackage.items?.some((it) => it.service_category === 'dcc' || it.category === 'dcc') ||
-        /dcc|daily car cleaning/i.test(selectedPackage.name || '')
-    );
+    return classifyPackage(selectedPackage).hasDcc;
   }, [selectedPackage]);
 
   const customerBuId = profile?.customer?.business_unit_id || '';
@@ -713,8 +713,8 @@ export function NewBookingModal({
         !flow
           ? 'Sell a package/plan or book a single service visit.'
           : flow === 'package'
-            ? 'Server-authoritative catalogue pricing and validity are applied automatically.'
-            : 'Select a service, date, real available slot, and optional eligible staff member.'
+            ? 'Pricing and validity are applied automatically.'
+            : 'Select a service, date, available time slot, and optional eligible staff member.'
       }
       size={flow ? 'lg' : 'md'}
       footer={
@@ -1109,13 +1109,42 @@ export function NewBookingModal({
           {/* FLOW A — VEHICLE PACKAGE */}
           {flow === 'package' && form.assetType === 'vehicle' ? (
             <div className="space-y-3">
+              {catalogueError ? (
+                <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center justify-between gap-2">
+                  <span>{catalogueError}</span>
+                  {onRetryCatalogue ? (
+                    <Button type="button" size="xs" variant="secondary" onClick={onRetryCatalogue}>
+                      Retry
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
               <Select
-                label="Package (from Catalogue)"
+                label="Package / Subscription"
                 required
                 value={form.packageId}
                 options={[
-                  { value: '', label: vehiclePackages.length ? 'Select package…' : 'No active vehicle packages' },
-                  ...vehiclePackages.map((p) => ({ value: p.id, label: `${p.name} (${p.validity_days || 30} days)` })),
+                  {
+                    value: '',
+                    label: packagesLoading
+                      ? 'Loading packages…'
+                      : vehiclePackages.length
+                        ? 'Select package…'
+                        : 'No active vehicle packages available for this city',
+                  },
+                  ...vehiclePackages.map((p) => {
+                    const cls = classifyPackage(p);
+                    const catTag = cls.domains.length
+                      ? cls.domains.map((d) => DOMAIN_LABELS[d] || d).join(' + ')
+                      : '';
+                    const priceInfo = resolveItemPricing(p, { kind: 'package', vehicle: selectedVehicle });
+                    const meta = [
+                      p.validity_days ? `${p.validity_days} days` : '30 days',
+                      priceInfo.status === 'resolved' ? priceInfo.label : null,
+                      catTag,
+                    ].filter(Boolean).join(' · ');
+                    return { value: p.id, label: `${p.name} (${meta})` };
+                  }),
                 ]}
                 onChange={(e) => setForm((f) => ({ ...f, packageId: e.target.value }))}
               />
@@ -1139,18 +1168,18 @@ export function NewBookingModal({
                 <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-3 text-xs space-y-1">
                   <div className="flex items-center justify-between gap-2 font-bold text-sky-950">
                     <span>{selectedPackage.name}</span>
-                    {packagePriceDisplay !== null ? (
-                      <span>{formatCurrency(packagePriceDisplay)} (catalogue)</span>
+                    {packagePriceMeta ? (
+                      <span>{packagePriceMeta.label}</span>
                     ) : null}
                   </div>
                   <p className="text-sky-900">
                     Validity: <strong>{selectedPackage.validity_days || 30} days</strong> · Includes:{' '}
                     {(selectedPackage.items || [])
                       .map((it) => `${it.service_name || 'Service'} (${it.frequency || 'one_time'} × ${it.quantity || 1})`)
-                      .join(', ') || 'Catalogue entitlements'}
+                      .join(', ') || 'Included services configured in pricing'}
                   </p>
                   <p className="text-[11px] text-sky-800">
-                    Final price &amp; unpaid status are computed authoritatively on the server upon creation.
+                    Final payable amount is confirmed when the booking is created.
                   </p>
                 </div>
               ) : null}
@@ -1276,17 +1305,43 @@ export function NewBookingModal({
           {/* FLOW B — ONE-TIME SERVICE BOOKING */}
           {flow === 'one_time' ? (
             <div className="space-y-3">
+              {catalogueError ? (
+                <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center justify-between gap-2">
+                  <span>{catalogueError}</span>
+                  {onRetryCatalogue ? (
+                    <Button type="button" size="xs" variant="secondary" onClick={onRetryCatalogue}>
+                      Retry
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Select
                   label="Service"
                   required
                   value={form.serviceId}
                   options={[
-                    { value: '', label: oneTimeServices.length ? 'Select service…' : 'No active one-time services' },
-                    ...oneTimeServices.map((s) => ({
-                      value: s.id,
-                      label: `${s.name}${s.duration_minutes ? ` (${s.duration_minutes} min)` : ''}`,
-                    })),
+                    {
+                      value: '',
+                      label: servicesLoading
+                        ? 'Loading services…'
+                        : oneTimeServices.length
+                          ? 'Select service…'
+                          : 'No active one-time services available for this city',
+                    },
+                    ...oneTimeServices.map((s) => {
+                      const cls = classifyService(s);
+                      const priceInfo = resolveItemPricing(s, { kind: 'service', vehicle: selectedVehicle });
+                      const meta = [
+                        DOMAIN_LABELS[cls.domain] || null,
+                        s.duration_minutes ? `${s.duration_minutes} min` : null,
+                        priceInfo.status === 'resolved' ? priceInfo.label : null,
+                      ].filter(Boolean).join(' · ');
+                      return {
+                        value: s.id,
+                        label: meta ? `${s.name} (${meta})` : s.name,
+                      };
+                    }),
                   ]}
                   onChange={(e) => setForm((f) => ({ ...f, serviceId: e.target.value, scheduledTime: '', assignedStaffId: '' }))}
                 />

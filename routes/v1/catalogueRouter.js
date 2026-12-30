@@ -199,7 +199,7 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
         `SELECT s.*, COALESCE(json_agg(sv.*) FILTER (WHERE sv.id IS NOT NULL), '[]') AS versions
          FROM public.services s
          LEFT JOIN public.service_versions sv ON sv.service_id = s.id
-         ${includeInactive ? '' : 'WHERE s.is_active = TRUE'}
+         ${includeInactive ? '' : "WHERE s.is_active = TRUE AND s.archived_at IS NULL AND LOWER(COALESCE(s.status, 'active')) IN ('active', 'published')"}
          GROUP BY s.id
          ORDER BY s.sort_order ASC, s.name ASC`
       );
@@ -279,7 +279,7 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
         `SELECT p.*, COALESCE(json_agg(pv.* ORDER BY pv.version_number DESC) FILTER (WHERE pv.id IS NOT NULL), '[]') AS versions
          FROM public.packages p
          LEFT JOIN public.package_versions pv ON pv.package_id = p.id
-         ${includeInactive ? '' : 'WHERE p.is_active = TRUE'}
+         ${includeInactive ? '' : "WHERE p.is_active = TRUE AND p.archived_at IS NULL AND LOWER(COALESCE(p.status, 'active')) IN ('active', 'published')"}
          GROUP BY p.id
          ORDER BY p.name ASC`
       );
@@ -407,12 +407,14 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
   if (method === 'GET' && subPath === '/addons') {
     orgScopeService.assertPermission(scope, 'org.read');
     const cityId = query && query.get('cityId');
+    const includeInactive = query && query.get('includeInactive') === 'true';
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, query.get('businessUnitId') || null);
     if (usePg) {
       const r = await db.query(
         `SELECT a.*, COALESCE(json_agg(av.*) FILTER (WHERE av.id IS NOT NULL), '[]') AS versions
          FROM public.addons a
          LEFT JOIN public.addon_versions av ON av.addon_id = a.id
+         ${includeInactive ? '' : "WHERE a.is_active = TRUE AND a.archived_at IS NULL AND LOWER(COALESCE(a.status, 'active')) IN ('active', 'published')"}
          GROUP BY a.id
          ORDER BY a.name ASC`
       );
