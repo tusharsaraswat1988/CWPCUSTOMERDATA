@@ -1377,6 +1377,50 @@ async function handleHttpRequest(req, res) {
     }
   }
 
+  // Authenticated Staff APK Download Page (Task 6 — never serves unsigned or debug APKs)
+  if (req.method === 'GET' && pathname === '/staff/download') {
+    const enabled = String(process.env.STAFF_APK_DOWNLOAD_ENABLED || '').toLowerCase() === 'true';
+    const apkFile = path.join(__dirname, 'downloads', 'CWP-Staff-v1.1.apk');
+    const apkExists = enabled && fs.existsSync(apkFile);
+    const apkSizeMb = apkExists ? (fs.statSync(apkFile).size / (1024 * 1024)).toFixed(2) : null;
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+    return res.end(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CWP Staff App Download</title>
+  <style>
+    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0E141B;color:#f8fafc;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
+    .card{max-width:420px;width:100%;background:#16202A;border:1px solid #263545;border-radius:20px;padding:28px;text-align:center}
+    img{width:72px;height:72px;border-radius:16px;margin-bottom:12px}
+    h1{margin:0 0 6px;font-size:22px} p{color:#94a3b8;font-size:14px;line-height:1.5;margin:8px 0}
+    .meta{background:#0E141B;border-radius:12px;padding:12px;margin:16px 0;text-align:left;font-size:13px;color:#cbd5e1}
+    .meta div{display:flex;justify-content:space-between;padding:4px 0}
+    .btn{display:inline-block;width:100%;box-sizing:border-box;padding:14px;border-radius:12px;font-weight:700;text-decoration:none;margin-top:8px}
+    .btn-on{background:#00A8B5;color:#0E141B} .btn-off{background:#334155;color:#94a3b8;cursor:not-allowed}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <img src="/icons/icon-192x192.png" alt="CWP Staff Logo">
+    <h1>CWP Staff App</h1>
+    <p>Official Android app for authorized CWP Detailers &amp; Motors field staff.</p>
+    <div class="meta">
+      <div><span>Version</span><strong>1.1 (build 2)</strong></div>
+      <div><span>Minimum Android</span><strong>Android 7.0 (API 24)</strong></div>
+      <div><span>Package</span><strong>in.cwpdetailers.staff</strong></div>
+      ${apkExists ? `<div><span>Size</span><strong>${apkSizeMb} MB</strong></div>` : ''}
+      <div><span>Status</span><strong>${apkExists ? 'Approved Signed Release' : 'Pending Release Signing'}</strong></div>
+    </div>
+    ${apkExists
+      ? `<a class="btn btn-on" href="/staff/download/apk">Download CWP-Staff-v1.1.apk</a>`
+      : `<div class="btn btn-off">Download Unavailable — Pending Release Approval</div><p>Use the <a href="/staff" style="color:#38bdf8">Staff Web App</a> until the signed production APK is published.</p>`
+    }
+  </div>
+</body>
+</html>`);
+  }
+
   // Serve Offline Fallback HTML
   if (pathname === '/offline.html' || pathname === '/staff/offline.html') {
     const offlinePath = path.join(__dirname, 'offline.html');

@@ -9,14 +9,17 @@
  */
 
 const DB_NAME = 'cwp_staff_react_offline_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_ROSTER = 'authorizedRoster';
 const STORE_QUEUE = 'syncQueue';
+const STORE_LOC_QUEUE = 'locationQueue';
+export const MAX_OFFLINE_LOCATION_POINTS = 1000;
 
 // Fallback memory store when IndexedDB is unavailable in constrained environments
 const memoryFallback = {
   roster: new Map(),
   queue: new Map(),
+  locationQueue: new Map(),
 };
 
 export function createMutationId() {
@@ -41,6 +44,11 @@ function openDb() {
         const qStore = db.createObjectStore(STORE_QUEUE, { keyPath: 'clientMutationId' });
         qStore.createIndex('staffKey', 'staffKey', { unique: false });
         qStore.createIndex('syncStatus', 'syncStatus', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_LOC_QUEUE)) {
+        const locStore = db.createObjectStore(STORE_LOC_QUEUE, { keyPath: 'clientEventId' });
+        locStore.createIndex('staffKey', 'staffKey', { unique: false });
+        locStore.createIndex('capturedAt', 'capturedAt', { unique: false });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -344,4 +352,108 @@ export async function removeSyncItem(clientMutationId) {
     tx.oncomplete = () => resolve();
     tx.onerror = () => resolve();
   });
+}
+
+// =========================================================================
+// Durable GPS Location Telemetry Queue (IndexedDB, atomic per-event delete)
+// Fixes F-02 (concurrent queue-clear data loss) & F-03 (100-pt localStorage cap)
+// =========================================================================
+
+export async function getLocationQueue(staffId) {
+  const staffKey = normalizeStaffKey(staffId);
+  if (!staffKey) return [];
+  const db = await openDb().catch(() => null);
+  if (!db) {
+    return Array.from(memoryFallback.locationQueue.values())
+      .filter((r) => r.staffKey === staffKey)
+      .sort((a, b) => String(a.capturedAt || '').localeCompare(String(b.capturedAt || '')));
+  }
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE_LOC_QUEUE, 'readonly');
+    const idx = tx.objectStore(STORE_LOC_QUEUE).index('staffKey');
+    const req = idx.getAll(staffKey);
+    req.onsuccess = () => {
+      const items = Array.isArray(req.result) ? req.result : [];
+      resolve(items.sort((a, b) => String(a.capturedAt || '').localeCompare(String(b.capturedAt || ''))));
+    };
+    req.onerror = () => resolve([]);
+  });
+}
+
+export async function enqueueLocationPoint(staffId, point) {
+  const staffKey = normalizeStaffKey(staffId);
+  if (!staffKey || !point || !point.clientEventId) return { record: null, droppedCount: 0 };
+  const record = {
+    ...point,
+    clientEventId: String(point.clientEventId),
+    staffKey,
+    capturedAt: point.capturedAt || new Date().toISOString(),
+  };
+  const db = await openDb().catch(() => null);
+  if (!db) {
+    memoryFallback.locationQueue.set(record.clientEventId, record);
+    const mine = Array.from(memoryFallback.locationQueue.values())
+      .filter((r) => r.staffKey === staffKey)
+      .sort((a, b) => String(a.capturedAt || '').localeCompare(String(b.capturedAt || '')));
+    let droppedCount = 0;
+    if (mine.length > MAX_OFFLINE_LOCATION_POINTS) {
+      const overflow = mine.slice(0, mine.length - MAX_OFFLINE_LOCATION_POINTS);
+      droppedCount = overflow.length;
+      for (const old of overflow) memoryFallback.locationQueue.delete(old.clientEventId);
+    }
+    return { record, droppedCount };
+  }
+  return new Promise((resolve, reject) => {
+    let droppedCount = 0;
+    const tx = db.transaction(STORE_LOC_QUEUE, 'readwrite');
+    const store = tx.objectStore(STORE_LOC_QUEUE);
+    store.put(record);
+    const req = store.index('staffKey').getAll(staffKey);
+    req.onsuccess = () => {
+      const items = (Array.isArray(req.result) ? req.result : []).sort((a, b) =>
+        String(a.capturedAt || '').localeCompare(String(b.capturedAt || ''))
+      );
+      if (items.length > MAX_OFFLINE_LOCATION_POINTS) {
+        const overflow = items.slice(0, items.length - MAX_OFFLINE_LOCATION_POINTS);
+        droppedCount = overflow.length;
+        for (const old of overflow) store.delete(old.clientEventId);
+      }
+    };
+    tx.oncomplete = () => resolve({ record, droppedCount });
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function removeLocationPointsByIds(staffId, clientEventIds = []) {
+  const staffKey = normalizeStaffKey(staffId);
+  const ids = (Array.isArray(clientEventIds) ? clientEventIds : []).filter(Boolean).map(String);
+  if (!staffKey || ids.length === 0) return;
+  const db = await openDb().catch(() => null);
+  if (!db) {
+    for (const id of ids) {
+      const cur = memoryFallback.locationQueue.get(id);
+      if (cur && cur.staffKey === staffKey) memoryFallback.locationQueue.delete(id);
+    }
+    return;
+  }
+  /** @type {Promise<void>} */
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE_LOC_QUEUE, 'readwrite');
+    const store = tx.objectStore(STORE_LOC_QUEUE);
+    for (const id of ids) {
+      const getReq = store.get(id);
+      getReq.onsuccess = () => {
+        if (getReq.result && getReq.result.staffKey === staffKey) {
+          store.delete(id);
+        }
+      };
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => resolve();
+  });
+}
+
+export async function countLocationQueue(staffId) {
+  const items = await getLocationQueue(staffId);
+  return items.length;
 }

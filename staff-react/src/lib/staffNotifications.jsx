@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useStaffAuth } from './staffAuthContext';
+import { resolveApiUrl } from './apiClient';
 import { useSync } from './syncEngine';
 import { vibrateNotification } from './haptics';
 
@@ -123,7 +124,7 @@ export function StaffNotificationProvider({ children }) {
         queryClient.invalidateQueries({queryKey:[key,staffKey]});
       }
     };
-    const es = new EventSource('/api/v1/workforce/me/events', { withCredentials: true });
+    const es = new EventSource(resolveApiUrl('/api/v1/workforce/me/events'), { withCredentials: true });
     es.onopen = () => {setLiveConnected(true);refresh(true);};
     es.onerror = () => setLiveConnected(false);
     const onVisible = () => { if(document.visibilityState === "visible") refresh(); };

@@ -271,6 +271,19 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
       return sendError(res, 'Valid latitude and longitude are required', 400, 'INVALID_COORDINATES');
     }
 
+    // Enforce duty-session boundary for automatic live heartbeats
+    if (payload.triggerType === 'heartbeat' && typeof trackingRepo.isStaffOnDutyToday === 'function') {
+      const duty = await trackingRepo.isStaffOnDutyToday(staffId, db);
+      if (!duty.onDuty) {
+        return sendSuccess(res, {
+          recorded: false,
+          onDuty: false,
+          reason: duty.reason || 'off_duty',
+          sourcePlatform: payload.sourcePlatform,
+        }, 200);
+      }
+    }
+
     const result = await trackingRepo.recordLocation(staffId, payload, db);
     return sendSuccess(res, {
       ...result,
@@ -319,9 +332,15 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
     if (!staffId) {
       return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
     }
+    if (typeof trackingRepo.isStaffOnDutyToday === 'function') {
+      const duty = await trackingRepo.isStaffOnDutyToday(staffId, db);
+      if (!duty.onDuty) {
+        return sendSuccess(res, { pings: [], onDuty: false, reason: duty.reason || 'off_duty' });
+      }
+    }
     await trackingRepo.expireStalePings(db);
     const pings = await trackingRepo.getPendingPings(staffId, db);
-    return sendSuccess(res, { pings });
+    return sendSuccess(res, { pings, onDuty: true });
   }
 
   const pingRespondMatch = subPath.match(/^\/me\/pings\/([^/]+)\/respond$/);
@@ -358,6 +377,22 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
     const payload = sanitizeTrackingPayload({ ...body, triggerType: 'ping_response' });
     if (!trackingRepo.isValidCoordinate(payload.latitude, payload.longitude)) {
       return sendError(res, 'Fresh valid GPS coordinates are required to fulfill a location ping', 400, 'INVALID_COORDINATES');
+    }
+
+    // Security ordering: check ping ownership (IDOR 403) before duty state (409)
+    const ownerCheckRes = await db.query(
+      `SELECT * FROM public.staff_location_pings WHERE id = $1 LIMIT 1`,
+      [pingId]
+    ).catch(() => ({ rows: [] }));
+    if (ownerCheckRes.rows[0] && String(ownerCheckRes.rows[0].staff_id || '') !== String(resolvedStaffId)) {
+      return sendError(res, 'Forbidden: Ping belongs to another staff member', 403, 'STAFF_IDOR_FORBIDDEN');
+    }
+
+    if (typeof trackingRepo.isStaffOnDutyToday === 'function') {
+      const duty = await trackingRepo.isStaffOnDutyToday(resolvedStaffId, db);
+      if (!duty.onDuty) {
+        return sendError(res, 'Cannot respond to location ping while off duty.', 409, 'STAFF_OFF_DUTY', { reason: duty.reason });
+      }
     }
 
     const result = await trackingRepo.fulfillLocationPing(pingId, {
@@ -954,8 +989,15 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
   if (method === 'POST' && pingCreateMatch) {
     const staffIdentifier = decodeURIComponent(pingCreateMatch[1]);
     const resolvedId = await assertAdminCanViewStaff(scope, db, staffIdentifier);
-    const result = await trackingRepo.createLocationPing(resolvedId, actorName, db);
-    return sendSuccess(res, result, 201);
+    try {
+      const result = await trackingRepo.createLocationPing(resolvedId, actorName, db, { requireOnDuty: true });
+      return sendSuccess(res, result, 201);
+    } catch (err) {
+      if (err && err.code === 'STAFF_OFF_DUTY') {
+        return sendError(res, err.message, 409, 'STAFF_OFF_DUTY', { reason: err.reason });
+      }
+      throw err;
+    }
   }
 
   const pingsListMatch = subPath.match(/^\/staff\/([^/]+)\/pings$/);

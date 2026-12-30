@@ -21,3 +21,15 @@ tests/screenshots/.*_profile*/
 # Restricted historical exports (store outside repository)
 data/brd_export*.json
 data/legacy_raw_backup*.json
+
+# Android signing secrets, build outputs & local SDK paths
+*.jks
+*.keystore
+signing-credentials.txt
+android/local.properties
+android/app/google-services.json
+android/app/build/
+android/build/
+android/.gradle/
+android/**/build/
+releases/*.apk

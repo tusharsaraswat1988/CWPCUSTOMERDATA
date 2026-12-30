@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { restStaffRequest } from './apiClient';
+import { getPlatformCapabilities } from './platform';
 import { useStaffAuth } from './staffAuthContext';
 
 const PwaContext = createContext(null);
@@ -58,6 +59,10 @@ export function PwaProvider({ children }) {
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return undefined;
+    // Never register PWA service worker inside native Capacitor Android/iOS container
+    if (!getPlatformCapabilities().allowServiceWorker) {
+      return undefined;
+    }
     let active = true;
 
     navigator.serviceWorker

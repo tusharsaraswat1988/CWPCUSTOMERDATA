@@ -1,4 +1,5 @@
 import React, { useState, useSyncExternalStore } from 'react';
+import { resolveApiUrl } from './apiClient';
 
 const CLOUDINARY_UPLOAD_RE = /^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\//;
 const SVG_RE = /\.svg(?:[?#]|$)/i;
@@ -50,7 +51,7 @@ function refresh(force = false) {
     }
     return inflight;
   }
-  inflight = fetch('/api/v1/branding/public', { cache: force ? 'no-cache' : 'default' })
+  inflight = fetch(resolveApiUrl('/api/v1/branding/public'), { cache: force ? 'no-cache' : 'default' })
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
       if (!v || v.success === false || !v.data || !Number.isInteger(v.data.version)) return;

@@ -7,6 +7,8 @@ const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const orgScopeService = require('../../services/orgScopeService');
 const adminSecurityService = require('../../services/adminSecurityService');
 const defaultAuthSessionService = require('../../services/authSessionService');
+const staffDeviceSecurityService = require('../../services/staffDeviceSecurityService');
+const staffDevicesRepo = require('../../db/repositories/staffDevicesRepo');
 const logger = require('../../lib/logger');
 
 async function handleAuthRoute({ method, subPath, req, res, authContext, deps = {} }) {
@@ -88,12 +90,103 @@ async function handleAuthRoute({ method, subPath, req, res, authContext, deps = 
     return authSessionSvc.logoutStaff({ req, res, payload: body, authContext, deps });
   }
 
+  // Phase 4: Native Staff Device Security Routes (D-17 self-scoped for staff, admin-scoped for management)
+  if (method === 'POST' && subPath === '/staff/devices/register') {
+    if (!authContext || !authContext.actor || authContext.actorType !== 'staff') {
+      return sendError(res, 'Authenticated staff session required', 401, 'UNAUTHORIZED');
+    }
+    const staffId = authContext.actor.staffId;
+    if (!staffId) return sendError(res, 'Staff identity required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const body = req ? await readJsonBody(req) : {};
+    try {
+      const device = await staffDeviceSecurityService.registerDevice({
+        staffId,
+        deviceInstallationId: body.deviceInstallationId || body.deviceId,
+        platform: body.platform || 'android',
+        deviceModel: body.deviceModel,
+        osVersion: body.osVersion,
+        appVersion: body.appVersion,
+        publicKeySpki: body.publicKeySpki,
+        keyStorageTier: body.keyStorageTier,
+        biometricEnabled: body.biometricEnabled,
+        integrityStatus: body.integrityStatus,
+        actor: authContext.actor.staffCode || staffId,
+      });
+      return sendSuccess(res, {
+        deviceId: device.id,
+        status: device.status,
+        platform: device.platform,
+        integrityStatus: device.integrity_status,
+        hasPublicKey: Boolean(device.public_key_spki),
+      }, 201);
+    } catch (err) {
+      return sendError(res, err.message, err.statusCode || 400, err.code || 'DEVICE_ERROR');
+    }
+  }
+
+  if (method === 'POST' && subPath === '/staff/devices/challenge') {
+    if (!authContext || !authContext.actor || authContext.actorType !== 'staff') {
+      return sendError(res, 'Authenticated staff session required', 401, 'UNAUTHORIZED');
+    }
+    const staffId = authContext.actor.staffId;
+    const body = req ? await readJsonBody(req) : {};
+    try {
+      const ch = await staffDeviceSecurityService.issueChallenge({
+        staffId,
+        deviceId: body.deviceId,
+        purpose: body.purpose || 'auth',
+      });
+      return sendSuccess(res, ch);
+    } catch (err) {
+      return sendError(res, err.message, err.statusCode || 400, err.code || 'CHALLENGE_ERROR');
+    }
+  }
+
+  if (method === 'POST' && subPath === '/staff/devices/verify') {
+    if (!authContext || !authContext.actor || authContext.actorType !== 'staff') {
+      return sendError(res, 'Authenticated staff session required', 401, 'UNAUTHORIZED');
+    }
+    const staffId = authContext.actor.staffId;
+    const body = req ? await readJsonBody(req) : {};
+    const result = await staffDeviceSecurityService.verifyChallengeResponse({
+      staffId,
+      deviceId: body.deviceId,
+      challenge: body.challenge,
+      signatureBase64: body.signatureBase64,
+    });
+    if (!result.verified) {
+      return sendError(res, 'Device verification failed', 403, result.code || 'DEVICE_VERIFICATION_FAILED');
+    }
+    return sendSuccess(res, result);
+  }
+
   // Authenticated Admin Security Management routes
   if (!authContext || !authContext.actor) {
     return sendError(res, 'Authentication required', 401, 'UNAUTHORIZED');
   }
   if (authContext.actorType !== 'admin') {
     return sendError(res, 'Admin session required', 403, 'FORBIDDEN');
+  }
+
+  const adminStaffDevicesMatch = subPath.match(/^\/admin\/staff\/([^/]+)\/devices$/);
+  if (method === 'GET' && adminStaffDevicesMatch) {
+    const targetStaffId = decodeURIComponent(adminStaffDevicesMatch[1]);
+    const devices = await staffDevicesRepo.listByStaffId(targetStaffId);
+    return sendSuccess(res, { devices });
+  }
+
+  const adminRevokeDeviceMatch = subPath.match(/^\/admin\/staff-devices\/([^/]+)\/revoke$/);
+  if (method === 'POST' && adminRevokeDeviceMatch) {
+    const deviceId = decodeURIComponent(adminRevokeDeviceMatch[1]);
+    const body = req ? await readJsonBody(req) : {};
+    const revoked = await staffDeviceSecurityService.revokeDeviceWithSessions({
+      deviceId,
+      revokedBy: authContext.actor.username || 'admin',
+      reason: body.reason || 'admin_revoked',
+      replacedByDeviceId: body.replacedByDeviceId || null,
+    });
+    if (!revoked) return sendError(res, 'Device not found', 404, 'DEVICE_NOT_FOUND');
+    return sendSuccess(res, { device: revoked });
   }
 
   if (method === 'GET' && subPath === '/admin/security-overview') {

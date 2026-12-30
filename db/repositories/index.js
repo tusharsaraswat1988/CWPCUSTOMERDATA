@@ -15,6 +15,7 @@ module.exports = {
   solarInstallations: require('./solarInstallationsRepo'),
   staff: require('./staffRepo'),
   staffAuth: require('./staffAuthRepo'),
+  staffDevices: require('./staffDevicesRepo'),
   catalog: require('./catalogRepo'),
   bookings: require('./bookingsRepo'),
   payments: require('./paymentsRepo'),

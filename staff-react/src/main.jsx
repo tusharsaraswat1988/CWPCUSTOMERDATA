@@ -2,8 +2,10 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
 import App from './App';
+import { ErrorBoundary } from './components/ui';
+import { getPlatformCapabilities } from './lib/platform';
 
-if ('serviceWorker' in navigator) {
+if (getPlatformCapabilities().allowServiceWorker && 'serviceWorker' in navigator) {
   window.addEventListener('load', async () => {
     try {
       const regs = await navigator.serviceWorker.getRegistrations();
@@ -28,6 +30,8 @@ if ('serviceWorker' in navigator) {
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <App />
+    <ErrorBoundary language="en">
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>
 );

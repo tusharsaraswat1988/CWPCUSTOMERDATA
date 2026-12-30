@@ -1,5 +1,5 @@
 import BrandLogo from '../lib/BrandLogo';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
 import { useStaffAuth } from '../lib/staffAuthContext';
@@ -7,6 +7,7 @@ import { useI18n } from '../lib/i18n';
 import { formatStaffTimeDisplay } from '../lib/dateTime';
 import { useSync } from '../lib/syncEngine';
 import { usePwa } from '../lib/pwa';
+import { registerBackButtonHandler } from '../lib/platform';
 import { useAttendanceReminders } from '../lib/attendanceReminders';
 import { useStaffNotifications } from '../lib/staffNotifications';
 import { Button, Dialog, StatusBadge } from '../components/ui';
@@ -43,6 +44,19 @@ export function StaffShell({ children }) {
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [removeId, setRemoveId] = useState(null);
+
+  // Android hardware back-button handling: close overlays first, then navigate back to /today.
+  useEffect(() => {
+    return registerBackButtonHandler(() => {
+      if (removeId) { setRemoveId(null); return; }
+      if (logoutOpen) { setLogoutOpen(false); return; }
+      if (syncSheetOpen) { setSyncSheetOpen(false); return; }
+      if (location !== '/' && location !== '/today') {
+        setLocation('/today');
+      }
+    });
+  }, [removeId, logoutOpen, syncSheetOpen, location, setLocation]);
+
   async function confirmLogout() {
     if (loggingOut) return;
     setLoggingOut(true);

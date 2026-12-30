@@ -10,9 +10,27 @@ import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
 import { useSync } from '../lib/syncEngine';
 import { useStaffRoster } from '../hooks/useStaffRoster';
-import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
+import { Button, Card, Input, StatusBadge, useToast } from '../components/ui';
 import { WhatsAppShareDialog } from '../components/WhatsAppShareDialog';
 import StaffSolarVisitsPanel from './StaffSolarVisitsPanel';
+import {
+  NON_DCC_CAPABILITIES,
+  HISTORY_FILTERS,
+  isCarWashJob,
+  normalizeServiceJobBucket,
+  getServiceBucketMeta,
+  resolveStaffNavUrl,
+  safeTelHref,
+  renderStaffAddressBlock,
+  renderJobChecklist as renderJobChecklistHelper,
+} from './jobs/jobHelpers';
+import {
+  PhotoPreviewDialog,
+  DccProofDialog,
+  SpecialStartDialog,
+  SpecialCompleteDialog,
+  JobExceptionDialog,
+} from './jobs/JobDialogs';
 import {
   buildDccShareCaption,
   buildPhotoFileFromBase64,
@@ -21,118 +39,6 @@ import {
 } from '../lib/whatsappShare';
 
 /** @typedef {import('../components/ui').PreparedPhoto} PreparedPhoto */
-
-const NON_DCC_CAPABILITIES = new Set([
-  'car_washing',
-  'car_wash',
-  'solar_cleaning',
-  'solar',
-  'detailing',
-  'car_detailing',
-  'interior_detailing',
-  'exterior_detailing',
-]);
-
-function isCarWashJob(job) {
-  const cat = String(job?.serviceCategoryId || job?.serviceCategory || job?.service_category || job?.category || '').trim().toLowerCase();
-  return cat === 'car_wash' || cat === 'car_washing';
-}
-
-function normalizeServiceJobBucket(job) {
-  const cat = String(job?.serviceCategoryId || job?.serviceCategory || job?.service_category || job?.category || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
-  if (cat === 'car_wash' || cat === 'car_washing') return 'car_wash';
-  if (cat === 'detailing' || cat === 'car_detailing' || cat === 'interior_detailing' || cat === 'exterior_detailing') return 'detailing';
-  if (cat === 'solar' || cat === 'solar_cleaning' || cat === 'solar_panel_cleaning') return 'solar';
-  return 'other';
-}
-
-function getServiceBucketMeta(bucket, t) {
-  if (bucket === 'car_wash') return { label: t('jobs.catCarWash'), tone: 'info' };
-  if (bucket === 'detailing') return { label: t('jobs.catDetailing'), tone: 'cyan' };
-  if (bucket === 'solar') return { label: t('jobs.catSolar'), tone: 'warning' };
-  return { label: t('jobs.catOther'), tone: 'neutral' };
-}
-
-function resolveStaffNavUrl(job) {
-  if (!job) return null;
-  const lat = job.latitude != null && job.latitude !== '' ? Number(job.latitude) : null;
-  const lng = job.longitude != null && job.longitude !== '' ? Number(job.longitude) : null;
-  if (
-    lat !== null &&
-    lng !== null &&
-    Number.isFinite(lat) &&
-    Number.isFinite(lng) &&
-    lat >= -90 &&
-    lat <= 90 &&
-    lng >= -180 &&
-    lng <= 180
-  ) {
-    return `https://www.google.com/maps/dir/?api=1&destination=${lat.toFixed(7)},${lng.toFixed(7)}`;
-  }
-  if (job.googleMapsUrl && /^https?:\/\//i.test(String(job.googleMapsUrl).trim())) {
-    return String(job.googleMapsUrl).trim();
-  }
-  return null;
-}
-
-function renderStaffAddressBlock(job, t) {
-  const hasStructured = Boolean(job.houseUnitDetails || job.locality);
-  const header = [job.locationLabel || 'Home', job.addressTypeLabel].filter(Boolean).join(' · ');
-  const areaLine = [job.buildingSociety, job.streetRoad, job.locality].filter(Boolean).join(', ');
-  if (!hasStructured && !job.address && !job.parkingDetails && !job.gateEntryInstructions) {
-    return null;
-  }
-  return (
-    <div className="mt-2 space-y-1 text-xs">
-      {hasStructured ? (
-        <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-2.5 py-2 space-y-0.5">
-          {header && (
-            <div className="text-[11px] font-semibold text-slate-700">{header}</div>
-          )}
-          {job.houseUnitDetails && (
-            <div className="font-medium text-slate-900">{job.houseUnitDetails}</div>
-          )}
-          {areaLine && (
-            <div className="text-slate-600">{areaLine}</div>
-          )}
-          {job.landmark && (
-            <div className="text-[11px] text-slate-500">{t('today.landmark')}: {job.landmark}</div>
-          )}
-        </div>
-      ) : (
-        job.address && (
-          <div className="text-xs text-slate-600">
-            {header && <span className="font-semibold text-slate-700">{header}: </span>}
-            {job.address}
-          </div>
-        )
-      )}
-      {job.gateEntryInstructions && (
-        <p className="text-xs text-amber-900 bg-amber-50/80 px-2.5 py-1.5 rounded-xl border border-amber-200/70">
-          <strong>{t('today.entry')}:</strong> {job.gateEntryInstructions}
-        </p>
-      )}
-      {job.parkingDetails && (
-        <p className="text-xs text-slate-700 bg-sky-50/70 px-2.5 py-1.5 rounded-xl border border-sky-100">
-          <strong>{t('today.parking')}:</strong> {job.parkingDetails}
-        </p>
-      )}
-      {(job.onsiteContactName || job.onsiteContactMobile) && (
-        <p className="text-[11px] text-slate-600">
-          <strong>{t('today.onsite')}:</strong> {[job.onsiteContactName, job.onsiteContactMobile].filter(Boolean).join(' · ')}
-        </p>
-      )}
-    </div>
-  );
-}
-
-const HISTORY_FILTERS = [
-  { id: 'all', labelKey: 'prof.filterAll' },
-  { id: 'dcc', labelKey: 'prof.filterDcc' },
-  { id: 'car_wash', labelKey: 'prof.filterCarWash' },
-  { id: 'solar', labelKey: 'prof.filterSolar' },
-  { id: 'detailing', labelKey: 'prof.filterDetailing' },
-];
 
 export default function JobsPage() {
   const { staff, isAuthenticated } = useStaffAuth();
@@ -952,51 +858,9 @@ export default function JobsPage() {
     }
   }
 
-  /** @param {string | undefined} rawPhone */
-  function safeTelHref(rawPhone) {
-    const clean = String(rawPhone || '').replace(/[^\d+]/g, '');
-    return clean.length >= 7 ? `tel:${clean}` : '';
-  }
-
   /** @param {any} job */
   function renderJobChecklist(job) {
-    const raw = job?.checklistItems || job?.checklist;
-    /** @type {any[]} */
-    let items = [];
-    if (Array.isArray(raw)) {
-      items = raw;
-    } else if (typeof raw === 'string' && raw.trim()) {
-      try {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) items = parsed;
-      } catch {
-        items = raw.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
-      }
-    }
-    if (!items.length) return null;
-    return (
-      <div className="mt-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-        <div className="text-sm font-bold text-slate-800">
-          {t('jobs.checklistTitle', { count: items.length })}
-        </div>
-        <ul className="space-y-2 text-sm text-slate-700">
-          {items.map((item, idx) => {
-            const label = typeof item === 'string' ? item : item?.label || item?.title || item?.name || `Step ${idx + 1}`;
-            const done = typeof item === 'object' && item !== null ? Boolean(item.done || item.completed) : false;
-            const required = typeof item === 'object' && item !== null ? Boolean(item.required) : false;
-            return (
-              <li key={idx} className="flex items-center gap-1.5">
-                <span className={`material-symbols-outlined text-[15px] ${done ? 'text-emerald-600' : 'text-slate-400'}`} aria-hidden="true">
-                  {done ? 'check_circle' : 'radio_button_unchecked'}
-                </span>
-                <span className={done ? 'line-through text-slate-400' : ''}>{label}</span>
-                {required && !done && <span className="text-[10px] font-semibold text-rose-600">*</span>}
-              </li>
-            );
-          })}
-        </ul>
-      </div>
-    );
+    return renderJobChecklistHelper(job, t);
   }
 
   return (
@@ -1669,20 +1533,7 @@ export default function JobsPage() {
       )}
 
       {/* Photo Preview Lightbox Dialog */}
-      <Dialog
-        open={Boolean(previewPhoto)}
-        onClose={() => setPreviewPhoto(null)}
-        title={previewPhoto?.title || t('jobs.photoPreview')}
-        footer={<Button variant="secondary" onClick={() => setPreviewPhoto(null)}>{t('jobs.close')}</Button>}
-      >
-        {previewPhoto?.url && (
-          <img
-            src={previewPhoto.url}
-            alt={previewPhoto.title}
-            className="w-full max-h-[60vh] object-contain rounded-2xl border border-slate-200 bg-slate-50"
-          />
-        )}
-      </Dialog>
+      <PhotoPreviewDialog previewPhoto={previewPhoto} onClose={() => setPreviewPhoto(null)} t={t} />
 
       {/* WhatsApp Proof Group Share Dialog */}
       <WhatsAppShareDialog
@@ -1691,315 +1542,88 @@ export default function JobsPage() {
       />
 
       {/* DCC Proof Capture / Car Not Present Dialog */}
-      <Dialog
-        open={Boolean(dccTarget)}
+      <DccProofDialog
+        dccTarget={dccTarget}
+        busyJobId={busyJobId}
+        dccFormError={dccFormError}
+        setDccFormError={setDccFormError}
+        dccPhoto={dccPhoto}
+        setDccPhoto={setDccPhoto}
+        dccPhotoProcessing={dccPhotoProcessing}
+        setDccPhotoProcessing={setDccPhotoProcessing}
+        carNotPresent={carNotPresent}
+        setCarNotPresent={setCarNotPresent}
+        dccReason={dccReason}
+        setDccReason={setDccReason}
+        dccNotes={dccNotes}
+        setDccNotes={setDccNotes}
+        isOnline={isOnline}
         onClose={closeDccModal}
-        busy={Boolean(busyJobId)}
-        error={dccFormError}
-        title={dccTarget?.customerName || t('jobs.captureProofTitle')}
-        subtitle={dccTarget?.vehicle || t('today.dcc')}
-        footer={
-          <>
-            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={closeDccModal}>{t('jobs.cancel')}</Button>
-            <Button
-              type="submit"
-              form="dcc-proof-form"
-              variant="primary"
-              loading={Boolean(busyJobId)}
-              disabled={dccPhotoProcessing}
-            >
-              {isOnline ? t('jobs.confirmSave') : t('jobs.saveOnPhone')}
-            </Button>
-          </>
-        }
-      >
-        <form id="dcc-proof-form" onSubmit={submitDccCompletion} className="space-y-4">
-          <p className="rounded-xl bg-sky-50 border border-sky-200 p-3 text-sm text-sky-950">{t('jobs.dccProofGuide')}</p>
-          <PhotoCaptureField
-            label={carNotPresent ? t('jobs.emptyParkingPhoto') : t('jobs.cleaningProofPhoto')}
-            required
-            captureMode="environment"
-            photo={dccPhoto}
-            evidenceContext={dccTarget?.vehicleId ? {
-              targetType: 'dcc_job',
-              targetId: String(dccTarget.vehicleId),
-              evidenceType: carNotPresent ? 'dcc_car_not_present' : 'dcc_after',
-              title: dccTarget?.customerName || 'DCC Proof',
-              subtitle: dccTarget?.vehicle || t('today.dcc'),
-            } : null}
-            onChange={(next) => {
-              setDccPhoto(next);
-              if (next) setDccFormError('');
-            }}
-            onProcessingChange={setDccPhotoProcessing}
-            emptyHint={carNotPresent ? t('jobs.captureEmptyParkingHint') : t('jobs.captureCleaningHint')}
-          />
+        onSubmit={submitDccCompletion}
+        t={t}
+      />
 
-          <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={carNotPresent}
-              onChange={(e) => setCarNotPresent(e.target.checked)}
-              className="w-4 h-4"
-            />
-            <span className="text-xs font-semibold text-slate-800">
-              {t('jobs.carNotPresentCheck')}
-            </span>
-          </label>
-
-          {carNotPresent && (
-            <Select
-              label={t('jobs.exceptionReason')}
-              value={dccReason}
-              onChange={(e) => setDccReason(e.target.value)}
-              options={[
-                { value: 'car_not_present', label: t('jobs.reasonCarMissing') },
-                { value: 'customer_unavailable', label: t('jobs.reasonCustUnavail') },
-                { value: 'parking_locked', label: t('jobs.reasonParkingLocked') },
-                { value: 'reschedule_requested', label: t('jobs.reasonReschedule') },
-              ]}
-            />
-          )}
-
-          <Input
-            label={t('jobs.notesOptional')}
-            value={dccNotes}
-            onChange={(e) => setDccNotes(e.target.value)}
-            placeholder={t('jobs.remarksPlaceholder')}
-          />
-        </form>
-      </Dialog>
-
-      {/* Special Job Start Dialog (Car Wash: 1 required + optional 2nd before photo) */}
-      <Dialog
-        open={Boolean(specialStartTarget)}
+      {/* Special Job Start Dialog */}
+      <SpecialStartDialog
+        specialStartTarget={specialStartTarget}
+        busyJobId={busyJobId}
+        specialStartError={specialStartError}
+        setSpecialStartError={setSpecialStartError}
+        specialBeforePhoto={specialBeforePhoto}
+        setSpecialBeforePhoto={setSpecialBeforePhoto}
+        specialBeforePhoto2={specialBeforePhoto2}
+        setSpecialBeforePhoto2={setSpecialBeforePhoto2}
+        showSecondBeforePhoto={showSecondBeforePhoto}
+        setShowSecondBeforePhoto={setShowSecondBeforePhoto}
+        specialBeforeProcessing={specialBeforeProcessing}
+        setSpecialBeforeProcessing={setSpecialBeforeProcessing}
+        specialBefore2Processing={specialBefore2Processing}
+        setSpecialBefore2Processing={setSpecialBefore2Processing}
         onClose={closeSpecialStartModal}
-        busy={Boolean(busyJobId)}
-        error={specialStartError}
-        title={t('jobs.startServiceTitle')}
-        subtitle={specialStartTarget?.customerName}
-        footer={
-          <>
-            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={closeSpecialStartModal}>{t('jobs.cancel')}</Button>
-            <Button
-              type="submit"
-              form="special-start-form"
-              variant="action"
-              icon="play_arrow"
-              loading={Boolean(busyJobId)}
-              disabled={specialBeforeProcessing || specialBefore2Processing}
-            >
-              {t('jobs.startJobNow')}
-            </Button>
-          </>
-        }
-      >
-        <form id="special-start-form" onSubmit={submitSpecialStart} className="space-y-4">
-          <p className="rounded-xl bg-sky-50 border border-sky-200 p-3 text-sm text-sky-950">{t('jobs.startGuide')}</p>
-          <PhotoCaptureField
-            label={isCarWashJob(specialStartTarget) ? t('jobs.beforePhotoRequiredLabel') : t('jobs.beforePhotoLabel')}
-            required={isCarWashJob(specialStartTarget)}
-            captureMode="environment"
-            photo={specialBeforePhoto}
-            evidenceContext={specialStartTarget ? {
-              targetType: 'service_job',
-              targetId: String(specialStartTarget.jobId || specialStartTarget.id),
-              evidenceType: 'job_before',
-              title: t('jobs.startServiceTitle'),
-              subtitle: specialStartTarget.customerName || '',
-            } : null}
-            onChange={(next) => {
-              setSpecialBeforePhoto(next);
-              if (next) setSpecialStartError('');
-            }}
-            onProcessingChange={setSpecialBeforeProcessing}
-            emptyHint={isCarWashJob(specialStartTarget) ? t('jobs.beforePhotoRequiredHint') : t('jobs.beforePhotoHint')}
-          />
-
-          {isCarWashJob(specialStartTarget) && (
-            !showSecondBeforePhoto ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                icon="add_photo_alternate"
-                className="w-full"
-                onClick={() => setShowSecondBeforePhoto(true)}
-              >
-                {t('jobs.addSecondBeforePhoto')}
-              </Button>
-            ) : (
-              <PhotoCaptureField
-                label={t('jobs.secondBeforePhotoLabel')}
-                captureMode="environment"
-                photo={specialBeforePhoto2}
-                onChange={(next) => {
-                  setSpecialBeforePhoto2(next);
-                  if (next) setSpecialStartError('');
-                }}
-                onProcessingChange={setSpecialBefore2Processing}
-                emptyHint={t('jobs.secondBeforePhotoHint')}
-              />
-            )
-          )}
-        </form>
-      </Dialog>
+        onSubmit={submitSpecialStart}
+        t={t}
+      />
 
       {/* Special Job Complete Dialog */}
-      <Dialog
-        open={Boolean(specialCompleteTarget)}
+      <SpecialCompleteDialog
+        specialCompleteTarget={specialCompleteTarget}
+        busyJobId={busyJobId}
+        specialFormError={specialFormError}
+        setSpecialFormError={setSpecialFormError}
+        specialPhoto={specialPhoto}
+        setSpecialPhoto={setSpecialPhoto}
+        specialPhoto2={specialPhoto2}
+        setSpecialPhoto2={setSpecialPhoto2}
+        showSecondSpecialPhoto={showSecondSpecialPhoto}
+        setShowSecondSpecialPhoto={setShowSecondSpecialPhoto}
+        specialPhotoProcessing={specialPhotoProcessing}
+        setSpecialPhotoProcessing={setSpecialPhotoProcessing}
+        specialPhoto2Processing={specialPhoto2Processing}
+        setSpecialPhoto2Processing={setSpecialPhoto2Processing}
+        specialNotes={specialNotes}
+        setSpecialNotes={setSpecialNotes}
+        selectedAddonIds={selectedAddonIds}
+        setSelectedAddonIds={setSelectedAddonIds}
+        isOnline={isOnline}
+        lang={lang}
         onClose={closeSpecialCompleteModal}
-        busy={Boolean(busyJobId)}
-        error={specialFormError}
-        title={t('jobs.completeServiceTitle')}
-        subtitle={specialCompleteTarget?.customerName}
-        footer={
-          <>
-            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={closeSpecialCompleteModal}>{t('jobs.cancel')}</Button>
-            <Button
-              type="submit"
-              form="special-complete-form"
-              variant="success"
-              loading={Boolean(busyJobId)}
-              disabled={specialPhotoProcessing || specialPhoto2Processing}
-            >
-              {isOnline ? t('jobs.completeJob') : t('prof.savedOnPhone')}
-            </Button>
-          </>
-        }
-      >
-        <form id="special-complete-form" onSubmit={submitSpecialCompletion} className="space-y-4">
-          <PhotoCaptureField
-            label={t('jobs.afterPhotoLabel')}
-            required
-            captureMode="environment"
-            photo={specialPhoto}
-            evidenceContext={specialCompleteTarget ? {
-              targetType: 'service_job',
-              targetId: String(specialCompleteTarget.jobId || specialCompleteTarget.id),
-              evidenceType: 'job_after',
-              title: t('jobs.completeServiceTitle'),
-              subtitle: specialCompleteTarget.customerName || '',
-            } : null}
-            onChange={(next) => {
-              setSpecialPhoto(next);
-              if (next) setSpecialFormError('');
-            }}
-            onProcessingChange={setSpecialPhotoProcessing}
-            emptyHint={t('jobs.afterPhotoHint')}
-          />
-
-          {showSecondSpecialPhoto ? (
-            <PhotoCaptureField
-              label={t('jobs.secondPhotoLabel')}
-              captureMode="environment"
-              photo={specialPhoto2}
-              onChange={(next) => {
-                setSpecialPhoto2(next);
-                if (next) setSpecialFormError('');
-              }}
-              onProcessingChange={setSpecialPhoto2Processing}
-              emptyHint={t('jobs.secondPhotoHint')}
-            />
-          ) : (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              icon="add_photo_alternate"
-              className="w-full"
-              onClick={() => setShowSecondSpecialPhoto(true)}
-            >
-              {t('jobs.addSecondPhoto')}
-            </Button>
-          )}
-
-          <Input
-            label={t('jobs.completionNotes')}
-            value={specialNotes}
-            onChange={(e) => setSpecialNotes(e.target.value)}
-            placeholder={t('jobs.serviceRemarksPlaceholder')}
-          />
-
-          {Array.isArray(specialCompleteTarget?.addons) && specialCompleteTarget.addons.length > 0 && (
-            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
-              <div className="text-xs font-bold text-slate-800">
-                {lang === 'hi' ? 'अतिरिक्त सेवाएँ (Add-ons)' : 'Add-on Services Performed'}
-              </div>
-              <div className="space-y-1.5">
-                {specialCompleteTarget.addons.map((addon) => {
-                  const aId = String(addon.addonId || addon.addon_id || '');
-                  const checked = selectedAddonIds.includes(aId);
-                  return (
-                    <label
-                      key={addon.id || aId}
-                      className="flex items-center gap-3 min-h-[44px] px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 cursor-pointer"
-                    >
-                      <input
-                        type="checkbox"
-                        className="w-5 h-5 accent-[#008C99]"
-                        checked={checked}
-                        disabled={Boolean(addon.isRequired)}
-                        onChange={(e) => {
-                          if (!aId) return;
-                          setSelectedAddonIds((prev) =>
-                            e.target.checked
-                              ? [...new Set([...prev, aId])]
-                              : prev.filter((id) => id !== aId)
-                          );
-                        }}
-                      />
-                      <span className="text-sm font-medium text-slate-800 flex-1">{addon.name}</span>
-                      {addon.isRequired ? (
-                        <span className="text-[11px] text-slate-500">{lang === 'hi' ? 'अनिवार्य' : 'Included'}</span>
-                      ) : null}
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </form>
-      </Dialog>
+        onSubmit={submitSpecialCompletion}
+        t={t}
+      />
 
       {/* Exception / Reschedule Request Dialog */}
-      <Dialog
-        open={Boolean(exceptionTarget)}
+      <JobExceptionDialog
+        exceptionTarget={exceptionTarget}
+        busyJobId={busyJobId}
+        exceptionError={exceptionError}
+        excReason={excReason}
+        setExcReason={setExcReason}
+        excRemarks={excRemarks}
+        setExcRemarks={setExcRemarks}
         onClose={() => !busyJobId && setExceptionTarget(null)}
-        busy={Boolean(busyJobId)}
-        error={exceptionError}
-        title={t('jobs.reportExceptionTitle')}
-        subtitle={exceptionTarget?.customerName}
-        footer={
-          <>
-            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={() => setExceptionTarget(null)}>{t('jobs.cancel')}</Button>
-            <Button type="submit" form="exception-form" variant="danger" loading={Boolean(busyJobId)}>
-              {t('jobs.submitException')}
-            </Button>
-          </>
-        }
-      >
-        <form id="exception-form" onSubmit={submitException} className="space-y-4">
-          <Select
-            label={t('jobs.reasonLabel')}
-            value={excReason}
-            onChange={(e) => setExcReason(e.target.value)}
-            options={[
-              { value: 'customer_unavailable', label: t('jobs.reasonCustUnavail') },
-              { value: 'reschedule_requested', label: t('jobs.reasonReschedule') },
-              { value: 'vehicle_not_found', label: t('jobs.reasonVehicleMissing') },
-              { value: 'water_power_issue', label: t('jobs.reasonWaterPower') },
-              { value: 'access_denied', label: t('jobs.reasonAccessDenied') },
-            ]}
-          />
-          <Input
-            label={t('jobs.notesOptional')}
-            value={excRemarks}
-            onChange={(e) => setExcRemarks(e.target.value)}
-            placeholder={t('jobs.detailsPlaceholder')}
-          />
-        </form>
-      </Dialog>
+        onSubmit={submitException}
+        t={t}
+      />
     </div>
   );
 }

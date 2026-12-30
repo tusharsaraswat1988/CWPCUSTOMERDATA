@@ -7,6 +7,26 @@
  */
 
 import { getCurrentIstDate, formatIstTime as formatIstTimeCore } from './dateTime';
+import { getPlatformName } from './platform';
+
+const CONFIGURED_API_BASE = (() => {
+  try {
+    const env = /** @type {any} */ (import.meta)?.env;
+    const raw = (env && env.VITE_API_BASE_URL) || '';
+    return String(raw).trim().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+})();
+
+export function resolveApiUrl(path) {
+  const p = String(path || '');
+  if (/^https?:\/\//i.test(p)) return p;
+  if (CONFIGURED_API_BASE && p.startsWith('/')) {
+    return `${CONFIGURED_API_BASE}${p}`;
+  }
+  return p;
+}
 
 /**
  * @typedef {Object} StaffApiErrorOptions
@@ -121,6 +141,7 @@ async function parseJson(res) {
 export async function restStaffRequest(path, { method = 'GET', body = undefined, signal = undefined, skipAuthRevokedHandler = false } = {}) {
   const headers = {
     'X-CWP-Portal': 'staff',
+    'X-CWP-Platform': getPlatformName(),
   };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (memoryBearerToken) {
@@ -132,9 +153,9 @@ export async function restStaffRequest(path, { method = 'GET', body = undefined,
 
   let res;
   try {
-    res = await fetch(path, {
+    res = await fetch(resolveApiUrl(path), {
       method,
-      credentials: 'same-origin',
+      credentials: CONFIGURED_API_BASE ? 'include' : 'same-origin',
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal,

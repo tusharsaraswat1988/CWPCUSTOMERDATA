@@ -251,15 +251,13 @@ export function SyncProvider({ children }) {
         queryClient.invalidateQueries({ queryKey: ['staff-history'] });
         queryClient.invalidateQueries({ queryKey: ['staff-attendance'] });
         queryClient.invalidateQueries({ queryKey: ['staff-attendance-month'] });
-        queryClient.invalidateQueries({ queryKey: ['staff-today-v1'] });
-        queryClient.invalidateQueries({ queryKey: ['staffSolarVisits'] });
       }
       return { synced: syncedCount, failed: failedCount };
     } finally {
       flushingRef.current = false;
       setSyncing(false);
     }
-  }, [staffId, isAuthenticated, refreshQueue, queryClient]);
+  }, [staffId, isAuthenticated, refreshQueue, queryClient, recordLastSynced]);
 
   useEffect(() => {
     const onOnline = () => {
@@ -316,7 +314,7 @@ export function SyncProvider({ children }) {
       await refreshQueue();
       return { syncState: queued.syncStatus, clientMutationId, queued };
     },
-    [staffId, isOnline, refreshQueue]
+    [staffId, isOnline, refreshQueue, recordLastSynced]
   );
 
   const retryItem = useCallback(

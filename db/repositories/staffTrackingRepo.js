@@ -1276,17 +1276,59 @@ async function getMovementHistory(staffIdentifier, date = null, client = null) {
 }
 
 /**
+ * Checks whether a staff member currently has an active duty session today (IST):
+ * checked in today and NOT yet checked out.
+ */
+async function isStaffOnDutyToday(staffIdentifier, client = null) {
+  const runner = client || db;
+  const staffId = await resolveStaffId(staffIdentifier, runner);
+  if (!staffId) return { onDuty: false, staffId: null, reason: 'STAFF_NOT_FOUND' };
+  const todayDate = getTodayIstDate();
+  const res = await runner.query(
+    `SELECT id, checkin_at, checkout_at
+     FROM public.staff_attendance_logs
+     WHERE staff_id = $1 AND attendance_date = $2::date
+     LIMIT 1`,
+    [staffId, todayDate]
+  );
+  const row = res.rows[0] || null;
+  if (!row || !row.checkin_at) {
+    return { onDuty: false, staffId, reason: 'NOT_CHECKED_IN', attendanceDate: todayDate };
+  }
+  if (row.checkout_at) {
+    return { onDuty: false, staffId, reason: 'CHECKED_OUT', attendanceDate: todayDate };
+  }
+  return { onDuty: true, staffId, attendanceId: row.id, checkinAt: row.checkin_at, attendanceDate: todayDate };
+}
+
+/**
  * Creates an on-demand location ping request.
- * 
+ *
  * @param {string} staffIdentifier UUID or code
  * @param {string} requestedBy Admin user or name
  * @param {Object} [client] DB client
+ * @param {{ requireOnDuty?: boolean }} [opts]
  */
-async function createLocationPing(staffIdentifier, requestedBy = 'admin', client = null) {
+async function createLocationPing(staffIdentifier, requestedBy = 'admin', client = null, opts = {}) {
   const runner = client || db;
   const staffId = await resolveStaffId(staffIdentifier, runner);
   if (!staffId) {
     throw new Error(`Staff not found for identifier: ${staffIdentifier}`);
+  }
+
+  if (opts.requireOnDuty !== false) {
+    const duty = await isStaffOnDutyToday(staffId, runner);
+    if (!duty.onDuty) {
+      const err = new Error(
+        duty.reason === 'CHECKED_OUT'
+          ? 'Location ping blocked: staff member has already checked out for today.'
+          : 'Location ping blocked: staff member is not currently checked in on duty.'
+      );
+      err.statusCode = 409;
+      err.code = 'STAFF_OFF_DUTY';
+      err.reason = duty.reason;
+      throw err;
+    }
   }
 
   const res = await runner.query(
@@ -1908,6 +1950,7 @@ module.exports = {
   getCurrentTrackingSummary,
   getMovementHistory,
   getActivityTimeline,
+  isStaffOnDutyToday,
   createLocationPing,
   fulfillLocationPing,
   getPendingPings,

@@ -242,9 +242,30 @@ async function runStaffTrackingTestSuite() {
     pass(`Movement history returned ${history.breadcrumbs.length} breadcrumb points`);
 
     // -------------------------------------------------------------------------
-    // TEST 5: On-Demand Location Ping Lifecycle
+    // TEST 5: On-Demand Location Ping Lifecycle (Duty-Window Enforced)
     // -------------------------------------------------------------------------
     console.log('\n[Phase 5]: On-Demand Location Ping Lifecycle');
+    // 5a. Ensure clean off-duty state first, then verify off-duty ping is blocked with STAFF_OFF_DUTY
+    const todayIst = repos.staffTracking.getTodayIstDate();
+    await db.query(
+      `DELETE FROM public.staff_attendance_logs WHERE staff_id = $1 AND attendance_date = $2::date`,
+      [testStaff.id, todayIst]
+    );
+    let offDutyBlocked = false;
+    try {
+      await repos.staffTracking.createLocationPing(testStaff.id, 'Test Admin');
+    } catch (err) {
+      offDutyBlocked = err && err.code === 'STAFF_OFF_DUTY' && err.statusCode === 409;
+    }
+    assert.strictEqual(offDutyBlocked, true, 'Expected off-duty createLocationPing to throw 409 STAFF_OFF_DUTY');
+
+    // 5b. Check in test staff for today so on-duty ping is allowed
+    await db.query(
+      `INSERT INTO public.staff_attendance_logs (staff_id, attendance_date, checkin_at, status)
+       VALUES ($1, $2::date, CURRENT_TIMESTAMP, 'present')
+       ON CONFLICT (staff_id, attendance_date) DO UPDATE SET checkin_at = CURRENT_TIMESTAMP, checkout_at = NULL`,
+      [testStaff.id, todayIst]
+    );
     const ping = await repos.staffTracking.createLocationPing(testStaff.id, 'Test Admin');
     assert.strictEqual(ping.success, true);
     assert.strictEqual(ping.status, 'pending');

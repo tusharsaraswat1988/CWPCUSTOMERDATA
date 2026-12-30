@@ -241,6 +241,32 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, histRes);
   }
 
+  if (subPath === '/me/app-policy' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const policy = {
+      platform: 'android',
+      minVersionCode: 1,
+      recommendedVersionCode: 1,
+      latestVersionName: '1.0-dev',
+      forceUpdate: false,
+      downloadUrl: null,
+      sha256: null,
+      message: 'You are on the current version.',
+    };
+    try {
+      const dbPool = require('../../db');
+      const r = await dbPool.query(
+        `SELECT value FROM public.app_settings WHERE key = 'staff_android_release_policy' LIMIT 1`
+      );
+      if (r.rows[0]?.value && typeof r.rows[0].value === 'object') {
+        Object.assign(policy, r.rows[0].value);
+      }
+    } catch {
+      // safe default when no release policy row is configured
+    }
+    return sendSuccess(res, { policy });
+  }
+
   if (subPath === '/me/evidence/policy' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const evidenceSecurityService = deps.evidenceSecurityService || require('../../services/evidenceSecurityService');

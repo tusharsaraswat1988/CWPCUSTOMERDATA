@@ -4,6 +4,7 @@ import { Route, Router, Switch, useLocation } from 'wouter';
 import { StaffAuthProvider, useStaffAuth } from './lib/staffAuthContext';
 import { ThemeProvider } from './lib/themeContext';
 import { I18nProvider, useI18n } from './lib/i18n';
+import { isNativeContainer } from './lib/platform';
 import { SyncProvider } from './lib/syncEngine';
 import { PwaProvider } from './lib/pwa';
 import { StaffNotificationProvider } from './lib/staffNotifications';
@@ -120,7 +121,7 @@ export default function App() {
                   <TrackingProvider>
                     <StaffNotificationProvider>
                       <AttendanceReminderProvider>
-                        <Router base="/staff">
+                        <Router base={isNativeContainer() ? '' : '/staff'}>
                           <StaffAuthGate />
                         </Router>
                       </AttendanceReminderProvider>

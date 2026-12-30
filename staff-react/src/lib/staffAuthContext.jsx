@@ -11,6 +11,37 @@ import {
 import { clearRosterCacheOnLogout, loadAuthorizedRoster, saveAuthorizedRoster } from './offlineStore';
 
 const StaffAuthContext = createContext(null);
+const STAFF_AUTH_AT_KEY = 'cwp_react_staff_auth_at';
+const OFFLINE_AUTH_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours max offline session continuity from last SERVER authorization
+
+function recordServerAuthTimestamp() {
+  try {
+    window.localStorage.setItem(STAFF_AUTH_AT_KEY, new Date().toISOString());
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearServerAuthTimestamp() {
+  try {
+    window.localStorage.removeItem(STAFF_AUTH_AT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function isOfflineServerAuthFresh() {
+  try {
+    const raw = window.localStorage.getItem(STAFF_AUTH_AT_KEY);
+    if (!raw) return false;
+    const ts = Date.parse(raw);
+    if (!Number.isFinite(ts)) return false;
+    const age = Date.now() - ts;
+    return age >= 0 && age <= OFFLINE_AUTH_MAX_AGE_MS;
+  } catch {
+    return false;
+  }
+}
 
 function mapAuthStateToStatus(authState) {
   if (authState === 'initializing') return 'checking';
@@ -47,6 +78,7 @@ export function StaffAuthProvider({ children }) {
       if (session.csrfToken) {
         setStaffCsrfToken(session.csrfToken);
       }
+      recordServerAuthTimestamp();
       const data = await restStaffRequest(
         `/api/v1/workforce/me/roster?date=${encodeURIComponent(getTodayIst())}`,
         { skipAuthRevokedHandler: true }
@@ -103,7 +135,7 @@ export function StaffAuthProvider({ children }) {
         })();
         if (lastStaffHint) {
           const cached = await loadAuthorizedRoster(lastStaffHint);
-          if (cached) {
+          if (cached && isOfflineServerAuthFresh()) {
             setStaff({
               staffId: cached.staffId,
               staffName: cached.staffName,
@@ -122,11 +154,21 @@ export function StaffAuthProvider({ children }) {
               photoUrl: cached.photoUrl || '',
               businessUnitId: cached.businessUnitId || null,
               offlineRestored: true,
+              offlineAuthAt: (() => { try { return window.localStorage.getItem(STAFF_AUTH_AT_KEY); } catch { return null; } })(),
             });
             setLockReason('');
             setInactiveNotice(false);
             setAuthState('authenticated');
             return { ok: true, offline: true };
+          }
+          if (cached && !isOfflineServerAuthFresh()) {
+            clearServerAuthTimestamp();
+            setStaff(null);
+            setStaffCsrfToken('');
+            setInactiveNotice(false);
+            setLockReason('Offline session expired. Please reconnect and sign in with your PIN.');
+            setAuthState('session_expired');
+            return { ok: false, expired: true };
           }
         }
       }
@@ -151,6 +193,7 @@ export function StaffAuthProvider({ children }) {
 
   useEffect(() => {
     setStaffAuthRevokedHandler(({ inactive, reason }) => {
+      clearServerAuthTimestamp();
       setStaff(null);
       setStaffCsrfToken('');
       if (inactive) {
@@ -165,6 +208,27 @@ export function StaffAuthProvider({ children }) {
     });
     checkSession();
   }, [checkSession]);
+
+  // Re-validate session when returning online (especially after offline restoration)
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onOnline = () => {
+      if (staff?.offlineRestored) {
+        checkSession();
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && staff?.offlineRestored && navigator.onLine !== false) {
+        checkSession();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [staff?.offlineRestored, checkSession]);
 
   const login = useCallback(async ({ phone, pin }) => {
     const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
@@ -184,6 +248,7 @@ export function StaffAuthProvider({ children }) {
       });
       if (res && res.success) {
         if (res.csrfToken) setStaffCsrfToken(res.csrfToken);
+        recordServerAuthTimestamp();
         const sId = res.staffCode || res.staffId;
         // Store non-secret display identifier hint in localStorage for offline PWA relaunch continuity (never token, never PIN)
         try {
@@ -296,6 +361,7 @@ export function StaffAuthProvider({ children }) {
     } catch {
       // allow client logout even if offline; queue remains durable!
     }
+    clearServerAuthTimestamp();
     try {
       window.localStorage.removeItem('cwp_react_staff_hint');
       window.sessionStorage.removeItem('cwp_react_staff_hint');

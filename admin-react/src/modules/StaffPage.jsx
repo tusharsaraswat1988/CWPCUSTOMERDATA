@@ -35,6 +35,7 @@ import {
   StaffPerformancePanel,
   StaffSalaryAndAdvancesPanel,
 } from './Staff360Panels';
+import { StaffDevicesPanel } from './StaffDevicesPanel';
 
 const PhotoCropDialog = lazy(() =>
   import('../components/PhotoCropDialog').then((m) => ({ default: m.PhotoCropDialog }))
@@ -1537,8 +1538,10 @@ export default function StaffPage() {
             ) : null}
 
             {detailTab === 'audit' ? (
-              <div className="space-y-2">
-                {auditQuery.isLoading ? (
+              <div className="space-y-4">
+                <StaffDevicesPanel staff={selectedStaff} />
+                <div className="space-y-2">
+                  {auditQuery.isLoading ? (
                   <div className="text-xs text-slate-500">Loading audit history...</div>
                 ) : auditQuery.isError ? (
                   <div className="text-xs text-rose-700">Failed to load audit logs: {auditQuery.error?.message}</div>
@@ -1564,6 +1567,7 @@ export default function StaffPage() {
                     ));
                   })()
                 )}
+                </div>
               </div>
             ) : null}
           </div>
