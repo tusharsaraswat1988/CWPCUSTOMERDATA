@@ -13,9 +13,14 @@ async function run() {
   let calls = [], mode = 'network';
   const fetch = async (url, opts) => { if (url.endsWith('/config')) return { ok: true, json: async () => ({ data: {} }) }; calls.push({ url, body: JSON.parse(opts.body) }); if (mode === 'network') throw Error('offline'); return { ok: true, json: async () => ({ success: true, data: { enquiry: { enquiryRef: 'TEST-REF', serviceChoice: 'car', coverageStatus: 'operational' } } }) } };
   const context = { document: doc, window: { location: { search: '', pathname: '/book' } }, URLSearchParams, AbortController, fetch, setTimeout, clearTimeout };
-  const exposed = js.replace(/\}\)\(\);\s*$/, 'return {state,showStep,validateForm,handleSubmit,removeConfirmedPin,confirmPendingPin,refreshConfig};})();');
+  const exposed = js.replace(/\}\)\(\);\s*$/, 'return {state,showStep,validateForm,handleSubmit,removeConfirmedPin,confirmPendingPin,refreshConfig,normalizePhoneDigits,isValidIndianMobile};})();');
   const api = vm.runInNewContext(exposed, context);
   const test = (name, value) => { assert.ok(value, name); results.push(name); };
+
+  test('phone normalize +91 space/hyphen', api.normalizePhoneDigits('+91 98765-43210') === '9876543210' && api.isValidIndianMobile('+91 98765-43210'));
+  test('phone normalize 0091 prefix', api.normalizePhoneDigits('0091 98765 43210') === '9876543210' && api.isValidIndianMobile('0091 98765 43210'));
+  test('phone normalize leading 0', api.normalizePhoneDigits('098765-43210') === '9876543210' && api.isValidIndianMobile('098765-43210'));
+  test('phone normalize invalid length rejected', !api.isValidIndianMobile('+91 98765 4321'));
 
   api.showStep(1, { focus: false });
   test('initial 2-step visibility', !steps[0].hidden && steps[1].hidden);
