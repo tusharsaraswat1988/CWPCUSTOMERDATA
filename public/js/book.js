@@ -936,8 +936,6 @@
     const emailEl = $('enqEmail');
     const emailVal = (emailEl?.value || '').trim();
     if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
-      const more = $('enqMoreDetails');
-      if (more) more.open = true;
       setFieldError('errEmail', emailEl, 'Please enter a valid email address.');
       valid = false;
       firstInvalid = firstInvalid || emailEl;
@@ -1057,8 +1055,6 @@
     if (state.submitting) return;
     if (!validateForm()) return;
     if (state.map.gpsBusy || state.map.busy || (!$('enqMapPanel').hidden && state.map.pendingPin)) {
-      const more = $('enqMoreDetails');
-      if (more) more.open = true;
       showBannerError('Please confirm or close your map pin before submitting.');
       return;
     }
@@ -1150,8 +1146,6 @@
     const otherInput = $('enqOtherSourceName');
     if (otherWrap) otherWrap.hidden = true;
     if (otherInput) otherInput.value = '';
-    const more = $('enqMoreDetails');
-    if (more) more.open = false;
     showBannerError('');
     if (state.config?.defaultCity) {
       applyCitySelection(state.config.defaultCity, { confirmedByUser: false, triggerToast: false });

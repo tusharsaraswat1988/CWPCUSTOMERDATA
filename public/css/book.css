@@ -629,52 +629,38 @@ html, body {
 .enq-coverage-note.is-soon { background: #eff6ff; color: #1e3a8a; }
 
 /* ==========================================================================
-   Lightweight Optional Details Disclosure
+   Optional Details Section (Always Visible, Compact & Visually Quiet)
    ========================================================================== */
-.enq-more {
-  margin: 10px 0 12px;
+.enq-optional-section {
+  margin: 12px 0 12px;
 }
 
-.enq-more-summary {
-  list-style: none;
+.enq-opt-divider {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  min-height: 36px;
-  padding: 4px 2px;
-  cursor: pointer;
-  user-select: none;
-  color: var(--enq-action);
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.enq-more-summary::-webkit-details-marker { display: none; }
-
-.enq-more-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.enq-more-chevron {
+  margin-bottom: 10px;
   color: var(--enq-subtle);
-  transition: transform var(--enq-ease);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
 }
 
-.enq-more[open] .enq-more-chevron {
-  transform: rotate(180deg);
+.enq-opt-divider::before,
+.enq-opt-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--enq-border);
 }
 
-.enq-more-body {
-  padding-top: 8px;
-  border-top: 1px dashed var(--enq-border);
+.enq-optional-body {
   display: grid;
-  gap: 10px;
+  gap: 9px;
 }
 
-.enq-more-body .enq-field {
+.enq-optional-body .enq-field {
   margin-bottom: 0;
 }
 

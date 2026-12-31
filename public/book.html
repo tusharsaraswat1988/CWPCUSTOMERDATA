@@ -9,7 +9,7 @@
   <link rel="preload" as="font" type="font/woff2" href="/fonts/inter-latin-var.woff2" crossorigin>
   <link rel="preload" as="font" type="font/woff2" href="/fonts/manrope-latin-var.woff2" crossorigin>
   <link rel="stylesheet" href="/css/m3-tokens.css">
-  <link rel="stylesheet" href="/css/book.css?v=3.0.0">
+  <link rel="stylesheet" href="/css/book.css?v=3.1.0">
 </head>
 <body>
   <a href="#enquiryMain" class="skip-link">Skip to enquiry form</a>
@@ -213,17 +213,11 @@
             <p id="errCity" class="enq-field-error" role="alert" hidden></p>
           </div>
 
-          <!-- Single Lightweight Collapsible Disclosure for All Optional Details -->
-          <details class="enq-more" id="enqMoreDetails">
-            <summary class="enq-more-summary">
-              <span class="enq-more-trigger">
-                <svg class="enq-more-plus" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/></svg>
-                Add more details (optional)
-              </span>
-              <svg class="enq-more-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-            </summary>
+          <!-- Optional Details (Always visible, compact & calm) -->
+          <div class="enq-optional-section" id="enqOptionalSection">
+            <div class="enq-opt-divider" aria-hidden="true"><span>Optional details</span></div>
 
-            <div class="enq-more-body">
+            <div class="enq-optional-body">
               <!-- Conditional Registration No (shown when Car or Both) -->
               <div class="enq-field" id="enqRegNoWrap" hidden>
                 <label class="enq-label" for="enqRegNo">Vehicle registration no.</label>
@@ -395,7 +389,7 @@
                 ></textarea>
               </div>
             </div>
-          </details>
+          </div>
 
           <!-- Cloudflare Turnstile (rendered only when configured) -->
           <div id="turnstileWidgetWrap" class="enq-turnstile-wrap">
@@ -464,6 +458,6 @@
   <!-- Informational Toast Region (Coming Soon) -->
   <div id="enqToastRegion" class="enq-toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/js/book.js?v=3.0.0" defer></script>
+  <script src="/js/book.js?v=3.1.0" defer></script>
 </body>
 </html>

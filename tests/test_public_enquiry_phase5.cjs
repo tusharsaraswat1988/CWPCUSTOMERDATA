@@ -71,8 +71,7 @@ async function run() {
   els.enqCityInput.value = '';
 
   els.enqEmail.value = 'bad-email';
-  els.enqMoreDetails.open = false;
-  test('invalid email auto-opens disclosure', !api.validateForm() && els.enqMoreDetails.open === true);
+  test('invalid email rejected directly', !api.validateForm());
   els.enqEmail.value = '';
 
   // Map pin guards
