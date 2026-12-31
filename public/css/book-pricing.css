@@ -1,0 +1,26 @@
+/* Optional pricing UI: isolated from the existing enquiry form. */
+.book-price-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:0 0 12px; }
+.book-price-actions button,.book-pricing button { font:inherit; font-size:12px; font-weight:600; color:var(--enq-action); background:var(--enq-action-bg); border:1px solid var(--enq-input-border); border-radius:8px; padding:8px; min-height:40px; cursor:pointer; }
+.book-price-actions button:focus-visible,.book-pricing button:focus-visible { outline:2px solid var(--enq-action); outline-offset:2px; }
+.book-pricing { color:var(--enq-text); background:var(--enq-surface); border:1px solid var(--enq-border); border-radius:12px; padding:14px; width:min(440px,calc(100% - 20px)); max-height:85vh; max-height:85dvh; overflow:auto; font:inherit; }
+.book-pricing::backdrop { background:rgba(11,25,41,.55); }
+.book-pricing-head { display:flex; align-items:center; justify-content:space-between; gap:8px; position:sticky; top:-14px; background:var(--enq-surface); padding:6px 0; z-index:1; }
+.book-pricing h2 { font-size:17px; margin:0; }
+.book-pricing h3 { font-size:14px; margin:12px 0 4px; }
+.book-pricing p { font-size:12px; color:var(--enq-muted); margin:6px 0 10px; }
+.book-pricing table { width:100%; border-collapse:collapse; font-size:12px; }
+.book-pricing th,.book-pricing td { padding:7px 3px; border-bottom:1px solid var(--enq-border); text-align:right; }
+.book-pricing th:first-child { text-align:left; font-weight:500; }
+.book-pricing td { white-space:nowrap; }
+.book-pricing label { display:block; font-size:12px; font-weight:600; margin:6px 0 3px; }
+.book-price-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-bottom:10px; }
+#bookCalcPanelWrap { grid-column:1/-1; }
+.book-pricing .enq-input { width:100%; min-width:0; }
+.book-pricing .book-price-count { color:var(--enq-text); font-weight:700; font-size:14px; }
+.book-price-plan { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 8px; padding:9px 0; border-top:1px solid var(--enq-border); }
+.book-price-plan strong { display:block; font-size:13px; }
+.book-price-total { text-align:right; }
+.book-price-total strong { font-size:16px; }
+.book-price-plan small { display:block; font-size:11px; color:var(--enq-muted); }
+.book-price-plan .book-price-saving { grid-column:1/-1; color:var(--enq-success); }
+@media(max-width:520px) { .book-pricing { margin:auto auto 0; border-radius:12px 12px 0 0; width:100%; max-width:100%; padding-bottom:calc(14px + env(safe-area-inset-bottom)); } }
