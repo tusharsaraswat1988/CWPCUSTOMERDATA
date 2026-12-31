@@ -81,6 +81,16 @@
     return /^[6-9][0-9]{9}$/.test(normalizePhoneDigits(raw));
   }
 
+  async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 15000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      if (!response.ok) throw new Error('Request failed');
+      return await response.json();
+    } finally { clearTimeout(timer); }
+  }
+
   function debounce(fn, delayMs) {
     let timer = null;
     return (...args) => {
@@ -547,6 +557,7 @@
       locationSource: source || 'manual_pin',
       formattedAddress: '',
       locality: '',
+      resolving: true,
     };
 
     const requestedPin = state.map.pendingPin;
@@ -557,9 +568,7 @@
     if (mismatchBox) mismatchBox.hidden = true;
 
     try {
-      const res = await fetch(`/api/v1/public-enquiry/reverse-geocode?lat=${encodeURIComponent(cleanLat)}&lng=${encodeURIComponent(cleanLng)}`);
-      if (!res.ok) throw new Error('reverse failed');
-      const json = await res.json();
+      const json = await fetchJsonWithTimeout(`/api/v1/public-enquiry/reverse-geocode?lat=${encodeURIComponent(cleanLat)}&lng=${encodeURIComponent(cleanLng)}`);
       const info = json?.data?.result;
       if (state.map.pendingPin !== requestedPin) return;
       if (info) {
@@ -585,11 +594,12 @@
     } catch {
       if (state.map.pendingPin !== requestedPin) return;
       if (detectedEl) detectedEl.textContent = `Selected coordinates: ${cleanLat.toFixed(5)}, ${cleanLng.toFixed(5)}`;
-    }
+    } finally { requestedPin.resolving = false; }
   }
 
   function confirmPendingPin() {
     if (state.map.gpsBusy || state.map.busy) return;
+    if (state.map.pendingPin?.resolving) { updateMapFeedback('Please wait for the address lookup or skip the map location.'); return; }
     if (!$('enqCityMismatchBox').hidden) {
       updateMapFeedback('Please choose which city to keep before confirming the location.');
       return;
@@ -808,9 +818,7 @@
 
   async function refreshConfig() {
     try {
-      const res = await fetch('/api/v1/public-enquiry/config', { cache: 'no-store' });
-      if (!res.ok) return;
-      const json = await res.json();
+      const json = await fetchJsonWithTimeout('/api/v1/public-enquiry/config', { cache: 'no-store' });
       const cfg = json?.data || null;
       if (!cfg) return;
       state.config = cfg;
@@ -857,7 +865,7 @@
       closeListbox('enqLocalityListbox', 'enqLocalityInput');
       cancelGpsRequest();
       state.map.operation += 1;
-    state.map.searchVersion += 1;
+      state.map.searchVersion += 1;
       state.map.busy = false;
     }
     document.querySelectorAll('[data-enq-step]').forEach(el => {
@@ -1335,7 +1343,7 @@
     $('enqSkipMapBtn')?.addEventListener('click', () => {
       cancelGpsRequest();
       state.map.operation += 1;
-    state.map.searchVersion += 1;
+      state.map.searchVersion += 1;
       state.map.busy = false;
       state.map.pendingPin = null;
       state.map.detectedCity = null;
