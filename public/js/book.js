@@ -373,7 +373,7 @@
   }
 
   const searchCitiesDebounced = debounce(async (queryText, version) => {
-    const current = () => version === state.citySearchVersion && state.step === 3 && document.activeElement === $('enqCityInput');
+    const current = () => version === state.citySearchVersion && state.step === 2 && document.activeElement === $('enqCityInput');
     if (!current()) return;
     const q = String(queryText || '').trim();
     if (q.length < 3) {
@@ -397,7 +397,7 @@
   }, 300);
 
   const searchLocalitiesDebounced = debounce(async (queryText, version) => {
-    const current = () => version === state.localitySearchVersion && state.step === 3 && document.activeElement === $('enqLocalityInput');
+    const current = () => version === state.localitySearchVersion && state.step === 2 && document.activeElement === $('enqLocalityInput');
     if (!current()) return;
     if (!state.selectedCity) {
       closeListbox('enqLocalityListbox', 'enqLocalityInput');
@@ -655,7 +655,7 @@
     const q = (input?.value || '').trim();
     if (!box || q.length < 3) return;
     const version = ++state.map.searchVersion;
-    const current = () => version === state.map.searchVersion && state.step === 3 && !$('enqMapPanel').hidden;
+    const current = () => version === state.map.searchVersion && state.step === 2 && !$('enqMapPanel').hidden;
     box.replaceChildren();
     box.hidden = false;
     const loading = document.createElement('div');
@@ -783,13 +783,13 @@
      Turnstile Loading (only when configured)
      ======================================================================== */
   function initTurnstile(siteKey) {
-    if (!siteKey || state.step !== 3) return;
+    if (!siteKey || state.step !== 2) return;
     const container = $('turnstileWidget');
     if (!container) return;
     container.hidden = false;
 
     const renderWidget = () => {
-      if (state.step !== 3 || !window.turnstile || state.turnstileWidgetId !== null) return;
+      if (state.step !== 2 || !window.turnstile || state.turnstileWidgetId !== null) return;
       state.turnstileWidgetId = window.turnstile.render(container, {
         sitekey: siteKey,
         theme: 'light',
@@ -857,8 +857,8 @@
      Form Validation & Submission
      ======================================================================== */
   function showStep(step, { focus = true } = {}) {
-    state.step = Math.max(1, Math.min(3, step));
-    if (state.step !== 3) {
+    state.step = Math.max(1, Math.min(2, step));
+    if (state.step !== 2) {
       state.citySearchVersion += 1;
       state.localitySearchVersion += 1;
       closeListbox('enqCityListbox', 'enqCityInput');
@@ -880,8 +880,8 @@
     $('enqJourney').hidden = false;
     $('enqStepNav').hidden = false;
     $('enqBackBtn').hidden = state.step === 1;
-    $('enqNextBtn').hidden = state.step === 3;
-    $('enqStepStatus').textContent = 'Step ' + state.step + ' of 3: ' + ['Service', 'Contact', 'Location and preferences'][state.step - 1];
+    $('enqNextBtn').hidden = state.step === 2;
+    $('enqStepStatus').textContent = 'Step ' + state.step + ' of 2: ' + ['Service and contact', 'Location and submit'][state.step - 1];
     if (focus) {
       const legend = document.querySelector('[data-enq-step="' + state.step + '"] legend');
       if (legend) {
@@ -890,7 +890,7 @@
         legend.scrollIntoView({ block: 'start' });
       }
     }
-    if (state.step === 3 && state.config?.security?.turnstileSiteKey) {
+    if (state.step === 2 && state.config?.security?.turnstileSiteKey) {
       initTurnstile(state.config.security.turnstileSiteKey);
     }
   }
@@ -934,8 +934,7 @@
           }
         }
       }
-    }
-    if (onlyStep === null || onlyStep === 2) {
+
       const nameEl = $('enqName');
       const nameVal = (nameEl?.value || '').trim();
       if (!nameVal || nameVal.length < 2) {
@@ -945,7 +944,7 @@
       } else {
         setFieldError('errName', nameEl, '');
       }
-  
+
       const phoneEl = $('enqPhone');
       const phoneRaw = (phoneEl?.value || '').trim();
       if (!phoneRaw || !isValidIndianMobile(phoneRaw)) {
@@ -955,7 +954,8 @@
       } else {
         setFieldError('errPhone', phoneEl, '');
       }
-  
+    }
+    if (onlyStep === null || onlyStep === 2) {
       const emailEl = $('enqEmail');
       const emailVal = (emailEl?.value || '').trim();
       if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
@@ -965,8 +965,7 @@
       } else {
         setFieldError('errEmail', emailEl, '');
       }
-    }
-    if (onlyStep === null || onlyStep === 3) {
+
       // Reject unrecognised typed city text instead of saving garbage
       const cityInput = $('enqCityInput');
       const cityText = (cityInput?.value || '').trim();
@@ -1092,7 +1091,7 @@
   async function handleSubmit(e) {
     e.preventDefault();
     if (state.submitting) return;
-    if (state.step < 3) {
+    if (state.step < 2) {
       if (validateForm(state.step)) showStep(state.step + 1);
       return;
     }
@@ -1111,7 +1110,7 @@
     const form = $('enquiryForm');
     form.setAttribute('aria-busy', 'true');
     $('enqBackBtn').disabled = true;
-    document.querySelector('[data-enq-step="3"]').inert = true;
+    document.querySelector('[data-enq-step="2"]').inert = true;
     $('enqSubmitStatus').textContent = 'Sending your enquiry. Please keep this page open.';
     const submitBtn = $('enqSubmitBtn');
     const origText = submitBtn ? submitBtn.textContent : 'Submit Service Enquiry';
@@ -1159,7 +1158,7 @@
       state.submitting = false;
       form.removeAttribute('aria-busy');
       $('enqBackBtn').disabled = false;
-      document.querySelector('[data-enq-step="3"]').inert = false;
+      document.querySelector('[data-enq-step="2"]').inert = false;
       $('enqSubmitStatus').textContent = '';
       if (submitBtn) {
         submitBtn.disabled = false;
@@ -1190,6 +1189,10 @@
     const otherInput = $('enqOtherSourceName');
     if (otherWrap) otherWrap.hidden = true;
     if (otherInput) otherInput.value = '';
+    const addrDisc = $('enqAddressDisclosure');
+    const notesDisc = $('enqNotesDisclosure');
+    if (addrDisc) addrDisc.open = false;
+    if (notesDisc) notesDisc.open = false;
     showBannerError('');
     if (state.config?.defaultCity) {
       applyCitySelection(state.config.defaultCity, { confirmedByUser: false, triggerToast: false });
