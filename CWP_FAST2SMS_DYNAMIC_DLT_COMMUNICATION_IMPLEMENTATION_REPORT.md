@@ -2,8 +2,9 @@
 
 **Date:** 2027-01-01  
 **Baseline Commit:** `06abb86` (`Merge pull request #10 from tusharsaraswat1988/feat/book-pricing-calculator`)  
+**Release Commit:** `c05798b` (`feat(comm): Fast2SMS Indian DLT integration, typed vars, and dynamic template management`) — pushed to `origin/main` (`06abb86..c05798b`)  
 **Target Environment Verified:** `DB-DEV` (`ep-weathered-frost-bi6gwflo`, database `neondb`)  
-**Production Status:** **Code & Migration Ready — Live SMS Disabled (`COMM_SMS_LIVE_ENABLED=false`) Pending Owner Release Authorization**
+**Production Status:** **Pushed to `origin/main` (`c05798b`) — Railway Auto-Deploy Triggered; Live SMS Remains Disabled (`COMM_SMS_LIVE_ENABLED=false`)**
 
 ---
 
@@ -94,9 +95,11 @@ Verified against official Fast2SMS DLR/webhook documentation:
 - **`node tests/test_fast2sms_dynamic_dlt.js`:** **PASS** (all unit tests, typed DLT validations, 3+ variable advisory, kill-switch non-bypass, gate matrix, shared-secret webhook verification, DLR polling, DB-DEV integration & scalability tests).
 - **`npm run test:comm`:** **PASS** (`ALL 30 COMMUNICATION CENTER TESTS PASSED ON LIVE DB-DEV`).
 - **`npm run build:admin`:** **PASS** (`2463 modules transformed`, built in `6.60s`).
+- **`migrations/118_fast2sms_dynamic_dlt.sql` (FROZEN):** Verified on DB-DEV (`32e91a5b1f71`, zero drift warnings).
+- **`migrations/119_comm_business_event_types.sql`:** Applied & verified on DB-DEV (`73254bcad0ce`, `422 ms`), adding inactive canonical message types `customer.welcome`, `lead.enquiry_received`, `payment.outstanding_reminder`, `work.completed.car_wash`, and `work.completed.solar_cleaning`.
+- **Git Release:** Committed & pushed cleanly to `origin/main` (`c05798b`, 72 files changed).
 - **`FAST2SMS_API_KEY` active code references:** **`0`**.
-- **Production DB & `.env.prod*`:** Strictly untouched (`OFFLINE / NO-TOUCH`).
-- **Live `SMS_API_KEY` check:** Local `.env` has no `SMS_API_KEY`; ready to verify inside Railway via `node scripts/verify-fast2sms-key.js` or Admin **Refresh Balance** button without exposing the key.
+- **Railway CLI / Live `SMS_API_KEY` Verification:** `railway` CLI is not installed in this local shell (`RAILWAY_CLI_NOT_INSTALLED`), and local `.env` has no `SMS_API_KEY` (`.env.prod*` strictly untouched). Deployment status, production migration logs, and `/dev/wallet` verification must be confirmed directly inside Railway.
 
 ---
 
