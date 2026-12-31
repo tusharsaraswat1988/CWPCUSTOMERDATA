@@ -716,7 +716,7 @@ const DICT = {
     'login.accessDenied': 'प्रवेश की अनुमति नहीं है। कृपया सुपरवाइज़र या एडमिन से संपर्क करें।',
 
     // Photo & Date Controls
-    'photo.emptyHint': 'फ़ोटो लें या गैलरी से चुनें',
+    'photo.emptyHint': 'लाइव कैमरा से फ़ोटो खींचें (गैलरी बंद है)',
     'photo.autoOptimized': '',
     'photo.takePhoto': 'फ़ोटो लें',
     'photo.gallery': 'गैलरी',

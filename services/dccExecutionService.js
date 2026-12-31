@@ -181,17 +181,32 @@ async function recordDailyCleanWithPhoto({
     }
   }
 
-  // Enforce server-issued single-use capture session for non-admin staff submissions
+  // Enforce server-issued single-use capture session for non-admin staff submissions.
+  // Controlled offline live-camera submissions (with valid clientMutationId & sane clientCapturedAt)
+  // are accepted for operational continuity and explicitly flagged for admin review.
   let validatedSession = null;
+  let isControlledOffline = false;
   const evPolicy = evidenceSecurityService.getEvidencePolicy();
   if (!isAdmin && evPolicy.requireCaptureSession) {
-    validatedSession = await evidenceSecurityService.validateCaptureSession({
-      captureSessionToken: payload.captureSessionToken,
-      staffId: staff.id,
-      targetType: 'dcc_job',
-      targetId: String(vehicle.id),
-      evidenceType: expectedEvidenceType,
-    });
+    if (payload.captureSessionToken) {
+      validatedSession = await evidenceSecurityService.validateCaptureSession({
+        captureSessionToken: payload.captureSessionToken,
+        staffId: staff.id,
+        targetType: 'dcc_job',
+        targetId: String(vehicle.id),
+        evidenceType: expectedEvidenceType,
+      });
+    } else if (evidenceSecurityService.isControlledOfflineSubmission(payload)) {
+      isControlledOffline = true;
+    } else {
+      validatedSession = await evidenceSecurityService.validateCaptureSession({
+        captureSessionToken: payload.captureSessionToken,
+        staffId: staff.id,
+        targetType: 'dcc_job',
+        targetId: String(vehicle.id),
+        evidenceType: expectedEvidenceType,
+      });
+    }
   }
 
   // Validate magic bytes, dimensions, server-side hashes & detect exact/near duplicates before upload
@@ -304,13 +319,14 @@ async function recordDailyCleanWithPhoto({
         imageWidth: serverImageAnalysis?.width || null,
         imageHeight: serverImageAnalysis?.height || null,
         gpsEvaluation: punchLoc,
-        evidenceSource: isAdmin ? 'admin_exception' : 'live_camera_pwa',
+        evidenceSource: isAdmin ? 'admin_exception' : (isControlledOffline ? 'offline_live_camera' : 'live_camera_pwa'),
         duplicateResult: serverDup,
         auditMetadata: {
           mutationId,
           serviceDate: istDate,
           rawSha256: validatedPhoto.sha256,
           perceptualHashMethod: serverImageAnalysis?.perceptualHashMethod || 'none',
+          pendingReview: isControlledOffline,
         },
         client,
       });

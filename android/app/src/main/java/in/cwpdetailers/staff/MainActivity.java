@@ -19,6 +19,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CwpDutyTrackingPlugin.class);
         registerPlugin(CwpSecureCameraPlugin.class);
         registerPlugin(CwpOfflineStorePlugin.class);
+        registerPlugin(CwpSecureStorePlugin.class);
         super.onCreate(savedInstanceState);
 
         // Single authoritative Android 15/16 (targetSdk 36) edge-to-edge WindowInsets handler.

@@ -1378,9 +1378,9 @@ async function handleHttpRequest(req, res) {
   }
 
   // Signed Production Staff APK Download Endpoint (verified SHA-256 artifact)
-  const STAFF_APK_PATH = path.join(__dirname, 'downloads', 'CWP-Staff-v1.5.apk');
-  const STAFF_APK_VERSION = '1.5';
-  const STAFF_APK_SHA256 = 'E59FEA7A8B14996104013929855C8A38216775B08709B76192C5FE702FF39160';
+  const STAFF_APK_VERSION = String(process.env.STAFF_APK_VERSION || '1.6').trim() || '1.6';
+  const STAFF_APK_PATH = path.join(__dirname, 'downloads', `CWP-Staff-v${STAFF_APK_VERSION}.apk`);
+  const STAFF_APK_SHA256 = String(process.env.STAFF_APK_SHA256 || 'CC9EFE1C52360AD064B6E40406F5FB86924EB6438AE29565964482DB9FF45C67').trim();
   const staffApkGateOpen = String(process.env.STAFF_APK_DOWNLOAD_ENABLED || 'true').toLowerCase() !== 'false';
 
   if (req.method === 'GET' && pathname === '/staff/download/apk') {
@@ -2848,6 +2848,14 @@ if (require.main === module) {
     } catch (e) {
       logger.warn('scheduler_stop_warning', { error: e && e.message });
     }
+
+    try {
+      const rtSvc = require('./services/realtimeEventService');
+      if (rtSvc && typeof rtSvc.closeAllClients === 'function') {
+        const closedSse = rtSvc.closeAllClients();
+        if (closedSse > 0) logger.info('sse_clients_closed', { signal, count: closedSse });
+      }
+    } catch (_) {}
 
     const forceTimer = setTimeout(() => {
       logger.error('server_shutdown_timeout', { signal });

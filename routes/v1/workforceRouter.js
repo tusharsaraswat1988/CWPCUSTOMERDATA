@@ -243,15 +243,16 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
 
   if (subPath === '/me/app-policy' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const latestApkVersion = String(process.env.STAFF_APK_VERSION || '1.6').trim() || '1.6';
     const policy = {
       platform: 'android',
-      minVersionCode: 1,
-      recommendedVersionCode: 1,
-      latestVersionName: '1.0-dev',
-      forceUpdate: false,
-      downloadUrl: null,
-      sha256: null,
-      message: 'You are on the current version.',
+      minVersionCode: Number(process.env.STAFF_APK_MIN_VERSION_CODE || 6),
+      recommendedVersionCode: Number(process.env.STAFF_APK_RECOMMENDED_VERSION_CODE || 7),
+      latestVersionName: latestApkVersion,
+      forceUpdate: String(process.env.STAFF_APK_FORCE_UPDATE || 'false').toLowerCase() === 'true',
+      downloadUrl: String(process.env.STAFF_APK_DOWNLOAD_ENABLED || 'true').toLowerCase() !== 'false' ? '/staff/download' : null,
+      sha256: String(process.env.STAFF_APK_SHA256 || 'CC9EFE1C52360AD064B6E40406F5FB86924EB6438AE29565964482DB9FF45C67').trim(),
+      message: 'A new CWP Staff update is available.',
     };
     try {
       const dbPool = require('../../db');
@@ -726,8 +727,18 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
       (req && req.headers && (req.headers['idempotency-key'] || req.headers['x-idempotency-key'])) ||
       null;
     if (body.photoBase64) {
+      const tStart = Date.now();
+      let uploadMs = 0;
       const staffAttendanceService = deps.staffAttendanceService || require('../../services/staffAttendanceService');
       const mediaUploadService = deps.mediaUploadService || require('../../services/mediaUploadService');
+      const timedUploadFn = async (uploadArgs) => {
+        const tUp = Date.now();
+        try {
+          return await mediaUploadService.uploadToCloudinary(uploadArgs);
+        } finally {
+          uploadMs += Date.now() - tUp;
+        }
+      };
       const result = await staffAttendanceService.submitStaffCheckIn({
         staffId,
         photoBase64: body.photoBase64,
@@ -739,8 +750,19 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
         outsideConfirmed: Boolean(body.outsideConfirmed),
         clientMutationId,
         idempotencyStore: deps.idempotencyStore || null,
-        uploadPhotoFn: mediaUploadService.uploadToCloudinary
+        uploadPhotoFn: timedUploadFn
       });
+      const totalMs = Date.now() - tStart;
+      const logger = deps.logger || require('../../lib/logger');
+      if (logger && typeof logger.info === 'function') {
+        logger.info('attendance_checkin_timing', {
+          totalMs,
+          uploadMs,
+          nonUploadMs: Math.max(0, totalMs - uploadMs),
+          approxBytes: Math.floor((String(body.photoBase64).length * 3) / 4),
+          replayed: Boolean(result && result.idempotentReplay),
+        });
+      }
       return sendSuccess(res, result);
     }
     if (usePg) {

@@ -72,6 +72,19 @@ export function LiveCameraCaptureDialog({
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const mountedRef = useRef(true);
+  const sessionReqSeqRef = useRef(0);
+  const sessionActiveKeyRef = useRef('');
+  const cameraActiveForOpenRef = useRef(false);
+  const isHiRef = useRef(isHi);
+  isHiRef.current = isHi;
+
+  // Primitive identity extracted from evidenceContext so inline object literals
+  // passed by parent components NEVER restart the camera or wipe captured photos.
+  const evTargetType = evidenceContext?.targetType ? String(evidenceContext.targetType) : '';
+  const evTargetId = evidenceContext?.targetId ? String(evidenceContext.targetId) : '';
+  const evType = evidenceContext?.evidenceType ? String(evidenceContext.evidenceType) : '';
+  const hasEvidenceContext = Boolean(evTargetType && evTargetId && evType);
+  const evidenceKey = hasEvidenceContext ? `${evTargetType}:${evTargetId}:${evType}` : '';
 
   const [facingMode, setFacingMode] = useState(defaultFacingMode);
   const [hasMultipleCameras, setHasMultipleCameras] = useState(false);
@@ -88,6 +101,7 @@ export function LiveCameraCaptureDialog({
   const [sessionState, setSessionState] = useState('idle'); // idle | requesting | ready | offline | error
   const [sessionData, setSessionData] = useState(null);
   const [sessionError, setSessionError] = useState('');
+  const [sessionErrorKind, setSessionErrorKind] = useState(''); // network | auth | security | ''
 
   const [captured, setCaptured] = useState(null);
   const [capturing, setCapturing] = useState(false);
@@ -116,8 +130,9 @@ export function LiveCameraCaptureDialog({
   }, []);
 
   const requestFreshGpsFix = useCallback(async () => {
+    const hi = isHiRef.current;
     setGpsState('acquiring');
-    setGpsMessage(isHi ? 'GPS लोकेशन ले रहे हैं...' : 'Getting live GPS...');
+    setGpsMessage(hi ? 'GPS लोकेशन ले रहे हैं...' : 'Getting live GPS...');
     const res = await captureFreshGps({ timeoutMs: 10000 });
     if (!mountedRef.current) return;
     if (res.ok) {
@@ -125,13 +140,13 @@ export function LiveCameraCaptureDialog({
       const acc = res.accuracyMeters != null ? Math.round(res.accuracyMeters) : null;
       if (acc != null && acc <= 30) {
         setGpsState('ready');
-        setGpsMessage(isHi ? `GPS लॉक (±${acc}m)` : `GPS locked (±${acc}m)`);
+        setGpsMessage(isHiRef.current ? `GPS लॉक (±${acc}m)` : `GPS locked (±${acc}m)`);
       } else {
         setGpsState('warning');
         setGpsMessage(
           acc != null
-            ? (isHi ? `GPS कमजोर (±${acc}m)` : `Weak GPS (±${acc}m)`)
-            : (isHi ? 'GPS मिला' : 'GPS captured')
+            ? (isHiRef.current ? `GPS कमजोर (±${acc}m)` : `Weak GPS (±${acc}m)`)
+            : (isHiRef.current ? 'GPS मिला' : 'GPS captured')
         );
       }
     } else {
@@ -139,45 +154,81 @@ export function LiveCameraCaptureDialog({
       setGpsState('error');
       setGpsMessage(
         res.permissionStatus === 'denied'
-          ? (isHi ? 'लोकेशन परमिशन बंद है' : 'Location permission denied')
-          : (isHi ? 'GPS उपलब्ध नहीं है' : 'GPS unavailable')
+          ? (isHiRef.current ? 'लोकेशन परमिशन बंद है' : 'Location permission denied')
+          : (isHiRef.current ? 'GPS उपलब्ध नहीं है' : 'GPS unavailable')
       );
     }
-  }, [isHi]);
+  }, []);
 
-  const requestCaptureSession = useCallback(async () => {
-    if (!evidenceContext?.targetType || !evidenceContext?.targetId || !evidenceContext?.evidenceType) {
+  const requestCaptureSession = useCallback(async ({ force = false } = {}) => {
+    if (!hasEvidenceContext) {
       setSessionState('idle');
       setSessionData(null);
+      setSessionError('');
+      setSessionErrorKind('');
+      sessionActiveKeyRef.current = '';
       return;
     }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setSessionState('offline');
       setSessionData(null);
       setSessionError('');
+      setSessionErrorKind('');
+      sessionActiveKeyRef.current = evidenceKey;
       return;
     }
+    if (!force && sessionActiveKeyRef.current === evidenceKey) {
+      return;
+    }
+    sessionActiveKeyRef.current = evidenceKey;
+    const reqSeq = ++sessionReqSeqRef.current;
     setSessionState('requesting');
     setSessionError('');
+    setSessionErrorKind('');
     try {
       const res = await restStaffRequest('/api/v1/workforce/me/evidence/sessions', {
         method: 'POST',
         body: {
-          targetType: evidenceContext.targetType,
-          targetId: evidenceContext.targetId,
-          evidenceType: evidenceContext.evidenceType,
+          targetType: evTargetType,
+          targetId: evTargetId,
+          evidenceType: evType,
         },
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || reqSeq !== sessionReqSeqRef.current) return;
       setSessionData(res);
       setSessionState('ready');
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || reqSeq !== sessionReqSeqRef.current) return;
+      // Allow explicit retry for the same key after failure
+      sessionActiveKeyRef.current = '';
       setSessionData(null);
+      const status = Number(err?.status || 0);
+      const isNet = Boolean(err?.isNetworkError || (typeof navigator !== 'undefined' && navigator.onLine === false));
+      const isAuth = Boolean(err?.unauthorized || status === 401);
+      if (isNet) {
+        setSessionErrorKind('network');
+        setSessionError(
+          isHiRef.current
+            ? 'इंटरनेट कनेक्शन नहीं है। आप ऑफलाइन मोड में जारी रख सकते हैं या दोबारा कोशिश करें।'
+            : 'Network unavailable. You can save in offline mode or retry session.'
+        );
+      } else if (isAuth) {
+        setSessionErrorKind('auth');
+        setSessionError(
+          isHiRef.current
+            ? 'सत्र समाप्त हो गया है। कृपया पुनः साइन इन करें।'
+            : 'Session expired. Please sign in again.'
+        );
+      } else {
+        setSessionErrorKind('security');
+        setSessionError(
+          err?.message ||
+            (isHiRef.current ? 'कैमरा सेशन शुरू नहीं हो सका।' : 'Could not authorize capture session.')
+        );
+      }
       setSessionState('error');
-      setSessionError(err?.message || (isHi ? 'कैमरा सेशन शुरू नहीं हो सका।' : 'Could not authorize capture session.'));
     }
-  }, [evidenceContext, isHi]);
+  }, [hasEvidenceContext, evidenceKey, evTargetType, evTargetId, evType]);
 
   const startCamera = useCallback(async (requestedFacing) => {
     stopStream();
@@ -269,8 +320,13 @@ export function LiveCameraCaptureDialog({
     };
   }, [stopStream]);
 
+  // 1) Camera & GPS lifecycle: strictly keyed on `open` so parent re-renders,
+  //    inline evidenceContext objects, or language changes NEVER restart camera or wipe photos.
   useEffect(() => {
     if (!open) {
+      cameraActiveForOpenRef.current = false;
+      sessionActiveKeyRef.current = '';
+      sessionReqSeqRef.current += 1;
       stopStream();
       setCaptured(null);
       setCameraState('idle');
@@ -278,14 +334,26 @@ export function LiveCameraCaptureDialog({
       setSessionData(null);
       setSessionState('idle');
       setSessionError('');
+      setSessionErrorKind('');
       return;
     }
+    if (cameraActiveForOpenRef.current) {
+      return;
+    }
+    cameraActiveForOpenRef.current = true;
     setFacingMode(defaultFacingMode);
     setCaptured(null);
     startCamera(defaultFacingMode);
     requestFreshGpsFix();
-    requestCaptureSession();
-  }, [open, defaultFacingMode, startCamera, requestFreshGpsFix, requestCaptureSession, stopStream]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, defaultFacingMode]);
+
+  // 2) Evidence capture session lifecycle: keyed strictly on primitive identity.
+  //    Never stops the camera stream or clears a captured photo when session refreshes.
+  useEffect(() => {
+    if (!open) return;
+    requestCaptureSession({ force: false });
+  }, [open, evidenceKey, requestCaptureSession]);
 
   // Prevent Escape-free leaks & clean up when page visibility changes
   useEffect(() => {
@@ -395,8 +463,20 @@ export function LiveCameraCaptureDialog({
     startCamera(facingMode);
     requestFreshGpsFix();
     if (sessionState !== 'ready' && sessionState !== 'offline') {
-      requestCaptureSession();
+      requestCaptureSession({ force: true });
     }
+  };
+
+  const handleContinueOffline = () => {
+    if (!captured) return;
+    stopStream();
+    onConfirm({
+      ...captured,
+      gps: gpsData || captured.gps || null,
+      captureSessionId: null,
+      captureSessionToken: null,
+      evidenceSource: 'offline_live_camera',
+    });
   };
 
   const handleConfirm = () => {
@@ -539,7 +619,7 @@ export function LiveCameraCaptureDialog({
                 onClick={() => {
                   startCamera(facingMode);
                   requestFreshGpsFix();
-                  requestCaptureSession();
+                  requestCaptureSession({ force: true });
                 }}
                 className="px-5 py-2.5 rounded-xl bg-sky-500 text-white text-sm font-semibold"
               >
@@ -559,24 +639,51 @@ export function LiveCameraCaptureDialog({
       {/* Bottom Controls */}
       <div className="px-4 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/95 to-black/70">
         {cameraState === 'captured' ? (
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={handleRetake}
-              className="flex-1 min-h-[48px] rounded-xl bg-white/15 active:bg-white/25 text-white text-sm font-bold inline-flex items-center justify-center gap-2"
-            >
-              <span className="material-symbols-outlined text-[20px]" aria-hidden="true">replay</span>
-              {isHi ? 'दोबारा लें' : 'Retake Photo'}
-            </button>
-            <button
-              type="button"
-              onClick={handleConfirm}
-              disabled={sessionState === 'error'}
-              className="flex-1 min-h-[48px] rounded-xl bg-emerald-500 active:bg-emerald-600 disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2"
-            >
-              <span className="material-symbols-outlined text-[20px]" aria-hidden="true">check_circle</span>
-              {isHi ? 'कन्फर्म और सेव करें' : 'Confirm & Save'}
-            </button>
+          <div className="space-y-2.5">
+            {sessionState === 'error' && (
+              <div className="rounded-xl bg-rose-950/90 border border-rose-400/40 px-3 py-2.5 text-xs text-rose-100 space-y-2">
+                <p className="font-medium leading-relaxed">{sessionError || (isHi ? 'कैमरा सेशन सत्यापित नहीं हो सका।' : 'Could not authorize capture session.')}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => requestCaptureSession({ force: true })}
+                    className="px-3 py-1.5 rounded-lg bg-sky-500 active:bg-sky-600 text-white font-semibold"
+                  >
+                    {isHi ? 'सेशन पुनः प्रयास करें' : 'Retry Session'}
+                  </button>
+                  {sessionErrorKind === 'network' && (
+                    <button
+                      type="button"
+                      onClick={handleContinueOffline}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 active:bg-amber-600 text-slate-950 font-semibold"
+                    >
+                      {isHi ? 'ऑफलाइन सेव करें (रिव्यू)' : 'Save Offline (Review)'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleRetake}
+                className="flex-1 min-h-[48px] rounded-xl bg-white/15 active:bg-white/25 text-white text-sm font-bold inline-flex items-center justify-center gap-2"
+              >
+                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">replay</span>
+                {isHi ? 'दोबारा लें' : 'Retake Photo'}
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirm}
+                disabled={sessionState === 'error' || sessionState === 'requesting'}
+                className="flex-1 min-h-[48px] rounded-xl bg-emerald-500 active:bg-emerald-600 disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2"
+              >
+                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">check_circle</span>
+                {sessionState === 'requesting'
+                  ? (isHi ? 'सत्यापित हो रहा...' : 'Authorizing...')
+                  : (isHi ? 'कन्फर्म और सेव करें' : 'Confirm & Save')}
+              </button>
+            </div>
           </div>
         ) : (
           <div className="flex items-center justify-around">

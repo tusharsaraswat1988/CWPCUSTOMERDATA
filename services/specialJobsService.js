@@ -1019,13 +1019,15 @@ async function startSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff =
       throw createHttpError('External photo URLs are not permitted. Capture a live photo inside the app.', 400, 'EXTERNAL_PHOTO_URL_FORBIDDEN');
     }
     if (evPolicy.requireCaptureSession) {
-      startCaptureSession = await evidenceSecurityService.validateCaptureSession({
-        captureSessionToken: payload.captureSessionToken,
-        staffId: staffId || existingJob.assigned_staff_id,
-        targetType: 'service_job',
-        targetId: String(jobId),
-        evidenceType: 'job_before',
-      });
+      if (payload.captureSessionToken || !evidenceSecurityService.isControlledOfflineSubmission(payload)) {
+        startCaptureSession = await evidenceSecurityService.validateCaptureSession({
+          captureSessionToken: payload.captureSessionToken,
+          staffId: staffId || existingJob.assigned_staff_id,
+          targetType: 'service_job',
+          targetId: String(jobId),
+          evidenceType: 'job_before',
+        });
+      }
     }
   }
   try {
@@ -1183,13 +1185,15 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
       throw createHttpError('External photo URLs are not permitted. Capture a live photo inside the app.', 400, 'EXTERNAL_PHOTO_URL_FORBIDDEN');
     }
     if (evPolicy.requireCaptureSession) {
-      completeCaptureSession = await evidenceSecurityService.validateCaptureSession({
-        captureSessionToken: payload.captureSessionToken,
-        staffId: staffId || existingJob.assigned_staff_id,
-        targetType: 'service_job',
-        targetId: String(jobId),
-        evidenceType: 'job_after',
-      });
+      if (payload.captureSessionToken || !evidenceSecurityService.isControlledOfflineSubmission(payload)) {
+        completeCaptureSession = await evidenceSecurityService.validateCaptureSession({
+          captureSessionToken: payload.captureSessionToken,
+          staffId: staffId || existingJob.assigned_staff_id,
+          targetType: 'service_job',
+          targetId: String(jobId),
+          evidenceType: 'job_after',
+        });
+      }
     }
   }
   try {

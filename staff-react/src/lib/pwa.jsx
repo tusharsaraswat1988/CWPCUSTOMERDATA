@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { restStaffRequest } from './apiClient';
 import { getPlatformCapabilities } from './platform';
 import { useStaffAuth } from './staffAuthContext';
@@ -33,6 +33,7 @@ export function PwaProvider({ children }) {
   );
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushError, setPushError] = useState('');
+  const userRequestedUpdateRef = useRef(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -89,7 +90,12 @@ export function PwaProvider({ children }) {
       });
 
     const onControllerChange = () => {
-      window.location.reload();
+      // Only reload when the user explicitly accepted an update — never interrupt
+      // active camera capture, forms, or pending uploads mid-session (DEF-P2-03).
+      if (userRequestedUpdateRef.current) {
+        userRequestedUpdateRef.current = false;
+        window.location.reload();
+      }
     };
     navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
     return () => {
@@ -155,6 +161,7 @@ export function PwaProvider({ children }) {
 
   const applySwUpdate = useCallback(() => {
     if (swUpdateWaiting) {
+      userRequestedUpdateRef.current = true;
       swUpdateWaiting.postMessage({ type: 'SKIP_WAITING' });
     }
   }, [swUpdateWaiting]);

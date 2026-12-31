@@ -303,10 +303,41 @@ function emitStaffEvent({ staffId = null, staffCode = null, type, data = {} } = 
   return written;
 }
 
+/**
+ * Gracefully terminates all open Admin and Staff SSE streams during container
+ * shutdown so Railway rolling deploys exit cleanly before the SIGTERM timeout (DEF-P2-02).
+ */
+function closeAllClients() {
+  let closed = 0;
+  const endClient = (clientRes) => {
+    if (!clientRes || clientRes.destroyed || clientRes.writableEnded) return;
+    try {
+      clientRes.write(': server-shutdown\n\n');
+      clientRes.end();
+      closed += 1;
+    } catch (_) {
+      try { clientRes.destroy(); } catch (__) {}
+    }
+  };
+  for (const clientRes of adminRealtimeClients) {
+    endClient(clientRes);
+  }
+  adminRealtimeClients.clear();
+  for (const set of staffRealtimeClients.values()) {
+    for (const clientRes of set) {
+      endClient(clientRes);
+    }
+    set.clear();
+  }
+  staffRealtimeClients.clear();
+  return closed;
+}
+
 module.exports = {
   adminRealtimeClients,
   staffRealtimeClients,
   registerStaffClient,
+  closeAllClients,
   emitStaffEvent,
   broadcastAdminRealtimeEvent,
   emitStaffNewBookingNotification,

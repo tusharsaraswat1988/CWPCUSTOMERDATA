@@ -9,8 +9,44 @@ import {
   isNetworkOfflineError,
   isTransientServerError,
 } from './apiClient';
-import { isNativeContainer } from './platform';
+import { isNativeContainer, getNativePlugins } from './platform';
 import { clearRosterCacheOnLogout, loadAuthorizedRoster, saveAuthorizedRoster } from './offlineStore';
+
+const NATIVE_TOKEN_KEY = 'staff_session_token';
+
+async function loadNativeSessionToken() {
+  if (!isNativeContainer()) return '';
+  try {
+    const store = getNativePlugins()?.secureStore;
+    if (!store || typeof store.getSecret !== 'function') return '';
+    const res = await store.getSecret({ key: NATIVE_TOKEN_KEY });
+    return typeof res?.value === 'string' ? res.value.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+async function persistNativeSessionToken(token) {
+  if (!isNativeContainer()) return;
+  try {
+    const store = getNativePlugins()?.secureStore;
+    if (!store || typeof store.setSecret !== 'function') return;
+    await store.setSecret({ key: NATIVE_TOKEN_KEY, value: token || '' });
+  } catch {
+    // non-fatal; session still active in memory
+  }
+}
+
+async function clearNativeSessionToken() {
+  if (!isNativeContainer()) return;
+  try {
+    const store = getNativePlugins()?.secureStore;
+    if (!store || typeof store.clearSecret !== 'function') return;
+    await store.clearSecret({ key: NATIVE_TOKEN_KEY });
+  } catch {
+    // ignore
+  }
+}
 
 const StaffAuthContext = createContext(null);
 const STAFF_AUTH_AT_KEY = 'cwp_react_staff_auth_at';
@@ -63,6 +99,13 @@ export function StaffAuthProvider({ children }) {
   const checkSession = useCallback(async () => {
     setAuthState('initializing');
     try {
+      // Restore Keystore-backed native session token before probing /api/v1/auth/session
+      if (isNativeContainer()) {
+        const storedToken = await loadNativeSessionToken();
+        if (storedToken) {
+          setMemoryBearerToken(storedToken);
+        }
+      }
       // Probe canonical auth session endpoint scoped to staff actor so unauthenticated
       // launches never hit protected business-data routes (attendance/roster) pre-login,
       // and dual-cookie browsers never resolve an admin cookie as a staff session.
@@ -72,6 +115,8 @@ export function StaffAuthProvider({ children }) {
       if (!session || session.valid === false || session.actorType !== 'staff') {
         setStaff(null);
         setStaffCsrfToken('');
+        setMemoryBearerToken('');
+        clearNativeSessionToken();
         setLockReason('');
         setInactiveNotice(false);
         setAuthState('unauthenticated');
@@ -197,6 +242,7 @@ export function StaffAuthProvider({ children }) {
     setStaffAuthRevokedHandler(({ inactive, reason }) => {
       clearServerAuthTimestamp();
       setMemoryBearerToken('');
+      clearNativeSessionToken();
       setStaff(null);
       setStaffCsrfToken('');
       if (inactive) {
@@ -252,8 +298,11 @@ export function StaffAuthProvider({ children }) {
       if (res && res.success) {
         if (res.csrfToken) setStaffCsrfToken(res.csrfToken);
         // Inside Capacitor cross-origin WebView, retain session Bearer token in memory
-        // so authenticated calls work cleanly even when third-party cookies are blocked.
-        if (isNativeContainer() && res.token) setMemoryBearerToken(res.token);
+        // AND persist it inside Android Keystore-backed CwpSecureStore (never localStorage).
+        if (isNativeContainer() && res.token) {
+          setMemoryBearerToken(res.token);
+          await persistNativeSessionToken(res.token);
+        }
         recordServerAuthTimestamp();
         const sId = res.staffCode || res.staffId;
         // Store non-secret display identifier hint in localStorage for offline PWA relaunch continuity (never token, never PIN)
@@ -377,6 +426,7 @@ export function StaffAuthProvider({ children }) {
     await clearRosterCacheOnLogout(currentId);
     setStaffCsrfToken('');
     setMemoryBearerToken('');
+    await clearNativeSessionToken();
     setStaff(null);
     setLockReason('');
     setInactiveNotice(false);

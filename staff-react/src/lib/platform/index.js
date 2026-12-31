@@ -102,5 +102,6 @@ export function getNativePlugins() {
     dutyTracking: cap.Plugins.CwpDutyTracking || null,
     secureCamera: cap.Plugins.CwpSecureCamera || null,
     offlineStore: cap.Plugins.CwpOfflineStore || null,
+    secureStore: cap.Plugins.CwpSecureStore || null,
   };
 }

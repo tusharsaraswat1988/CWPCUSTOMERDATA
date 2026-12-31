@@ -21,16 +21,41 @@ const mediaSecurityService = require('./mediaSecurityService');
 const imageIntegrityService = require('./imageIntegrityService');
 
 const DEFAULT_POLICY = Object.freeze({
-  captureSessionTtlSeconds: Number(process.env.EVIDENCE_SESSION_TTL_SECONDS || 120),
+  captureSessionTtlSeconds: Number(process.env.EVIDENCE_SESSION_TTL_SECONDS || 600),
   preferredGpsAccuracyMeters: Number(process.env.EVIDENCE_GPS_PREFERRED_ACCURACY_M || 30),
   maxGpsAccuracyAcceptedMeters: Number(process.env.EVIDENCE_GPS_MAX_ACCURACY_M || 150),
-  maxLocationAgeSeconds: Number(process.env.EVIDENCE_GPS_MAX_AGE_SECONDS || 15),
+  maxLocationAgeSeconds: Number(process.env.EVIDENCE_GPS_MAX_AGE_SECONDS || 45),
+  maxGpsCaptureSkewSeconds: Number(process.env.EVIDENCE_GPS_CAPTURE_SKEW_SECONDS || 45),
+  maxClientClockSkewSeconds: Number(process.env.EVIDENCE_CLIENT_CLOCK_SKEW_SECONDS || 120),
+  maxOfflineSyncDelayHours: Number(process.env.EVIDENCE_MAX_OFFLINE_DELAY_HOURS || 24),
   geofenceRadiusMeters: Number(process.env.EVIDENCE_GEOFENCE_RADIUS_M || 100),
   nearDuplicateHammingThreshold: Number(process.env.EVIDENCE_NEAR_DUP_HAMMING || 6),
   minImageBytes: Number(process.env.EVIDENCE_MIN_IMAGE_BYTES || 4096),
   maxImageBytes: mediaSecurityService.MAX_DECODED_UPLOAD_BYTES,
   requireCaptureSession: String(process.env.EVIDENCE_REQUIRE_CAPTURE_SESSION || 'true').toLowerCase() !== 'false',
 });
+
+/**
+ * Validates whether a missing-session submission qualifies for the controlled
+ * offline live-camera pathway (flagged for review, never falsely marked verified).
+ * Rejects unattributed or impossible-timestamp bypass attempts.
+ */
+function isControlledOfflineSubmission(payload = {}, nowMs = Date.now()) {
+  const source = String(payload.evidenceSource || '').trim().toLowerCase();
+  if (source !== 'offline_live_camera') return false;
+  const mutationId = String(payload.clientMutationId || payload.mutationId || '').trim();
+  if (mutationId.length < 8) return false;
+  const rawTs = payload.clientCapturedAt || payload.capturedAt || payload.completedAtDevice || payload.startedAtDevice || null;
+  if (!rawTs) return false;
+  const tsMs = Date.parse(String(rawTs));
+  if (!Number.isFinite(tsMs)) return false;
+  const policy = getEvidencePolicy();
+  const futureSkewSec = (tsMs - nowMs) / 1000;
+  if (futureSkewSec > policy.maxClientClockSkewSeconds) return false;
+  const delayHours = (nowMs - tsMs) / (1000 * 60 * 60);
+  if (delayHours > policy.maxOfflineSyncDelayHours) return false;
+  return true;
+}
 
 const VALID_TARGET_TYPES = new Set(['dcc_job', 'service_job', 'solar_visit']);
 const VALID_EVIDENCE_TYPES = new Set([
@@ -392,14 +417,48 @@ async function evaluateGpsEvidence(payload = {}, { locationId = null, customerId
   }
 
   let isStale = false;
-  if (gpsCapturedAtDate && !Number.isNaN(gpsCapturedAtDate.getTime())) {
-    const ageSeconds = (serverNow - gpsCapturedAtDate.getTime()) / 1000;
-    if (ageSeconds > policy.maxLocationAgeSeconds) {
+  const hasValidClientCaptureTs = Boolean(clientCapturedAtDate && !Number.isNaN(clientCapturedAtDate.getTime()));
+  const hasValidGpsTs = Boolean(gpsCapturedAtDate && !Number.isNaN(gpsCapturedAtDate.getTime()));
+
+  // Separate check 1: Client timestamp clock skew & offline delay sanity (against serverNow)
+  let isClockSkewed = false;
+  if (hasValidClientCaptureTs) {
+    const clientAgeSeconds = (serverNow - clientCapturedAtDate.getTime()) / 1000;
+    if (clientAgeSeconds < -policy.maxClientClockSkewSeconds) {
+      isClockSkewed = true;
       isStale = true;
-      flags.push('stale_gps');
-    } else if (ageSeconds < -60) {
+      flags.push('future_client_timestamp');
+    } else if (clientAgeSeconds > policy.maxOfflineSyncDelayHours * 3600) {
       isStale = true;
-      flags.push('future_gps_timestamp');
+      flags.push('excessive_offline_delay');
+    } else if (clientAgeSeconds > 300) {
+      flags.push('delayed_offline_sync');
+    }
+  }
+
+  // Separate check 2: GPS acquisition time vs actual photograph capture time
+  // (immune to slow 3G/4G upload latency when clientCapturedAt is sane)
+  if (hasValidGpsTs) {
+    if (hasValidClientCaptureTs && !isClockSkewed) {
+      const gpsToShutterSeconds = Math.abs(clientCapturedAtDate.getTime() - gpsCapturedAtDate.getTime()) / 1000;
+      if (gpsToShutterSeconds > policy.maxGpsCaptureSkewSeconds) {
+        isStale = true;
+        flags.push('stale_gps');
+      }
+      if ((serverNow - gpsCapturedAtDate.getTime()) / 1000 < -policy.maxClientClockSkewSeconds) {
+        isStale = true;
+        flags.push('future_gps_timestamp');
+      }
+    } else {
+      // Fallback when clientCapturedAt is missing or skewed: evaluate against serverNow
+      const ageSeconds = (serverNow - gpsCapturedAtDate.getTime()) / 1000;
+      if (ageSeconds > policy.maxLocationAgeSeconds) {
+        isStale = true;
+        flags.push('stale_gps');
+      } else if (ageSeconds < -policy.maxClientClockSkewSeconds) {
+        isStale = true;
+        flags.push('future_gps_timestamp');
+      }
     }
   } else {
     flags.push('missing_gps_timestamp');
@@ -805,6 +864,7 @@ async function inspectEvidenceImageAsync(validatedPayload, opts = {}) {
 
 module.exports = {
   getEvidencePolicy,
+  isControlledOfflineSubmission,
   createEvidenceError,
   hashToken,
   normalizePerceptualHash,
