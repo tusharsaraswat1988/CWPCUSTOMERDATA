@@ -287,6 +287,7 @@ export function BookingCheckoutSection({
   const effTax = round2(effCgst + effSgst + effIgst);
   const effFinal = serverPricing ? Number(serverPricing.totalAmount ?? clientEst.finalAmount) : clientEst.finalAmount;
   const discountApprovalStatus = previewQuery.data?.discountApprovalStatus || 'not_required';
+  const discountPolicyConfigured = previewQuery.data?.discountPolicyConfigured ?? ctx?.discountPolicy?.configured ?? false;
   const roleCapPct = previewQuery.data?.roleCapPct ?? ctx?.discountPolicy?.roleCapPct ?? 0;
 
   const isZeroValue = effFinal <= 0.001;
@@ -409,7 +410,11 @@ export function BookingCheckoutSection({
             <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-1.5">
               <AppIcon name="approval" size={14} className="shrink-0 mt-0.5" />
               <span>
-                Discount exceeds your auto-approval limit ({roleCapPct}%). Booking will save a <strong>draft bill pending finance approval</strong>; payment will not be recorded until approved.
+                {discountPolicyConfigured
+                  ? <>Discount exceeds your auto-approval limit ({roleCapPct}%).</>
+                  : <>Discount approval policy is not configured for this business unit (fail-closed).</>
+                }{' '}
+                Booking will save a <strong>draft bill pending finance approval</strong>; payment will not be recorded until approved.
               </span>
             </div>
           )}
@@ -547,10 +552,11 @@ export function BookingCheckoutSection({
                     </Select>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <DatePicker
+                    <Input
                       label="Payment Date"
+                      type="date"
                       value={state.paymentDate}
-                      onChange={(e) => update({ paymentDate: e?.target?.value ?? e })}
+                      onChange={(e) => update({ paymentDate: e.target.value })}
                     />
                     <Input
                       label="UTR / Reference No."

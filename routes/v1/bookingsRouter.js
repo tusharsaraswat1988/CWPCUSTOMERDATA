@@ -1484,16 +1484,17 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         // Fall back to zero-tax preview if compliance context cannot resolve in preview
       }
       const polRes = await db.query(
-        `SELECT is_configured, policy_json FROM public.finance_policy_configs
+        `SELECT is_configured, policy_json FROM public.billing_policy_configs
          WHERE policy_key = 'discount_policy' AND (business_unit_id = $1 OR business_unit_id IS NULL)
          ORDER BY (business_unit_id = $1) DESC LIMIT 1`,
         [body.businessUnitId]
-      ).catch(() => ({ rows: [] }));
+      );
       const pol = polRes.rows[0];
       if (pol && pol.is_configured) {
         const caps = (pol.policy_json && pol.policy_json.roleCapsPct) || {};
         roleCapPct = Number(caps[scope.role || 'superadmin'] ?? 0);
       }
+      var discountPolicyConfigured = Boolean(pol && pol.is_configured);
     }
 
     const totals = bookingCheckoutService.computeCheckoutPricing({
@@ -1507,11 +1508,12 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     const hasDisc = Number(totals.discountAmount || 0) > 0;
     if (hasDisc) {
       const effPct = totals.subtotal > 0 ? (totals.discountAmount / totals.subtotal) * 100 : 100;
-      discountApprovalStatus = effPct <= roleCapPct ? 'not_required' : 'pending_approval';
+      discountApprovalStatus = discountPolicyConfigured && effPct <= roleCapPct ? 'not_required' : 'pending_approval';
     }
     return sendSuccess(res, {
       pricing: totals,
       discountApprovalStatus,
+      discountPolicyConfigured: Boolean(discountPolicyConfigured),
       roleCapPct,
     });
   }

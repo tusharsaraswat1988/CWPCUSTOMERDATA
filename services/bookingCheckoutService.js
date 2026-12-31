@@ -350,13 +350,13 @@ async function getCheckoutContext({ customerId = null, businessUnitId = null, sc
   if (resolvedBuId) {
     const polRes = await db.query(
       `SELECT policy_key, is_configured, policy_json
-       FROM public.finance_policy_configs
+       FROM public.billing_policy_configs
        WHERE policy_key = 'discount_policy'
          AND (business_unit_id = $1 OR business_unit_id IS NULL)
        ORDER BY (business_unit_id = $1) DESC
        LIMIT 1`,
       [resolvedBuId]
-    ).catch(() => ({ rows: [] }));
+    );
     const pol = polRes.rows[0];
     if (pol && pol.is_configured) {
       const caps = (pol.policy_json && pol.policy_json.roleCapsPct) || {};

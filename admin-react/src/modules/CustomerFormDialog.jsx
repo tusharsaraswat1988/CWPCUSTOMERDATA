@@ -2457,6 +2457,63 @@ export function CustomerFormDialog({
               );
             })()}
 
+            {domainSummary.hasAny && (selectedServices.length + selectedPackages.length) > 1 && (() => {
+              let totalEstimated = 0;
+              const rows = [];
+              for (const svc of selectedServices) {
+                const key = `service:${svc.id}`;
+                const info = classifyService(svc);
+                const veh = info.assetType === 'vehicle' ? getAssociatedVehicle(key) : null;
+                const sol = info.assetType === 'solar' ? getAssociatedSolar(key) : null;
+                const priceMeta = resolveItemPricing(svc, { kind: 'service', vehicle: veh, solar: sol, solarTiers });
+                const amt = priceMeta?.status === 'resolved' ? Number(priceMeta.amount || 0) : 0;
+                totalEstimated += amt;
+                rows.push({ key, name: svc.name, kind: 'Service', label: priceMeta.label, resolved: priceMeta.status === 'resolved' });
+              }
+              for (const pkg of selectedPackages) {
+                const key = `package:${pkg.id}`;
+                const info = classifyPackage(pkg);
+                const veh = info.requiresVehicle ? getAssociatedVehicle(key) : null;
+                const sol = info.requiresSolar ? getAssociatedSolar(key) : null;
+                const priceMeta = resolveItemPricing(pkg, { kind: 'package', vehicle: veh, solar: sol, solarTiers });
+                const amt = priceMeta?.status === 'resolved' ? Number(priceMeta.amount || 0) : 0;
+                totalEstimated += amt;
+                rows.push({ key, name: pkg.name, kind: 'Package', label: priceMeta.label, resolved: priceMeta.status === 'resolved' });
+              }
+              return (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden text-xs">
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
+                    <div className="flex items-center gap-1.5">
+                      <AppIcon name="receipt_long" size={15} className="text-blue-600 dark:text-blue-400" />
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">Consolidated Multi-Item Financial Review ({rows.length} items)</span>
+                    </div>
+                    <StatusBadge label="Pay Later (Unpaid)" tone="neutral" />
+                  </div>
+                  <div className="p-3 space-y-2">
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {rows.map((r) => (
+                        <div key={r.key} className="flex items-center justify-between py-1.5 gap-2">
+                          <span className="text-slate-800 dark:text-slate-200 truncate">
+                            <span className="text-slate-400 mr-1">[{r.kind}]</span>{r.name}
+                          </span>
+                          <span className={`tabular-nums shrink-0 ${r.resolved ? 'font-semibold text-slate-900 dark:text-slate-100' : 'text-amber-700 dark:text-amber-400'}`}>
+                            {r.label}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 px-2.5 py-2 flex items-center justify-between font-semibold tabular-nums">
+                      <span className="text-slate-700 dark:text-slate-300">Estimated Total Payable</span>
+                      <span className="text-slate-950 dark:text-white">₹{totalEstimated.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Each confirmed booking/contract maintains its own canonical billing record (no statutory GST auto-issued before finance review). To record a single combined payment across all items, use <strong>Record Payment</strong> from Customer 360 after confirmation to allocate across each bill without creating duplicate receipts.
+                    </p>
+                  </div>
+                </div>
+              );
+            })()}
+
             <p className="text-[11px] text-slate-500">
               {domainSummary.hasAny ? (
                 <>

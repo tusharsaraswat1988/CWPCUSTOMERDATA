@@ -812,7 +812,15 @@ export default function BookingsPage() {
       label: 'Payment',
       sortable: true,
       sortValue: (b) => b.payment_status || 'unpaid',
-      render: (b) => <StatusBadge label={formatPaymentLabel(b.payment_status)} tone={paymentTone(b.payment_status)} />,
+      render: (b) => {
+        const isCancelledUnpaid = String(b.status || '').toLowerCase() === 'cancelled'
+          && String(b.payment_status || 'unpaid').toLowerCase() === 'unpaid'
+          && Number(b.paid_amount || 0) <= 0;
+        if (isCancelledUnpaid) {
+          return <StatusBadge label="Not Due" tone="neutral" />;
+        }
+        return <StatusBadge label={formatPaymentLabel(b.payment_status)} tone={paymentTone(b.payment_status)} />;
+      },
     },
     {
       key: 'assignment',
@@ -950,7 +958,15 @@ export default function BookingsPage() {
       label: 'Payment',
       sortable: true,
       sortValue: (b) => b.payment_status || 'unpaid',
-      render: (b) => <StatusBadge label={formatPaymentLabel(b.payment_status)} tone={paymentTone(b.payment_status)} />,
+      render: (b) => {
+        const isCancelledUnpaid = String(b.status || '').toLowerCase() === 'cancelled'
+          && String(b.payment_status || 'unpaid').toLowerCase() === 'unpaid'
+          && Number(b.paid_amount || 0) <= 0;
+        if (isCancelledUnpaid) {
+          return <StatusBadge label="Not Due" tone="neutral" />;
+        }
+        return <StatusBadge label={formatPaymentLabel(b.payment_status)} tone={paymentTone(b.payment_status)} />;
+      },
     },
     {
       key: 'route',
