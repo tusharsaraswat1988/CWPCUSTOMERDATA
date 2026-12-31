@@ -347,41 +347,51 @@ export function getTemplateApprovalBreakdown(template, environment = null) {
       liveDispatchReason = 'Meta provider approval, CWP internal approval, and live transport are ready.';
     }
   } else if (channel === 'sms') {
+    const hasProviderMsgId = Boolean(template?.provider_template_id && String(template.provider_template_id).trim());
     const hasDltRef = Boolean(template?.dlt_template_id && String(template.dlt_template_id).trim());
+    const hasIdentity = Boolean(template?.dlt_sender_id && template?.dlt_identity_enabled && template?.dlt_identity_approval_status === 'approved');
+    const isDltVerified = String(template?.dlt_verification_status || '').toLowerCase() === 'verified' || (hasProviderMsgId && hasIdentity);
+    const localEnabled = template?.local_enabled !== false;
     const smsLiveConfigured = Boolean(
-      smsEnv.liveEnabled && smsEnv.dltEntityIdConfigured && smsEnv.senderIdConfigured && smsEnv.providerKeyConfigured
+      smsEnv.liveEnabled && smsEnv.apiKeyConfigured
     );
 
     if (status === 'rejected') {
-      dlt = { label: 'Rejected', tone: 'danger', ref: template.dlt_template_id || null, applicable: true };
+      dlt = { label: 'Rejected', tone: 'danger', ref: template.dlt_template_id || template.provider_template_id || null, applicable: true };
       liveDispatchLabel = 'Not Usable (Rejected)';
       liveDispatchReason = 'Template was rejected internally.';
-    } else if (hasDltRef && smsLiveConfigured) {
+    } else if (hasProviderMsgId && hasIdentity && isDltVerified) {
       dlt = {
-        label: 'Approved',
+        label: hasDltRef ? 'DLT Verified' : 'Verified (Msg ID)',
         tone: 'success',
-        ref: template.dlt_template_id,
+        ref: hasDltRef ? template.dlt_template_id : `Msg #${template.provider_template_id}`,
         applicable: true,
       };
-      if (status === 'approved') {
-        liveDispatchReady = true;
-        liveDispatchLabel = 'Ready for DLT-Compliant SMS';
-        liveDispatchReason = 'Internal and Indian DLT approvals are complete.';
-      } else {
+      if (status !== 'approved') {
         liveDispatchLabel = 'Internal Approval Needed';
         liveDispatchReason = 'Approve internally before live SMS sending.';
+      } else if (!localEnabled) {
+        liveDispatchLabel = 'Locally Disabled';
+        liveDispatchReason = 'Enable this template to allow dispatch.';
+      } else if (!smsLiveConfigured) {
+        liveDispatchLabel = 'Sandbox / Key Pending';
+        liveDispatchReason = hasDltRef
+          ? 'Configure SMS_API_KEY and enable live SMS mode to dispatch.'
+          : 'Full DLT Template ID optional for Fast2SMS Msg ID; live SMS currently disabled.';
+      } else {
+        liveDispatchReady = true;
+        liveDispatchLabel = 'Ready for Live Fast2SMS';
+        liveDispatchReason = 'Approved template, active DLT identity, and Fast2SMS live key are ready.';
       }
     } else {
       dlt = {
         label: 'External Approval Pending',
         tone: 'warning',
-        ref: hasDltRef ? template.dlt_template_id : null,
+        ref: hasDltRef ? template.dlt_template_id : (hasProviderMsgId ? `Msg #${template.provider_template_id}` : null),
         applicable: true,
       };
-      liveDispatchLabel = 'Test / Mock Mode Only';
-      liveDispatchReason = hasDltRef
-        ? 'SMS provider / DLT sender setup is not active yet.'
-        : 'Waiting for Indian DLT template registration and Sender ID setup.';
+      liveDispatchLabel = 'Test / Sandbox Only';
+      liveDispatchReason = 'Requires approved DLT Sender Identity and Fast2SMS Message ID.';
     }
   } else if (channel === 'email') {
     const emailLiveConfigured = Boolean(emailEnv.liveEnabled && emailEnv.apiKeyConfigured && emailEnv.fromEmailConfigured);

@@ -16,6 +16,12 @@ const orgScopeService = require('../../services/orgScopeService');
 const commEnvConfig = require('../../lib/commEnvConfig');
 const commCrypto = require('../../services/communications/commCrypto');
 const templateRenderService = require('../../services/communications/templateRenderService');
+const dltVariableMapper = require('../../services/communications/dltVariableMapper');
+const { createSmsDltAdapter, evaluateSmsGateStatus } = require('../../services/communications/adapters/smsDltAdapter');
+const { normalizeIndianMobile, isValidIndianMobile } = require('../../utils/phoneUtils');
+const crypto = require('crypto');
+
+const testSmsCooldownMap = new Map();
 
 function readRawBody(req, maxBytes = 512 * 1024) {
   return new Promise((resolve, reject) => {
@@ -441,13 +447,34 @@ async function handleCommunicationsRoute({ method, subPath, query, req, res, aut
       channel: query && query.get('channel') || null,
       language: query && query.get('language') || null,
       approvalStatus: query && query.get('approvalStatus') || null,
+      search: query && query.get('search') || null,
+      includeArchived: Boolean(query && query.get('includeArchived') === 'true'),
     });
     return sendSuccess(res, { templates, canEdit: scope.isSuperadmin });
+  }
+
+  if (method === 'GET' && subPath === '/variable-sources') {
+    orgScopeService.assertPermission(scope, 'comm.templates.read');
+    return sendSuccess(res, {
+      sources: dltVariableMapper.getAllowedVariableSources(),
+      dltTags: dltVariableMapper.getSupportedDltTags(),
+    });
   }
 
   if (method === 'POST' && subPath === '/templates') {
     orgScopeService.assertPermission(scope, 'comm.templates.write');
     const body = orgScopeService.stripEscalationFields(req ? await readJsonBody(req) : {});
+    let warnings = [];
+    if (body.channel === 'sms' && Array.isArray(body.variableMappings) && body.variableMappings.length > 0) {
+      const check = dltVariableMapper.validateVariableMappings(body.variableMappings, {
+        bodyTemplate: body.bodyTemplate,
+      });
+      if (!check.ok) {
+        return sendError(res, check.errors.join(' '), 400, 'INVALID_VARIABLE_MAPPINGS', { errors: check.errors });
+      }
+      body.variableMappings = check.normalized;
+      warnings = check.warnings || [];
+    }
     const template = await commRepo.createTemplateVersion({
       templateKey: body.templateKey,
       messageType: body.messageType,
@@ -458,11 +485,18 @@ async function handleCommunicationsRoute({ method, subPath, query, req, res, aut
       variablesSchema: body.variablesSchema || [],
       providerTemplateId: body.providerTemplateId || null,
       dltTemplateId: body.dltTemplateId || null,
+      providerKey: body.providerKey || (body.channel === 'sms' ? 'fast2sms' : null),
+      dltIdentityId: body.dltIdentityId || null,
+      templateCategory: body.templateCategory || null,
+      description: body.description || null,
+      variableMappings: body.variableMappings || [],
+      dltVerificationStatus: body.dltVerificationStatus || 'unverified',
+      localEnabled: body.localEnabled !== undefined ? Boolean(body.localEnabled) : true,
       approvalStatus: body.approvalStatus || 'draft',
       actor: actorName,
       ipAddress: commCrypto.maskIp(clientIp),
     });
-    return sendSuccess(res, { template }, 201);
+    return sendSuccess(res, { template, warnings }, 201);
   }
 
   const tplVersionMatch = method === 'POST' && subPath.match(/^\/templates\/([^/]+)\/version$/);
@@ -472,21 +506,91 @@ async function handleCommunicationsRoute({ method, subPath, query, req, res, aut
     const existing = await commRepo.getTemplateById(baseId);
     if (!existing) return sendError(res, 'Base template not found', 404, 'NOT_FOUND');
     const body = orgScopeService.stripEscalationFields(req ? await readJsonBody(req) : {});
+    const nextBody = body.bodyTemplate || existing.body_template;
+    let nextMappings = body.variableMappings !== undefined ? body.variableMappings : (existing.variable_mappings || []);
+    let warnings = [];
+    if (existing.channel === 'sms' && Array.isArray(nextMappings) && nextMappings.length > 0) {
+      const check = dltVariableMapper.validateVariableMappings(nextMappings, {
+        bodyTemplate: nextBody,
+      });
+      if (!check.ok) {
+        return sendError(res, check.errors.join(' '), 400, 'INVALID_VARIABLE_MAPPINGS', { errors: check.errors });
+      }
+      nextMappings = check.normalized;
+      warnings = check.warnings || [];
+    }
     const template = await commRepo.createTemplateVersion({
       templateKey: existing.template_key,
       messageType: existing.message_type,
       channel: existing.channel,
       language: existing.language,
       subjectTemplate: body.subjectTemplate !== undefined ? body.subjectTemplate : existing.subject_template,
-      bodyTemplate: body.bodyTemplate || existing.body_template,
+      bodyTemplate: nextBody,
       variablesSchema: body.variablesSchema || existing.variables_schema,
       providerTemplateId: body.providerTemplateId !== undefined ? body.providerTemplateId : existing.provider_template_id,
       dltTemplateId: body.dltTemplateId !== undefined ? body.dltTemplateId : existing.dlt_template_id,
+      providerKey: body.providerKey !== undefined ? body.providerKey : existing.provider_key,
+      dltIdentityId: body.dltIdentityId !== undefined ? body.dltIdentityId : existing.dlt_identity_id,
+      templateCategory: body.templateCategory !== undefined ? body.templateCategory : existing.template_category,
+      description: body.description !== undefined ? body.description : existing.description,
+      variableMappings: nextMappings,
+      dltVerificationStatus: body.dltVerificationStatus || 'unverified',
+      localEnabled: body.localEnabled !== undefined ? Boolean(body.localEnabled) : existing.local_enabled,
       approvalStatus: body.approvalStatus || 'draft',
       actor: actorName,
       ipAddress: commCrypto.maskIp(clientIp),
     });
     return sendSuccess(res, { template }, 201);
+  }
+
+  const tplDuplicateMatch = method === 'POST' && subPath.match(/^\/templates\/([^/]+)\/duplicate$/);
+  if (tplDuplicateMatch) {
+    orgScopeService.assertPermission(scope, 'comm.templates.write');
+    const baseId = decodeURIComponent(tplDuplicateMatch[1]);
+    const existing = await commRepo.getTemplateById(baseId);
+    if (!existing) return sendError(res, 'Template not found', 404, 'NOT_FOUND');
+    const body = orgScopeService.stripEscalationFields(req ? await readJsonBody(req) : {});
+    const newKey = String(body.templateKey || `${existing.template_key}_COPY`).trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+    const template = await commRepo.createTemplateVersion({
+      templateKey: newKey,
+      messageType: body.messageType || existing.message_type,
+      channel: existing.channel,
+      language: body.language || existing.language,
+      subjectTemplate: existing.subject_template,
+      bodyTemplate: existing.body_template,
+      variablesSchema: existing.variables_schema,
+      providerTemplateId: null,
+      dltTemplateId: null,
+      providerKey: existing.provider_key,
+      dltIdentityId: existing.dlt_identity_id,
+      templateCategory: existing.template_category,
+      description: existing.description ? `Copy of ${existing.template_key}: ${existing.description}` : `Copy of ${existing.template_key}`,
+      variableMappings: existing.variable_mappings || [],
+      dltVerificationStatus: 'unverified',
+      localEnabled: false,
+      approvalStatus: 'draft',
+      actor: actorName,
+      ipAddress: commCrypto.maskIp(clientIp),
+    });
+    return sendSuccess(res, { template }, 201);
+  }
+
+  const tplDltMetaMatch = method === 'PATCH' && subPath.match(/^\/templates\/([^/]+)\/dlt-metadata$/);
+  if (tplDltMetaMatch) {
+    orgScopeService.assertPermission(scope, 'comm.templates.write');
+    const id = decodeURIComponent(tplDltMetaMatch[1]);
+    const body = orgScopeService.stripEscalationFields(req ? await readJsonBody(req) : {});
+    const template = await commRepo.updateTemplateDltMetadata({
+      id,
+      dltTemplateId: body.dltTemplateId,
+      localEnabled: body.localEnabled,
+      dltVerificationStatus: body.dltVerificationStatus,
+      templateCategory: body.templateCategory,
+      description: body.description,
+      actor: actorName,
+      ipAddress: commCrypto.maskIp(clientIp),
+    });
+    return sendSuccess(res, { template });
   }
 
   const tplApprovalMatch = method === 'PATCH' && subPath.match(/^\/templates\/([^/]+)\/approval$/);
@@ -508,18 +612,318 @@ async function handleCommunicationsRoute({ method, subPath, query, req, res, aut
     const body = req ? await readJsonBody(req) : {};
     let subjectTemplate = body.subjectTemplate || null;
     let bodyTemplate = body.bodyTemplate || '';
+    let variableMappings = body.variableMappings || [];
+    let channel = body.channel || 'whatsapp';
     if (body.templateId) {
       const tpl = await commRepo.getTemplateById(body.templateId);
       if (!tpl) return sendError(res, 'Template not found', 404, 'NOT_FOUND');
       subjectTemplate = tpl.subject_template;
       bodyTemplate = tpl.body_template;
+      variableMappings = tpl.variable_mappings || [];
+      channel = tpl.channel;
+    }
+    if (channel === 'sms' && Array.isArray(variableMappings) && variableMappings.length > 0 && dltVariableMapper.countDltPlaceholders(bodyTemplate) > 0) {
+      const dltRes = dltVariableMapper.resolveDltVariables({
+        variableMappings,
+        variables: body.variables || {},
+        bodyTemplate,
+        separator: '|',
+        strictSecurityFail: false,
+      });
+      const stats = dltVariableMapper.estimateSmsSegments(dltRes.ok ? dltRes.renderedBody : bodyTemplate);
+      return sendSuccess(res, {
+        preview: {
+          subject: null,
+          body: dltRes.ok ? dltRes.redactedBody : bodyTemplate,
+          variablesValuesRedacted: dltRes.ok ? dltRes.redactedVariablesValues : '',
+          dltValid: dltRes.ok,
+          dltErrors: dltRes.errors,
+          warnings: dltRes.warnings || [],
+          smsStats: stats,
+        },
+      });
     }
     const rendered = templateRenderService.renderTemplate({
       subjectTemplate,
       bodyTemplate,
       variables: body.variables || {},
     });
-    return sendSuccess(res, { preview: rendered });
+    return sendSuccess(res, {
+      preview: {
+        ...rendered,
+        smsStats: channel === 'sms' ? dltVariableMapper.estimateSmsSegments(rendered.body) : null,
+      },
+    });
+  }
+
+  // --- D2. Provider Configs, DLT Business Identities & SMS Test Center ---
+  if (method === 'GET' && subPath === '/providers') {
+    orgScopeService.assertPermission(scope, 'comm.dashboard.read');
+    const [providers, identities] = await Promise.all([
+      commRepo.listProviderConfigs(),
+      commRepo.listDltIdentities(),
+    ]);
+    const envSummary = commEnvConfig.getSanitizedCommConfigSummary();
+    const fast2smsRow = providers.find((p) => p.provider_code === 'fast2sms') || null;
+    const smsGate = evaluateSmsGateStatus({ env: process.env, providerConfig: fast2smsRow });
+    return sendSuccess(res, {
+      providers,
+      identities,
+      environment: envSummary,
+      smsGate,
+      canEdit: scope.isSuperadmin,
+    });
+  }
+
+  const providerWalletMatch = method === 'POST' && subPath.match(/^\/providers\/([^/]+)\/wallet-refresh$/);
+  if (providerWalletMatch) {
+    orgScopeService.assertPermission(scope, 'comm.worker.manage');
+    const providerCode = decodeURIComponent(providerWalletMatch[1]).toLowerCase();
+    if (providerCode !== 'fast2sms') {
+      return sendError(res, `Wallet balance API is not supported for '${providerCode}'`, 400, 'UNSUPPORTED_PROVIDER');
+    }
+    const adapter = deps.smsAdapter || createSmsDltAdapter(process.env);
+    const balRes = await adapter.fetchWalletBalance();
+    if (!balRes.ok) {
+      return sendError(res, balRes.errorMessage || 'Failed to refresh Fast2SMS wallet balance', 502, balRes.errorCode || 'WALLET_API_ERROR');
+    }
+    const provider = await commRepo.updateProviderWallet({
+      providerCode,
+      balance: balRes.balance,
+      currency: balRes.currency || 'INR',
+      actor: actorName,
+    });
+    return sendSuccess(res, { provider, wallet: balRes });
+  }
+
+  const providerUpdateMatch = method === 'PUT' && subPath.match(/^\/providers\/([^/]+)$/);
+  if (providerUpdateMatch) {
+    orgScopeService.assertPermission(scope, 'comm.worker.manage');
+    const providerCode = decodeURIComponent(providerUpdateMatch[1]).toLowerCase();
+    const body = orgScopeService.stripEscalationFields(req ? await readJsonBody(req) : {});
+    const envCfg = commEnvConfig.readCommEnvConfig(process.env);
+
+    // Derive honest readiness status server-side
+    let readinessStatus = 'incomplete';
+    if (body.isEnabled === false) {
+      readinessStatus = 'disabled';
+    } else if (providerCode === 'fast2sms') {
+      const hasKey = !commEnvConfig.isPlaceholderValue(envCfg.sms.apiKey);
+      const wantsLive = body.mode === 'live';
+      if (wantsLive) {
+        readinessStatus = hasKey && envCfg.sms.liveEnabled && !envCfg.core.mockMode ? 'live_ready' : 'incomplete';
+      } else {
+        readinessStatus = 'sandbox_ready';
+      }
+    }
+
+    const provider = await commRepo.updateProviderConfig({
+      providerCode,
+      isEnabled: body.isEnabled,
+      mode: body.mode,
+      defaultDltIdentityId: body.defaultDltIdentityId,
+      lowBalanceThreshold: body.lowBalanceThreshold,
+      readinessStatus,
+      settings: body.settings,
+      actor: actorName,
+      ipAddress: commCrypto.maskIp(clientIp),
+    });
+    return sendSuccess(res, { provider });
+  }
+
+  if (method === 'GET' && subPath === '/dlt-identities') {
+    orgScopeService.assertPermission(scope, 'comm.templates.read');
+    const identities = await commRepo.listDltIdentities({
+      providerKey: query && query.get('providerKey') || null,
+      enabledOnly: Boolean(query && query.get('enabledOnly') === 'true'),
+    });
+    return sendSuccess(res, { identities, canEdit: scope.isSuperadmin });
+  }
+
+  if (method === 'POST' && subPath === '/dlt-identities') {
+    orgScopeService.assertPermission(scope, 'comm.templates.write');
+    const body = orgScopeService.stripEscalationFields(req ? await readJsonBody(req) : {});
+    const identity = await commRepo.createDltIdentity({
+      identityCode: body.identityCode,
+      brandName: body.brandName,
+      providerKey: body.providerKey || 'fast2sms',
+      dltEntityId: body.dltEntityId,
+      senderId: body.senderId,
+      telemarketerName: body.telemarketerName,
+      telemarketerId: body.telemarketerId,
+      peTmBindingStatus: body.peTmBindingStatus || 'pending',
+      approvalStatus: body.approvalStatus || 'pending',
+      isEnabled: Boolean(body.isEnabled),
+      notes: body.notes,
+      actor: actorName,
+      ipAddress: commCrypto.maskIp(clientIp),
+    });
+    return sendSuccess(res, { identity }, 201);
+  }
+
+  const dltIdMatch = method === 'PUT' && subPath.match(/^\/dlt-identities\/([^/]+)$/);
+  if (dltIdMatch) {
+    orgScopeService.assertPermission(scope, 'comm.templates.write');
+    const id = decodeURIComponent(dltIdMatch[1]);
+    const body = orgScopeService.stripEscalationFields(req ? await readJsonBody(req) : {});
+    const identity = await commRepo.updateDltIdentity({
+      id,
+      brandName: body.brandName,
+      dltEntityId: body.dltEntityId,
+      senderId: body.senderId,
+      telemarketerName: body.telemarketerName,
+      telemarketerId: body.telemarketerId,
+      peTmBindingStatus: body.peTmBindingStatus,
+      approvalStatus: body.approvalStatus,
+      isEnabled: body.isEnabled,
+      notes: body.notes,
+      actor: actorName,
+      ipAddress: commCrypto.maskIp(clientIp),
+    });
+    return sendSuccess(res, { identity });
+  }
+
+  if (method === 'POST' && subPath === '/sms/test-send') {
+    orgScopeService.assertPermission(scope, 'comm.worker.manage');
+    const body = orgScopeService.stripEscalationFields(req ? await readJsonBody(req) : {});
+    const templateId = body.templateId;
+    const rawMobile = body.recipientMobile || body.mobile;
+    const sampleVariables = body.variables || {};
+    const liveMode = Boolean(body.liveMode);
+    const confirmed = Boolean(body.confirmed);
+
+    const mobile = normalizeIndianMobile(rawMobile);
+    if (!mobile || !isValidIndianMobile(mobile)) {
+      return sendError(res, 'Valid 10-digit Indian mobile number is required for test SMS', 400, 'INVALID_MOBILE');
+    }
+
+    const tpl = await commRepo.getTemplateById(templateId);
+    if (!tpl || tpl.channel !== 'sms') {
+      return sendError(res, 'SMS template not found', 404, 'NOT_FOUND');
+    }
+    if (tpl.approval_status !== 'approved' || !tpl.is_active || !tpl.local_enabled) {
+      return sendError(res, 'Only approved, active, and enabled SMS templates can be test-sent', 400, 'TEMPLATE_NOT_ELIGIBLE');
+    }
+    if (!tpl.provider_template_id || !tpl.dlt_sender_id || !tpl.dlt_identity_enabled || tpl.dlt_identity_approval_status !== 'approved') {
+      return sendError(res, 'Template must be linked to an approved, enabled DLT identity and Fast2SMS Message ID', 400, 'DLT_CONFIG_INCOMPLETE');
+    }
+
+    const dltRes = dltVariableMapper.resolveDltVariables({
+      variableMappings: tpl.variable_mappings || [],
+      variables: sampleVariables,
+      bodyTemplate: tpl.body_template,
+      separator: '|',
+      strictSecurityFail: true,
+    });
+    if (!dltRes.ok) {
+      return sendError(res, dltRes.errors.join(' '), 400, 'INVALID_VARIABLE_VALUES', { errors: dltRes.errors });
+    }
+
+    if (liveMode) {
+      const gate = evaluateSmsGateStatus({
+        env: process.env,
+        providerConfig: await commRepo.getProviderConfig(tpl.provider_key || 'fast2sms'),
+        template: tpl,
+        isExplicitTest: true,
+      });
+      if (gate.killSwitchActive) {
+        return sendError(
+          res,
+          'Live SMS test is blocked by the server-side emergency kill switch (COMM_SMS_LIVE_ENABLED=false).',
+          403,
+          'SMS_LIVE_DISABLED_KILL_SWITCH',
+          { blockers: gate.blockers }
+        );
+      }
+      if (!confirmed) {
+        return sendError(res, 'Explicit confirmation is required before sending a live SMS that consumes wallet balance.', 400, 'CONFIRMATION_REQUIRED');
+      }
+    }
+
+    // Frequency limit: 15-second cooldown per admin actor
+    const lastSentAt = testSmsCooldownMap.get(actorName) || 0;
+    const elapsedMs = Date.now() - lastSentAt;
+    if (elapsedMs < 15000) {
+      return sendError(res, `Please wait ${Math.ceil((15000 - elapsedMs) / 1000)}s before sending another test SMS.`, 429, 'TEST_COOLDOWN_ACTIVE');
+    }
+    testSmsCooldownMap.set(actorName, Date.now());
+
+    const testGroupId = crypto.randomUUID();
+    let sendResult;
+    if (liveMode) {
+      const adapter = deps.smsAdapter || createSmsDltAdapter(process.env);
+      sendResult = await adapter.send({
+        messageId: `test_${testGroupId}`,
+        dispatchGroupId: testGroupId,
+        idempotencyKey: `test:${testGroupId}`,
+        channel: 'sms',
+        messageType: tpl.message_type,
+        destinationAddress: mobile,
+        body: dltRes.renderedBody,
+        metadata: { isTest: true, forceLiveFast2Sms: true },
+        smsDlt: {
+          providerKey: tpl.provider_key || 'fast2sms',
+          senderId: tpl.dlt_sender_id,
+          messageId: String(tpl.provider_template_id),
+          variablesValues: dltRes.variablesValues,
+          flash: '0',
+        },
+      });
+    } else {
+      sendResult = {
+        outcome: 'provider_accepted',
+        acceptanceState: 'accepted',
+        providerMessageId: `sandbox_sms_${testGroupId.slice(0, 12)}`,
+        rawMeta: { sandbox: true, isTest: true },
+      };
+    }
+
+    const accepted = ['provider_accepted', 'submitted', 'delivered'].includes(sendResult.outcome);
+    const tplStatus = accepted ? (sendResult.outcome === 'delivered' ? 'delivered' : 'accepted') : 'failed';
+    await commRepo.recordTemplateTestResult({
+      id: tpl.id,
+      status: tplStatus,
+      note: `${liveMode ? 'Live' : 'Sandbox'} test by ${actorName}: ${sendResult.errorMessage || sendResult.outcome}`,
+    });
+    if (liveMode) {
+      await commRepo.recordProviderConnectionTest({
+        providerCode: tpl.provider_key || 'fast2sms',
+        status: accepted ? 'accepted' : 'failed',
+        deliveryVerified: sendResult.outcome === 'delivered',
+        actor: actorName,
+      });
+    }
+
+    await auditLogsRepo.logChange({
+      entityType: 'comm_sms_test',
+      entityId: tpl.id,
+      action: liveMode ? 'sms_test_live_sent' : 'sms_test_sandbox_sent',
+      changedBy: actorName,
+      afterState: {
+        templateKey: tpl.template_key,
+        senderId: tpl.dlt_sender_id,
+        providerTemplateId: tpl.provider_template_id,
+        recipientMasked: commCrypto.maskMobile(mobile),
+        mode: liveMode ? 'live' : 'sandbox',
+        outcome: sendResult.outcome,
+        providerMessageId: sendResult.providerMessageId || null,
+        errorCode: sendResult.errorCode || null,
+      },
+      ipAddress: commCrypto.maskIp(clientIp),
+    });
+
+    return sendSuccess(res, {
+      testMode: liveMode ? 'live' : 'sandbox',
+      recipientMasked: commCrypto.maskMobile(mobile),
+      previewRedacted: dltRes.redactedBody,
+      variablesValuesRedacted: dltRes.redactedVariablesValues,
+      outcome: sendResult.outcome,
+      acceptanceState: sendResult.acceptanceState,
+      providerMessageId: sendResult.providerMessageId || null,
+      errorCode: sendResult.errorCode || null,
+      errorMessage: sendResult.errorMessage || null,
+      smsStats: dltVariableMapper.estimateSmsSegments(dltRes.renderedBody),
+    });
   }
 
   // --- E. Consent & Preferences (COMM-D26) ---

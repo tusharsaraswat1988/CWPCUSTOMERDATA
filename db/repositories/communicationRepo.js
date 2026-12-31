@@ -421,19 +421,32 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
   // -----------------------------------------------------------------------
   // 4. Templates (Versioned EN/HI + Immutable Approved Versions)
   // -----------------------------------------------------------------------
-  async function listTemplates({ messageType = null, channel = null, language = null, approvalStatus = null } = {}, client = null) {
+  async function listTemplates({ messageType = null, channel = null, language = null, approvalStatus = null, search = null, includeArchived = false } = {}, client = null) {
     const runner = client || db;
     const params = [];
-    const clauses = ['is_active = TRUE'];
-    if (messageType) { params.push(messageType); clauses.push(`message_type = $${params.length}`); }
-    if (channel) { params.push(channel); clauses.push(`channel = $${params.length}`); }
-    if (language) { params.push(language); clauses.push(`language = $${params.length}`); }
-    if (approvalStatus) { params.push(approvalStatus); clauses.push(`approval_status = $${params.length}`); }
+    const clauses = includeArchived ? ['1=1'] : ['t.is_active = TRUE'];
+    if (messageType) { params.push(messageType); clauses.push(`t.message_type = $${params.length}`); }
+    if (channel) { params.push(channel); clauses.push(`t.channel = $${params.length}`); }
+    if (language) { params.push(language); clauses.push(`t.language = $${params.length}`); }
+    if (approvalStatus) { params.push(approvalStatus); clauses.push(`t.approval_status = $${params.length}`); }
+    if (search && String(search).trim()) {
+      params.push(`%${String(search).trim().toLowerCase()}%`);
+      clauses.push(`(LOWER(t.template_key) LIKE $${params.length} OR LOWER(t.message_type) LIKE $${params.length} OR LOWER(COALESCE(t.provider_template_id,'')) LIKE $${params.length} OR LOWER(COALESCE(t.dlt_template_id,'')) LIKE $${params.length} OR LOWER(COALESCE(di.sender_id,'')) LIKE $${params.length})`);
+    }
 
     const res = await runner.query(
-      `SELECT * FROM public.communication_templates
+      `SELECT t.*,
+              di.identity_code AS dlt_identity_code,
+              di.brand_name AS dlt_brand_name,
+              di.sender_id AS dlt_sender_id,
+              di.dlt_entity_id AS dlt_entity_id,
+              di.pe_tm_binding_status AS dlt_pe_tm_binding_status,
+              di.approval_status AS dlt_identity_approval_status,
+              di.is_enabled AS dlt_identity_enabled
+       FROM public.communication_templates t
+       LEFT JOIN public.communication_dlt_identities di ON di.id = t.dlt_identity_id
        WHERE ${clauses.join(' AND ')}
-       ORDER BY message_type ASC, channel ASC, language ASC, version DESC`,
+       ORDER BY t.message_type ASC, t.channel ASC, t.language ASC, t.version DESC`,
       params
     );
     return res.rows;
@@ -441,20 +454,47 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
 
   async function getTemplateById(id, client = null) {
     const runner = client || db;
-    const res = await runner.query(`SELECT * FROM public.communication_templates WHERE id = $1 LIMIT 1`, [id]);
+    const res = await runner.query(
+      `SELECT t.*,
+              di.identity_code AS dlt_identity_code,
+              di.brand_name AS dlt_brand_name,
+              di.sender_id AS dlt_sender_id,
+              di.dlt_entity_id AS dlt_entity_id,
+              di.telemarketer_id AS dlt_telemarketer_id,
+              di.pe_tm_binding_status AS dlt_pe_tm_binding_status,
+              di.approval_status AS dlt_identity_approval_status,
+              di.is_enabled AS dlt_identity_enabled
+       FROM public.communication_templates t
+       LEFT JOIN public.communication_dlt_identities di ON di.id = t.dlt_identity_id
+       WHERE t.id = $1 LIMIT 1`,
+      [id]
+    );
     return res.rows[0] || null;
   }
 
   async function getApprovedTemplate({ messageType, channel, language = 'en' }, client = null) {
     const runner = client || db;
     const res = await runner.query(
-      `SELECT * FROM public.communication_templates
-       WHERE message_type = $1
-         AND channel = $2
-         AND approval_status = 'approved'
-         AND is_active = TRUE
-       ORDER BY CASE WHEN language = $3 THEN 0 WHEN language = 'en' THEN 1 ELSE 2 END ASC,
-                version DESC
+      `SELECT t.*,
+              di.identity_code AS dlt_identity_code,
+              di.brand_name AS dlt_brand_name,
+              di.sender_id AS dlt_sender_id,
+              di.dlt_entity_id AS dlt_entity_id,
+              di.telemarketer_id AS dlt_telemarketer_id,
+              di.pe_tm_binding_status AS dlt_pe_tm_binding_status,
+              di.approval_status AS dlt_identity_approval_status,
+              di.is_enabled AS dlt_identity_enabled
+       FROM public.communication_templates t
+       LEFT JOIN public.communication_dlt_identities di ON di.id = t.dlt_identity_id
+       WHERE t.message_type = $1
+         AND t.channel = $2
+         AND t.approval_status = 'approved'
+         AND t.is_active = TRUE
+         AND COALESCE(t.local_enabled, TRUE) = TRUE
+       ORDER BY
+         CASE WHEN t.channel = 'sms' AND t.provider_template_id IS NOT NULL AND t.dlt_identity_id IS NOT NULL THEN 0 ELSE 1 END ASC,
+         CASE WHEN t.language = $3 THEN 0 WHEN t.language = 'en' THEN 1 ELSE 2 END ASC,
+         t.version DESC
        LIMIT 1`,
       [messageType, channel, language || 'en']
     );
@@ -471,6 +511,13 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
     variablesSchema = [],
     providerTemplateId = null,
     dltTemplateId = null,
+    providerKey = null,
+    dltIdentityId = null,
+    templateCategory = null,
+    description = null,
+    variableMappings = [],
+    dltVerificationStatus = 'unverified',
+    localEnabled = true,
     approvalStatus = 'draft',
     actor = 'superadmin',
     ipAddress = null,
@@ -489,6 +536,13 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
         throw createHttpError('bodyTemplate is required', 400, 'VALIDATION_ERROR');
       }
 
+      if (dltIdentityId) {
+        const diRes = await tx.query(`SELECT id, provider_key FROM public.communication_dlt_identities WHERE id = $1 LIMIT 1`, [dltIdentityId]);
+        if (!diRes.rows[0]) {
+          throw createHttpError('Referenced DLT Business Identity not found', 400, 'DLT_IDENTITY_NOT_FOUND');
+        }
+      }
+
       const maxRes = await tx.query(
         `SELECT COALESCE(MAX(version), 0)::int AS max_ver
          FROM public.communication_templates
@@ -497,14 +551,19 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
       );
       const nextVersion = Number(maxRes.rows[0]?.max_ver || 0) + 1;
       const safeStatus = ['draft', 'pending_approval', 'approved'].includes(approvalStatus) ? approvalStatus : 'draft';
+      const safeDltVerif = ['unverified', 'pending', 'verified', 'rejected'].includes(dltVerificationStatus) ? dltVerificationStatus : 'unverified';
+      const safeMappings = Array.isArray(variableMappings) ? variableMappings : [];
 
       const res = await tx.query(
         `INSERT INTO public.communication_templates (
            template_key, message_type, channel, language, version,
            subject_template, body_template, variables_schema,
-           provider_template_id, dlt_template_id, approval_status,
-           approved_by, approved_at, created_by
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14)
+           provider_template_id, dlt_template_id,
+           provider_key, dlt_identity_id, template_category, description,
+           variable_mappings, dlt_verification_status, dlt_verified_at,
+           local_enabled, last_test_status,
+           approval_status, approved_by, approved_at, created_by
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,'untested',$19,$20,$21,$22)
          RETURNING *`,
         [
           String(templateKey).trim(),
@@ -515,8 +574,16 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
           subjectTemplate ? String(subjectTemplate).trim() : null,
           cleanBody,
           JSON.stringify(Array.isArray(variablesSchema) ? variablesSchema : []),
-          providerTemplateId || null,
-          dltTemplateId || null,
+          providerTemplateId ? String(providerTemplateId).trim() : null,
+          dltTemplateId ? String(dltTemplateId).trim() : null,
+          providerKey ? String(providerKey).trim() : null,
+          dltIdentityId || null,
+          templateCategory ? String(templateCategory).trim() : null,
+          description ? String(description).trim() : null,
+          JSON.stringify(safeMappings),
+          safeDltVerif,
+          safeDltVerif === 'verified' ? new Date().toISOString() : null,
+          Boolean(localEnabled),
           safeStatus,
           safeStatus === 'approved' ? actor : null,
           safeStatus === 'approved' ? new Date().toISOString() : null,
@@ -1863,6 +1930,370 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
     return client ? exec(client) : db.withTransaction(exec);
   }
 
+  // -----------------------------------------------------------------------
+  // 9. Provider Configurations & DLT Business Identities (Migration 118)
+  // -----------------------------------------------------------------------
+  async function listProviderConfigs({ channel = null } = {}, client = null) {
+    const runner = client || db;
+    const params = [];
+    const where = channel ? `WHERE pc.channel = $1` : '';
+    if (channel) params.push(channel);
+    const res = await runner.query(
+      `SELECT pc.*,
+              di.identity_code AS default_identity_code,
+              di.brand_name AS default_brand_name,
+              di.sender_id AS default_sender_id,
+              di.dlt_entity_id AS default_dlt_entity_id,
+              di.pe_tm_binding_status AS default_pe_tm_binding_status,
+              di.approval_status AS default_identity_approval_status,
+              di.is_enabled AS default_identity_enabled
+       FROM public.communication_provider_configs pc
+       LEFT JOIN public.communication_dlt_identities di ON di.id = pc.default_dlt_identity_id
+       ${where}
+       ORDER BY pc.channel ASC, pc.provider_code ASC`,
+      params
+    );
+    return res.rows;
+  }
+
+  async function getProviderConfig(providerCode, client = null) {
+    const runner = client || db;
+    const res = await runner.query(
+      `SELECT pc.*,
+              di.identity_code AS default_identity_code,
+              di.brand_name AS default_brand_name,
+              di.sender_id AS default_sender_id,
+              di.dlt_entity_id AS default_dlt_entity_id
+       FROM public.communication_provider_configs pc
+       LEFT JOIN public.communication_dlt_identities di ON di.id = pc.default_dlt_identity_id
+       WHERE pc.provider_code = $1 LIMIT 1`,
+      [String(providerCode || '').trim()]
+    );
+    return res.rows[0] || null;
+  }
+
+  async function updateProviderConfig({
+    providerCode,
+    isEnabled,
+    mode,
+    defaultDltIdentityId,
+    lowBalanceThreshold,
+    readinessStatus,
+    settings,
+    actor = 'superadmin',
+    ipAddress = null,
+  }, client = null) {
+    const exec = async (tx) => {
+      const prevRes = await tx.query(
+        `SELECT * FROM public.communication_provider_configs WHERE provider_code = $1 FOR UPDATE`,
+        [providerCode]
+      );
+      const prev = prevRes.rows[0];
+      if (!prev) throw createHttpError(`Provider config '${providerCode}' not found`, 404, 'NOT_FOUND');
+
+      const nextMode = mode && ['sandbox', 'live'].includes(mode) ? mode : prev.mode;
+      const nextEnabled = isEnabled !== undefined ? Boolean(isEnabled) : prev.is_enabled;
+      const nextIdentityId = defaultDltIdentityId !== undefined ? (defaultDltIdentityId || null) : prev.default_dlt_identity_id;
+      const nextThreshold = lowBalanceThreshold !== undefined && Number.isFinite(Number(lowBalanceThreshold)) && Number(lowBalanceThreshold) >= 0
+        ? Number(lowBalanceThreshold)
+        : prev.low_balance_threshold;
+      const nextReadiness = readinessStatus && ['incomplete', 'sandbox_ready', 'live_ready', 'error', 'disabled'].includes(readinessStatus)
+        ? readinessStatus
+        : prev.readiness_status;
+      const nextSettings = settings && typeof settings === 'object' && !Array.isArray(settings)
+        ? { ...(prev.settings || {}), ...settings }
+        : prev.settings;
+
+      // Never allow secret-looking keys into DB settings JSONB
+      for (const k of Object.keys(nextSettings || {})) {
+        if (/api.?key|secret|token|password|auth/i.test(k)) {
+          delete nextSettings[k];
+        }
+      }
+
+      const updRes = await tx.query(
+        `UPDATE public.communication_provider_configs
+         SET is_enabled = $2,
+             mode = $3,
+             default_dlt_identity_id = $4,
+             low_balance_threshold = $5,
+             readiness_status = $6,
+             settings = $7::jsonb,
+             updated_by = $8,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE provider_code = $1
+         RETURNING *`,
+        [providerCode, nextEnabled, nextMode, nextIdentityId, nextThreshold, nextReadiness, JSON.stringify(nextSettings || {}), actor]
+      );
+      const updated = updRes.rows[0];
+
+      await auditLogsRepo.logChange({
+        entityType: 'comm_provider_config',
+        entityId: updated.id,
+        action: 'provider_config_updated',
+        changedBy: actor,
+        beforeState: prev,
+        afterState: updated,
+        ipAddress,
+      }, tx);
+
+      return updated;
+    };
+    return client ? exec(client) : db.withTransaction(exec);
+  }
+
+  async function updateProviderWallet({ providerCode, balance, currency = 'INR', actor = 'system' }, client = null) {
+    const runner = client || db;
+    const res = await runner.query(
+      `UPDATE public.communication_provider_configs
+       SET wallet_balance = $2,
+           wallet_currency = $3,
+           wallet_last_refreshed_at = CURRENT_TIMESTAMP,
+           updated_by = $4,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE provider_code = $1
+       RETURNING *`,
+      [providerCode, balance, currency, actor]
+    );
+    return res.rows[0] || null;
+  }
+
+  async function recordProviderConnectionTest({ providerCode, status, deliveryVerified = false, actor = 'system' }, client = null) {
+    const runner = client || db;
+    const res = await runner.query(
+      `UPDATE public.communication_provider_configs
+       SET last_connection_test_at = CURRENT_TIMESTAMP,
+           last_connection_test_status = $2,
+           last_delivery_verified_at = CASE WHEN $3::boolean THEN CURRENT_TIMESTAMP ELSE last_delivery_verified_at END,
+           updated_by = $4,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE provider_code = $1
+       RETURNING *`,
+      [providerCode, status, Boolean(deliveryVerified), actor]
+    );
+    return res.rows[0] || null;
+  }
+
+  async function listDltIdentities({ providerKey = null, enabledOnly = false } = {}, client = null) {
+    const runner = client || db;
+    const params = [];
+    const clauses = [];
+    if (providerKey) { params.push(providerKey); clauses.push(`provider_key = $${params.length}`); }
+    if (enabledOnly) { clauses.push('is_enabled = TRUE'); }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const res = await runner.query(
+      `SELECT * FROM public.communication_dlt_identities ${where} ORDER BY is_enabled DESC, brand_name ASC, sender_id ASC`,
+      params
+    );
+    return res.rows;
+  }
+
+  async function getDltIdentityById(id, client = null) {
+    const runner = client || db;
+    const res = await runner.query(
+      `SELECT * FROM public.communication_dlt_identities WHERE id = $1 LIMIT 1`,
+      [id]
+    );
+    return res.rows[0] || null;
+  }
+
+  async function createDltIdentity({
+    identityCode,
+    brandName,
+    providerKey = 'fast2sms',
+    dltEntityId,
+    senderId,
+    telemarketerName = null,
+    telemarketerId = null,
+    peTmBindingStatus = 'pending',
+    approvalStatus = 'pending',
+    isEnabled = false,
+    notes = null,
+    actor = 'superadmin',
+    ipAddress = null,
+  }, client = null) {
+    const exec = async (tx) => {
+      const cleanSender = String(senderId || '').trim().toUpperCase();
+      const cleanEntity = String(dltEntityId || '').trim();
+      const cleanCode = String(identityCode || '').trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+      if (!cleanCode || !brandName || !cleanEntity || !cleanSender) {
+        throw createHttpError('identityCode, brandName, dltEntityId, and senderId are required', 400, 'VALIDATION_ERROR');
+      }
+      const res = await tx.query(
+        `INSERT INTO public.communication_dlt_identities (
+           identity_code, brand_name, provider_key, dlt_entity_id, sender_id,
+           telemarketer_name, telemarketer_id, pe_tm_binding_status, approval_status,
+           is_enabled, verified_at, verified_by, notes, created_by, updated_by
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14)
+         RETURNING *`,
+        [
+          cleanCode,
+          String(brandName).trim(),
+          String(providerKey).trim().toLowerCase(),
+          cleanEntity,
+          cleanSender,
+          telemarketerName ? String(telemarketerName).trim() : null,
+          telemarketerId ? String(telemarketerId).trim() : null,
+          peTmBindingStatus,
+          approvalStatus,
+          Boolean(isEnabled),
+          approvalStatus === 'approved' ? new Date().toISOString() : null,
+          approvalStatus === 'approved' ? actor : null,
+          notes ? String(notes).trim() : null,
+          actor,
+        ]
+      );
+      const created = res.rows[0];
+      await auditLogsRepo.logChange({
+        entityType: 'comm_dlt_identity',
+        entityId: created.id,
+        action: 'dlt_identity_created',
+        changedBy: actor,
+        beforeState: null,
+        afterState: created,
+        ipAddress,
+      }, tx);
+      return created;
+    };
+    return client ? exec(client) : db.withTransaction(exec);
+  }
+
+  async function updateDltIdentity({
+    id,
+    brandName,
+    dltEntityId,
+    senderId,
+    telemarketerName,
+    telemarketerId,
+    peTmBindingStatus,
+    approvalStatus,
+    isEnabled,
+    notes,
+    actor = 'superadmin',
+    ipAddress = null,
+  }, client = null) {
+    const exec = async (tx) => {
+      const prevRes = await tx.query(`SELECT * FROM public.communication_dlt_identities WHERE id = $1 FOR UPDATE`, [id]);
+      const prev = prevRes.rows[0];
+      if (!prev) throw createHttpError('DLT Business Identity not found', 404, 'NOT_FOUND');
+
+      const nextApproval = approvalStatus || prev.approval_status;
+      const updRes = await tx.query(
+        `UPDATE public.communication_dlt_identities
+         SET brand_name = $2,
+             dlt_entity_id = $3,
+             sender_id = $4,
+             telemarketer_name = $5,
+             telemarketer_id = $6,
+             pe_tm_binding_status = $7,
+             approval_status = $8::varchar(30),
+             is_enabled = $9,
+             notes = $10,
+             verified_at = CASE WHEN $8::varchar(30) = 'approved' AND verified_at IS NULL THEN CURRENT_TIMESTAMP ELSE verified_at END,
+             verified_by = CASE WHEN $8::varchar(30) = 'approved' AND verified_by IS NULL THEN $11::varchar(100) ELSE verified_by END,
+             updated_by = $11::varchar(100),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [
+          id,
+          brandName !== undefined ? String(brandName).trim() : prev.brand_name,
+          dltEntityId !== undefined ? String(dltEntityId).trim() : prev.dlt_entity_id,
+          senderId !== undefined ? String(senderId).trim().toUpperCase() : prev.sender_id,
+          telemarketerName !== undefined ? (telemarketerName ? String(telemarketerName).trim() : null) : prev.telemarketer_name,
+          telemarketerId !== undefined ? (telemarketerId ? String(telemarketerId).trim() : null) : prev.telemarketer_id,
+          peTmBindingStatus || prev.pe_tm_binding_status,
+          nextApproval,
+          isEnabled !== undefined ? Boolean(isEnabled) : prev.is_enabled,
+          notes !== undefined ? (notes ? String(notes).trim() : null) : prev.notes,
+          actor,
+        ]
+      );
+      const updated = updRes.rows[0];
+      await auditLogsRepo.logChange({
+        entityType: 'comm_dlt_identity',
+        entityId: id,
+        action: 'dlt_identity_updated',
+        changedBy: actor,
+        beforeState: prev,
+        afterState: updated,
+        ipAddress,
+      }, tx);
+      return updated;
+    };
+    return client ? exec(client) : db.withTransaction(exec);
+  }
+
+  async function updateTemplateDltMetadata({
+    id,
+    dltTemplateId,
+    localEnabled,
+    dltVerificationStatus,
+    templateCategory,
+    description,
+    actor = 'superadmin',
+    ipAddress = null,
+  }, client = null) {
+    const exec = async (tx) => {
+      const prevRes = await tx.query(`SELECT * FROM public.communication_templates WHERE id = $1 FOR UPDATE`, [id]);
+      const prev = prevRes.rows[0];
+      if (!prev) throw createHttpError('Template not found', 404, 'NOT_FOUND');
+
+      const nextVerif = dltVerificationStatus && ['unverified', 'pending', 'verified', 'rejected'].includes(dltVerificationStatus)
+        ? dltVerificationStatus
+        : prev.dlt_verification_status;
+
+      const updRes = await tx.query(
+        `UPDATE public.communication_templates
+         SET dlt_template_id = $2,
+             local_enabled = $3,
+             dlt_verification_status = $4::varchar(30),
+             dlt_verified_at = CASE WHEN $4::varchar(30) = 'verified' AND dlt_verified_at IS NULL THEN CURRENT_TIMESTAMP ELSE dlt_verified_at END,
+             template_category = $5,
+             description = $6,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [
+          id,
+          dltTemplateId !== undefined ? (dltTemplateId ? String(dltTemplateId).trim() : null) : prev.dlt_template_id,
+          localEnabled !== undefined ? Boolean(localEnabled) : prev.local_enabled,
+          nextVerif,
+          templateCategory !== undefined ? (templateCategory ? String(templateCategory).trim() : null) : prev.template_category,
+          description !== undefined ? (description ? String(description).trim() : null) : prev.description,
+        ]
+      );
+      const updated = updRes.rows[0];
+      await auditLogsRepo.logChange({
+        entityType: 'comm_template',
+        entityId: id,
+        action: 'template_dlt_metadata_updated',
+        changedBy: actor,
+        beforeState: prev,
+        afterState: updated,
+        ipAddress,
+      }, tx);
+      return updated;
+    };
+    return client ? exec(client) : db.withTransaction(exec);
+  }
+
+  async function recordTemplateTestResult({ id, status, note = null }, client = null) {
+    const runner = client || db;
+    const safeStatus = ['untested', 'accepted', 'delivered', 'failed'].includes(status) ? status : 'failed';
+    const res = await runner.query(
+      `UPDATE public.communication_templates
+       SET last_test_at = CURRENT_TIMESTAMP,
+           last_test_status = $2,
+           last_test_note = $3,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1
+       RETURNING *`,
+      [id, safeStatus, note ? String(note).slice(0, 300) : null]
+    );
+    return res.rows[0] || null;
+  }
+
   return {
     listMessageTypes,
     getMessageType,
@@ -1877,6 +2308,17 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
     getApprovedTemplate,
     createTemplateVersion,
     updateTemplateApproval,
+    updateTemplateDltMetadata,
+    recordTemplateTestResult,
+    listProviderConfigs,
+    getProviderConfig,
+    updateProviderConfig,
+    updateProviderWallet,
+    recordProviderConnectionTest,
+    listDltIdentities,
+    getDltIdentityById,
+    createDltIdentity,
+    updateDltIdentity,
     getPreference,
     listPreferences,
     upsertPreference,

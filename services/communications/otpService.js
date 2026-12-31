@@ -71,6 +71,7 @@ function createOtpService({
     cityId = null,
     recipientType = 'customer',
     recipientId = null,
+    recipientName = null,
     email = null,
     language = 'en',
     clientIp = 'unknown',
@@ -198,10 +199,12 @@ function createOtpService({
       recipient: {
         partyType: recipientType,
         partyId: recipientId,
+        name: recipientName ? String(recipientName).trim().slice(0, 30) : 'Customer',
         phone: cleanMobile,
         email: email || null,
       },
       variables: {
+        recipientName: recipientName ? String(recipientName).trim().slice(0, 30) : 'Customer',
         otp: otpPlain,
         expiryMinutes: Math.max(1, Math.round(policy.expirySeconds / 60)),
       },

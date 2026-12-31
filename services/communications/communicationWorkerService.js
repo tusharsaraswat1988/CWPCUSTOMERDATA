@@ -222,6 +222,7 @@ function createCommunicationWorkerService({
         body: decrypted.body || '',
         metadata: decrypted.metadata || {},
         whatsappTemplate: decrypted.whatsappTemplate || null,
+        smsDlt: decrypted.smsDlt || null,
       });
 
       const receiptWaitSeconds = getReceiptWaitSeconds(claimedMsg, env);

@@ -34,6 +34,7 @@ function createAdapterRegistry({ env = process.env, overrides = {} } = {}) {
       return defaultMocks[channel] || null;
     }
     if (channel === 'whatsapp' && providerKeyOverride === 'whatsapp_bsp') return liveAdapters.whatsapp;
+    if (channel === 'sms' && (providerKeyOverride === 'fast2sms' || providerKeyOverride === 'sms_dlt')) return liveAdapters.sms;
     if (cfg.core.mockMode) {
       return defaultMocks[channel] || null;
     }
@@ -54,7 +55,7 @@ function createAdapterRegistry({ env = process.env, overrides = {} } = {}) {
     if (channel === 'whatsapp' && commEnvConfig.isSupportedWhatsappProvider(commEnvConfig.readCommEnvConfig(env).whatsapp.provider)) return liveAdapters.whatsapp;
     if (channel === 'email' && providerHint === 'resend') return liveAdapters.email;
     if (channel === 'whatsapp' && (providerHint === 'whatsapp_bsp' || (!providerHint && commEnvConfig.isSupportedWhatsappProvider(commEnvConfig.readCommEnvConfig(env).whatsapp.provider)))) return liveAdapters.whatsapp;
-    if (channel === 'sms' && providerHint === 'sms_dlt') return liveAdapters.sms;
+    if (channel === 'sms' && (providerHint === 'sms_dlt' || providerHint === 'fast2sms')) return liveAdapters.sms;
     return resolveAdapter(channel);
   }
 

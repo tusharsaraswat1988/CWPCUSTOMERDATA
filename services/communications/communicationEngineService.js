@@ -17,6 +17,7 @@ const outboxService = require('../outboxService');
 const commCrypto = require('./commCrypto');
 const consentPolicy = require('./consentPolicy');
 const templateRenderService = require('./templateRenderService');
+const dltVariableMapper = require('./dltVariableMapper');
 const { createAdapterRegistry } = require('./adapters/adapterRegistry');
 const commEnvConfig = require('../../lib/commEnvConfig');
 const requestContext = require('../../lib/requestContext');
@@ -197,15 +198,57 @@ function createCommunicationEngineService({
           whatsappTemplate = { name: tpl.provider_template_id, language: tpl.language || resolvedLang, parameters: keys.map(k => String(variables[k])) };
         }
       }
-      const encryptedPayload = consentCheck.eligible
+
+      // Build dynamic Fast2SMS / DLT positional payload from DB template + identity (no hardcoded IDs!)
+      let smsDlt = null;
+      let dltValidationFailed = null;
+      let finalRenderedBody = rendered.body;
+      if (channel === 'sms' && tpl && tpl.provider_template_id && Array.isArray(tpl.variable_mappings) && tpl.variable_mappings.length > 0) {
+        const dltResult = dltVariableMapper.resolveDltVariables({
+          variableMappings: tpl.variable_mappings,
+          variables: {
+            ...variables,
+            'recipient.name': variables.recipientName || variables.customerName || recipient.name || undefined,
+            'otp.code': variables.otp || variables.otpCode || undefined,
+            'otp.expiry_minutes': variables.expiryMinutes || undefined,
+          },
+          bodyTemplate: tpl.body_template,
+          separator: '|',
+          strictSecurityFail: msgTypeRec.message_category === 'security_otp' || msgTypeRec.is_security_critical,
+        });
+        if (!dltResult.ok) {
+          dltValidationFailed = `dlt_variable_error: ${dltResult.errors.join('; ')}`;
+        } else if (!tpl.dlt_sender_id || !tpl.dlt_identity_enabled || tpl.dlt_identity_approval_status !== 'approved') {
+          dltValidationFailed = 'dlt_identity_inactive_or_unapproved';
+        } else {
+          finalRenderedBody = dltResult.renderedBody;
+          smsDlt = {
+            providerKey: tpl.provider_key || 'fast2sms',
+            senderId: tpl.dlt_sender_id,
+            messageId: String(tpl.provider_template_id),
+            dltEntityId: tpl.dlt_entity_id || null,
+            dltTemplateId: tpl.dlt_template_id || null,
+            variablesValues: dltResult.variablesValues,
+            flash: '0',
+          };
+        }
+      }
+
+      const isEligible = consentCheck.eligible && !dltValidationFailed;
+      const resolvedSuppressionReason = !consentCheck.eligible
+        ? consentCheck.reason
+        : dltValidationFailed;
+
+      const encryptedPayload = isEligible
         ? commCrypto.encryptPayload({
             destinationAddress: destAddr,
             subject: rendered.subject,
-            body: rendered.body,
+            body: finalRenderedBody,
             metadata: metadata || {},
             templateKey: tpl?.template_key || null,
             providerTemplateId: tpl?.provider_template_id || null,
             whatsappTemplate,
+            smsDlt,
             dltTemplateId: tpl?.dlt_template_id || null,
           })
         : null;
@@ -228,6 +271,8 @@ function createCommunicationEngineService({
           variables: redactedVars,
           metadata: commCrypto.redactPayload(metadata),
           templateKey: tpl?.template_key || null,
+          senderId: smsDlt?.senderId || null,
+          providerTemplateId: smsDlt?.messageId || null,
         },
         businessUnitId,
         cityId,
@@ -237,9 +282,9 @@ function createCommunicationEngineService({
         linkedEntityType,
         linkedEntityId,
         correlationId: corrId,
-        status: consentCheck.eligible ? 'queued' : 'suppressed',
+        status: isEligible ? 'queued' : 'suppressed',
         retryBudget: enforcedRetryBudget,
-        suppressionReason: consentCheck.eligible ? null : consentCheck.reason,
+        suppressionReason: isEligible ? null : resolvedSuppressionReason,
         actor,
       }, runner);
 
