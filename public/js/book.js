@@ -38,6 +38,7 @@
       gpsRequest: 0,
       gpsBusy: false,
       operation: 0,
+      searchVersion: 0,
       busy: false,
     },
   };
@@ -613,6 +614,7 @@
     if (locInput && !locInput.value.trim() && state.map.confirmedPin.locality) {
       locInput.value = state.map.confirmedPin.locality;
     }
+    state.map.searchVersion += 1;
     $('enqMapPanel').hidden = true;
     updateMapFeedback('Exact map pin saved. You can change or remove it anytime.');
   }
@@ -620,6 +622,7 @@
   function removeConfirmedPin() {
     cancelGpsRequest();
     state.map.operation += 1;
+    state.map.searchVersion += 1;
     state.map.busy = false;
     state.map.confirmedPin = null;
     state.map.pendingPin = null;
@@ -641,6 +644,8 @@
     const box = $('enqMapSearchResults');
     const q = (input?.value || '').trim();
     if (!box || q.length < 3) return;
+    const version = ++state.map.searchVersion;
+    const current = () => version === state.map.searchVersion && state.step === 3 && !$('enqMapPanel').hidden;
     box.replaceChildren();
     box.hidden = false;
     const loading = document.createElement('div');
@@ -650,6 +655,7 @@
     try {
       const res = await fetch(`/api/v1/public-enquiry/geocode?q=${encodeURIComponent(q)}`);
       const json = await res.json();
+      if (!current()) return;
       const results = Array.isArray(json?.data?.results) ? json.data.results : [];
       box.replaceChildren();
       if (!results.length) {
@@ -680,6 +686,7 @@
         box.appendChild(btn);
       });
     } catch {
+      if (!current()) return;
       box.replaceChildren();
       const err = document.createElement('div');
       err.className = 'enq-listbox-empty';
@@ -850,6 +857,7 @@
       closeListbox('enqLocalityListbox', 'enqLocalityInput');
       cancelGpsRequest();
       state.map.operation += 1;
+    state.map.searchVersion += 1;
       state.map.busy = false;
     }
     document.querySelectorAll('[data-enq-step]').forEach(el => {
@@ -1133,6 +1141,12 @@
       renderSuccess(json.data.enquiry);
     } catch {
       showBannerError('Network error. Your details are still on screen — please retry submitting.');
+      state.turnstileToken = '';
+      if (window.turnstile && state.turnstileWidgetId !== null) {
+        window.turnstile.reset(state.turnstileWidgetId);
+      } else {
+        await refreshConfig();
+      }
     } finally {
       state.submitting = false;
       form.removeAttribute('aria-busy');
@@ -1321,12 +1335,17 @@
     $('enqSkipMapBtn')?.addEventListener('click', () => {
       cancelGpsRequest();
       state.map.operation += 1;
+    state.map.searchVersion += 1;
       state.map.busy = false;
       state.map.pendingPin = null;
       state.map.detectedCity = null;
       $('enqCityMismatchBox').hidden = true;
       $('enqMapPanel').hidden = true;
       updateMapFeedback('');
+    });
+    $('enqMapSearchInput')?.addEventListener('input', () => {
+      state.map.searchVersion += 1;
+      $('enqMapSearchResults').hidden = true;
     });
     $('enqMapSearchBtn')?.addEventListener('click', runMapSearch);
     $('enqMapSearchInput')?.addEventListener('keydown', (e) => {
