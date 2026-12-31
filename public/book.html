@@ -9,608 +9,424 @@
   <link rel="preload" as="font" type="font/woff2" href="/fonts/inter-latin-var.woff2" crossorigin>
   <link rel="preload" as="font" type="font/woff2" href="/fonts/manrope-latin-var.woff2" crossorigin>
   <link rel="stylesheet" href="/css/m3-tokens.css">
-  <link rel="stylesheet" href="/css/book.css?v=2.1.0">
+  <link rel="stylesheet" href="/css/book.css?v=3.0.0">
 </head>
 <body>
   <a href="#enquiryMain" class="skip-link">Skip to enquiry form</a>
 
-  <!-- Compact CWP Brand Header -->
-  <header class="enq-header">
-    <div class="enq-container enq-header-inner">
-      <a href="/" class="enq-brand-link" aria-label="CWP Detailers & Motors Home">
-        <img id="enqBrandLogo" src="/cwp-logo.png" alt="CWP Detailers & Motors" class="enq-brand-logo" width="132" height="40">
-      </a>
-      <div class="enq-header-actions">
-        <a id="enqHeaderPhone" href="tel:7054007733" class="enq-header-link" aria-label="Call CWP Detailers">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
-          <span class="enq-header-phone-text">7054007733</span>
-          <span class="enq-header-phone-short" aria-hidden="true">Call</span>
+  <div class="enq-shell">
+    <!-- Minimal Compact Brand Header -->
+    <header class="enq-header">
+      <div class="enq-header-inner">
+        <a href="/" class="enq-brand-link" aria-label="CWP Detailers & Motors Home">
+          <img id="enqBrandLogo" src="/cwp-logo.png" alt="CWP Detailers & Motors" class="enq-brand-logo" width="96" height="28">
         </a>
-        <a href="/" class="enq-header-back">Home</a>
+        <a id="enqHeaderPhone" href="tel:7054007733" class="enq-header-phone" aria-label="Call CWP Detailers">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+          <span class="enq-header-phone-text">Contact us</span>
+        </a>
       </div>
-    </div>
-  </header>
+    </header>
 
-  <main id="enquiryMain" class="enq-main">
-    <div class="enq-container enq-layout">
-      <!-- Left Column: Brand Story & Visual Showcase (compact strip on mobile) -->
-      <aside class="enq-intro" aria-label="About CWP Service Enquiry">
-        <div class="enq-intro-copy">
-          <div class="enq-eyebrow">Doorstep Car &amp; Solar Care</div>
-          <h1 class="enq-title">Expert care.<br class="enq-br-desktop"> Right at your doorstep.</h1>
-          <p class="enq-subtitle">
-            Share your requirement in under a minute. Our team calls back with clear details and next steps.
-          </p>
-        </div>
-
-        <div class="enq-hero-media" aria-hidden="true">
-          <figure class="enq-hero-figure">
-            <picture>
-              <source type="image/webp" srcset="/images/book/car-care-480.webp 480w, /images/book/car-care-960.webp 960w" sizes="(min-width: 960px) 220px, 1px">
-              <img src="/images/book/car-care.jpg" alt="" class="enq-hero-img" width="480" height="270" loading="lazy" decoding="async">
-            </picture>
-            <figcaption>Car Care</figcaption>
-          </figure>
-          <figure class="enq-hero-figure">
-            <picture>
-              <source type="image/webp" srcset="/images/book/solar-care-480.webp 480w, /images/book/solar-care-960.webp 960w" sizes="(min-width: 960px) 220px, 1px">
-              <img src="/images/book/solar-care.jpg" alt="" class="enq-hero-img" width="480" height="270" loading="lazy" decoding="async">
-            </picture>
-            <figcaption>Solar Care</figcaption>
-          </figure>
-        </div>
-
-        <div class="enq-trust-strip">
-          <span class="enq-trust-pill">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
-            No payment required
-          </span>
-          <span class="enq-trust-pill">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
-            No slot commitment
-          </span>
-        </div>
-
-        <ul class="enq-highlights">
-          <li>
-            <span class="enq-highlight-icon" aria-hidden="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-            </span>
-            <span>Takes <strong>under 30 seconds</strong> — only service, name &amp; mobile required</span>
-          </li>
-          <li>
-            <span class="enq-highlight-icon" aria-hidden="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
-            </span>
-            <span>Currently serving <strong>Varanasi</strong> — register interest from any Indian city</span>
-          </li>
-          <li>
-            <span class="enq-highlight-icon" aria-hidden="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
-            </span>
-            <span>Treated soft-water cleaning for vehicles &amp; rooftop solar panels</span>
-          </li>
-        </ul>
-      </aside>
-
-      <!-- Right Column: 2-Step High-Conversion Enquiry Form Card -->
+    <main id="enquiryMain" class="enq-main">
       <section class="enq-card" aria-label="Service Enquiry Form">
         <form id="enquiryForm" novalidate>
-          <div class="enq-form-heading">
-            <div class="enq-heading-row">
-              <div>
-                <p class="enq-kicker">Service Enquiry</p>
-                <h2>Request a callback</h2>
-              </div>
-              <span class="enq-time-badge">~30 sec</span>
-            </div>
-            <p class="enq-heading-sub">Only service, name and mobile number are required.</p>
-          </div>
-
-          <!-- Honeypot (hidden from humans & assistive tech) -->
+          <!-- Honeypot -->
           <div class="enq-hp" aria-hidden="true">
             <label for="enqWebsite">Website</label>
             <input type="text" id="enqWebsite" name="website" tabindex="-1" autocomplete="off">
           </div>
 
+          <div class="enq-heading">
+            <h1 class="enq-title">Request a service</h1>
+            <p class="enq-subtitle">Professional doorstep car &amp; solar care.</p>
+          </div>
+
           <!-- Global Alert Banner -->
           <div id="formErrorBanner" tabindex="-1" class="enq-banner enq-banner-error" role="alert" aria-live="assertive" hidden></div>
 
-          <!-- 2-Step Progress Indicator -->
-          <div id="enqJourney" class="enq-journey" hidden>
-            <ol class="enq-progress" aria-label="Enquiry progress">
-              <li data-enq-progress="1" aria-current="step">
-                <span class="enq-progress-num">1</span>
-                <span class="enq-progress-label"><span class="enq-label-full">Service &amp; Contact</span><span class="enq-label-short">Details</span></span>
-              </li>
-              <li data-enq-progress="2">
-                <span class="enq-progress-num">2</span>
-                <span class="enq-progress-label"><span class="enq-label-full">Location &amp; Submit</span><span class="enq-label-short">Location</span></span>
-              </li>
-            </ol>
-            <p id="enqStepStatus" class="enq-sr-only" role="status" aria-live="polite"></p>
+          <!-- Service Selection: ALWAYS 1 horizontal row of 3 equal cards (320px–1440px) -->
+          <fieldset class="enq-group" id="serviceCategoryFieldset">
+            <legend class="enq-label enq-label-legend">
+              Choose your service <span class="enq-req" aria-hidden="true">*</span>
+            </legend>
+            <div class="enq-service-row" role="radiogroup" aria-label="Service Category" aria-required="true" aria-describedby="errServiceChoice">
+              <label class="enq-service-tile" data-service="car">
+                <input type="radio" name="serviceChoice" value="car" class="enq-sr-only" required>
+                <svg class="enq-tile-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9L18 10l-2.3-4.6A2 2 0 0 0 13.9 4H10.1a2 2 0 0 0-1.8 1.4L6 10l-2.5 1.1C2.7 11.3 2 12.1 2 13v3c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>
+                <span class="enq-tile-label">Car Care</span>
+              </label>
+
+              <label class="enq-service-tile" data-service="solar">
+                <input type="radio" name="serviceChoice" value="solar" class="enq-sr-only" required>
+                <svg class="enq-tile-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+                <span class="enq-tile-label">Solar Care</span>
+              </label>
+
+              <label class="enq-service-tile" data-service="both">
+                <input type="radio" name="serviceChoice" value="both" class="enq-sr-only" required>
+                <svg class="enq-tile-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>
+                <span class="enq-tile-label">Both</span>
+              </label>
+            </div>
+            <p id="errServiceChoice" class="enq-field-error" role="alert" hidden></p>
+          </fieldset>
+
+          <!-- Conditional Inline Controls (No decorative sub-card boxes) -->
+          <div class="enq-group enq-cond-group" id="carFieldsSection" hidden>
+            <div class="enq-label-row">
+              <span class="enq-label" id="seaterGroupLabel">Vehicle seating</span>
+              <span class="enq-opt-text">Optional</span>
+            </div>
+            <div class="enq-seg-row" role="radiogroup" aria-labelledby="seaterGroupLabel">
+              <label class="enq-seg-pill">
+                <input type="radio" name="seaterType" value="5_seater" class="enq-sr-only">
+                <span>5 Seater</span>
+              </label>
+              <label class="enq-seg-pill">
+                <input type="radio" name="seaterType" value="5_plus_seater" class="enq-sr-only">
+                <span>5+ Seater</span>
+              </label>
+              <label class="enq-seg-pill">
+                <input type="radio" name="seaterType" value="not_sure" class="enq-sr-only">
+                <span>Not sure</span>
+              </label>
+            </div>
           </div>
 
-          <!-- ===============================================================
-               STEP 1: Service Selection + Conditional Details + Required Contact
-               =============================================================== -->
-          <div class="enq-step" data-enq-step="1">
-            <fieldset class="enq-section" id="serviceCategoryFieldset">
-              <legend class="enq-legend">
-                Choose your service <span class="enq-req" aria-hidden="true">*</span>
-              </legend>
-              <div class="enq-service-grid" role="radiogroup" aria-label="Service Category" aria-required="true" aria-describedby="errServiceChoice">
-                <label class="enq-service-card" data-service="car">
-                  <input type="radio" name="serviceChoice" value="car" class="enq-sr-only" required>
-                  <span class="enq-service-media" aria-hidden="true">
-                    <picture>
-                      <source type="image/webp" srcset="/images/book/car-care-480.webp 480w, /images/book/car-care-960.webp 960w" sizes="(min-width: 620px) 240px, 96px">
-                      <img src="/images/book/car-care.jpg" alt="" class="enq-service-img" width="320" height="180" loading="eager" fetchpriority="high" decoding="async">
-                    </picture>
-                  </span>
-                  <span class="enq-service-copy">
-                    <span class="enq-service-title">Car Care</span>
-                    <span class="enq-service-desc">Doorstep wash &amp; detailing</span>
-                  </span>
-                  <span class="enq-service-check" aria-hidden="true"></span>
-                </label>
-
-                <label class="enq-service-card" data-service="solar">
-                  <input type="radio" name="serviceChoice" value="solar" class="enq-sr-only" required>
-                  <span class="enq-service-media" aria-hidden="true">
-                    <picture>
-                      <source type="image/webp" srcset="/images/book/solar-care-480.webp 480w, /images/book/solar-care-960.webp 960w" sizes="(min-width: 620px) 240px, 96px">
-                      <img src="/images/book/solar-care.jpg" alt="" class="enq-service-img" width="320" height="180" loading="eager" decoding="async">
-                    </picture>
-                  </span>
-                  <span class="enq-service-copy">
-                    <span class="enq-service-title">Solar Care</span>
-                    <span class="enq-service-desc">Rooftop panel cleaning</span>
-                  </span>
-                  <span class="enq-service-check" aria-hidden="true"></span>
-                </label>
-
-                <label class="enq-service-card" data-service="both">
-                  <input type="radio" name="serviceChoice" value="both" class="enq-sr-only" required>
-                  <span class="enq-service-media" aria-hidden="true">
-                    <picture>
-                      <source type="image/webp" srcset="/images/book/both-care-480.webp 480w, /images/book/both-care-960.webp 960w" sizes="(min-width: 620px) 240px, 96px">
-                      <img src="/images/book/both-care.jpg" alt="" class="enq-service-img" width="320" height="180" loading="eager" decoding="async">
-                    </picture>
-                  </span>
-                  <span class="enq-service-copy">
-                    <span class="enq-service-title-row">
-                      <span class="enq-service-title">Both — Car &amp; Solar</span>
-                    </span>
-                    <span class="enq-service-desc">Combined home visit</span>
-                  </span>
-                  <span class="enq-service-check" aria-hidden="true"></span>
-                </label>
+          <div class="enq-group enq-cond-group" id="solarFieldsSection" hidden>
+            <div class="enq-label-row">
+              <span class="enq-label">Solar details</span>
+              <span class="enq-opt-text">Optional</span>
+            </div>
+            <div class="enq-grid-2">
+              <div class="enq-field">
+                <label class="enq-sr-only" for="enqPanelCount">Solar panels</label>
+                <input
+                  type="number"
+                  id="enqPanelCount"
+                  aria-describedby="errPanelCount"
+                  name="panelCount"
+                  class="enq-input"
+                  inputmode="numeric"
+                  min="1"
+                  max="100000"
+                  step="1"
+                  enterkeyhint="next"
+                  placeholder="Panels (e.g. 12)"
+                >
+                <p id="errPanelCount" class="enq-field-error" role="alert" hidden></p>
               </div>
-              <p id="errServiceChoice" class="enq-field-error" role="alert" hidden></p>
-            </fieldset>
 
-            <!-- Conditional Service-Specific Details (calm, visually light) -->
-            <div class="enq-section enq-subcard" id="carFieldsSection" role="group" aria-labelledby="carFieldsHeading" hidden>
-              <div class="enq-subcard-legend" id="carFieldsHeading">Car details <span class="enq-opt">Optional</span></div>
-              <div class="enq-grid-2">
-                <div class="enq-field">
-                  <span class="enq-label" id="seaterGroupLabel">Seating category</span>
-                  <div class="enq-pill-group" role="radiogroup" aria-labelledby="seaterGroupLabel">
-                    <label class="enq-pill">
-                      <input type="radio" name="seaterType" value="5_seater" class="enq-sr-only">
-                      <span>5-Seater</span>
-                    </label>
-                    <label class="enq-pill">
-                      <input type="radio" name="seaterType" value="5_plus_seater" class="enq-sr-only">
-                      <span>5+ Seater</span>
-                    </label>
-                    <label class="enq-pill">
-                      <input type="radio" name="seaterType" value="not_sure" class="enq-sr-only">
-                      <span>Not sure</span>
-                    </label>
-                  </div>
-                </div>
-
-                <div class="enq-field">
-                  <label class="enq-label" for="enqRegNo">
-                    Registration number <span class="enq-opt">Optional</span>
-                  </label>
-                  <input
-                    type="text"
-                    id="enqRegNo"
-                    name="registrationNo"
-                    class="enq-input"
-                    autocapitalize="characters"
-                    spellcheck="false"
-                    enterkeyhint="next"
-                    maxlength="32"
-                    placeholder="e.g. UP 65 AB 1234"
-                  >
-                </div>
+              <div class="enq-field">
+                <label class="enq-sr-only" for="enqKwLoad">Capacity (kW)</label>
+                <input
+                  type="number"
+                  id="enqKwLoad"
+                  aria-describedby="errKwLoad"
+                  name="kwLoad"
+                  class="enq-input"
+                  inputmode="decimal"
+                  min="0.1"
+                  max="100000"
+                  step="0.1"
+                  enterkeyhint="next"
+                  placeholder="Capacity kW (5.5)"
+                >
+                <p id="errKwLoad" class="enq-field-error" role="alert" hidden></p>
               </div>
             </div>
-
-            <div class="enq-section enq-subcard" id="solarFieldsSection" role="group" aria-labelledby="solarFieldsHeading" hidden>
-              <div class="enq-subcard-legend" id="solarFieldsHeading">Solar system details <span class="enq-opt">Optional</span></div>
-              <div class="enq-grid-2">
-                <div class="enq-field">
-                  <label class="enq-label" for="enqPanelCount">
-                    Number of panels <span class="enq-opt">Optional</span>
-                  </label>
-                  <input
-                    type="number"
-                    id="enqPanelCount"
-                    aria-describedby="errPanelCount"
-                    name="panelCount"
-                    class="enq-input"
-                    inputmode="numeric"
-                    min="1"
-                    max="100000"
-                    step="1"
-                    enterkeyhint="next"
-                    placeholder="e.g. 12"
-                  >
-                  <p id="errPanelCount" class="enq-field-error" role="alert" hidden></p>
-                </div>
-
-                <div class="enq-field">
-                  <label class="enq-label" for="enqKwLoad">
-                    Installed capacity (kW) <span class="enq-opt">Optional</span>
-                  </label>
-                  <input
-                    type="number"
-                    id="enqKwLoad"
-                    aria-describedby="errKwLoad"
-                    name="kwLoad"
-                    class="enq-input"
-                    inputmode="decimal"
-                    min="0.1"
-                    max="100000"
-                    step="0.1"
-                    enterkeyhint="next"
-                    placeholder="e.g. 5.5"
-                  >
-                  <p id="errKwLoad" class="enq-field-error" role="alert" hidden></p>
-                </div>
-              </div>
-            </div>
-
-            <!-- Required Contact Fields right in Step 1 -->
-            <fieldset class="enq-section enq-section-last">
-              <legend class="enq-legend">Your contact details</legend>
-              <div class="enq-grid-2">
-                <div class="enq-field">
-                  <label class="enq-label" for="enqName">
-                    Full Name <span class="enq-req" aria-hidden="true">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    id="enqName"
-                    aria-describedby="errName"
-                    name="name"
-                    class="enq-input"
-                    autocomplete="name"
-                    enterkeyhint="next"
-                    maxlength="120"
-                    placeholder="e.g. Rahul Sharma"
-                    required
-                  >
-                  <p id="errName" class="enq-field-error" role="alert" hidden></p>
-                </div>
-
-                <div class="enq-field">
-                  <label class="enq-label" for="enqPhone">
-                    Mobile Number <span class="enq-req" aria-hidden="true">*</span>
-                  </label>
-                  <div class="enq-phone-wrap">
-                    <span class="enq-phone-prefix" aria-hidden="true">+91</span>
-                    <input
-                      type="tel"
-                      id="enqPhone"
-                      aria-describedby="errPhone"
-                      name="phone"
-                      class="enq-input enq-phone-input"
-                      inputmode="tel"
-                      autocomplete="tel"
-                      enterkeyhint="next"
-                      maxlength="20"
-                      placeholder="98765 43210"
-                      required
-                    >
-                  </div>
-                  <p id="errPhone" class="enq-field-error" role="alert" hidden></p>
-                </div>
-              </div>
-            </fieldset>
           </div>
 
-          <!-- ===============================================================
-               STEP 2: City (primary) + Optional Details + Captcha + Submit
-               =============================================================== -->
-          <div class="enq-step" data-enq-step="2" hidden>
-            <fieldset class="enq-section">
-              <legend class="enq-legend">Location &amp; contact preference</legend>
-              <p class="enq-hint">Everything on this step is optional — you can submit right away or add details below.</p>
+          <hr class="enq-divider" aria-hidden="true">
 
+          <!-- Primary Required Contact Fields -->
+          <div class="enq-field">
+            <label class="enq-label" for="enqName">Full name <span class="enq-req" aria-hidden="true">*</span></label>
+            <input
+              type="text"
+              id="enqName"
+              aria-describedby="errName"
+              name="name"
+              class="enq-input"
+              autocomplete="name"
+              enterkeyhint="next"
+              maxlength="120"
+              placeholder="Enter your name"
+              required
+            >
+            <p id="errName" class="enq-field-error" role="alert" hidden></p>
+          </div>
+
+          <div class="enq-field">
+            <label class="enq-label" for="enqPhone">Mobile number <span class="enq-req" aria-hidden="true">*</span></label>
+            <div class="enq-phone-wrap">
+              <span class="enq-phone-prefix" aria-hidden="true">+91</span>
+              <input
+                type="tel"
+                id="enqPhone"
+                aria-describedby="errPhone"
+                name="phone"
+                class="enq-input enq-phone-input"
+                inputmode="tel"
+                autocomplete="tel"
+                enterkeyhint="next"
+                maxlength="20"
+                placeholder="Mobile number"
+                required
+              >
+            </div>
+            <p id="errPhone" class="enq-field-error" role="alert" hidden></p>
+          </div>
+
+          <!-- Primary Optional City Field -->
+          <div class="enq-field">
+            <label class="enq-label" for="enqCityInput">City <span class="enq-opt-dot">· Optional</span></label>
+            <div class="enq-combo-wrap">
+              <svg class="enq-input-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+              <input
+                type="text"
+                id="enqCityInput"
+                aria-describedby="errCity"
+                class="enq-input enq-combo-input"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded="false"
+                aria-controls="enqCityListbox"
+                aria-activedescendant=""
+                autocomplete="off"
+                enterkeyhint="done"
+                placeholder="Search city (e.g. Varanasi)"
+              >
+              <button
+                type="button"
+                id="enqCityClearBtn"
+                class="enq-clear-btn"
+                aria-label="Clear city"
+                hidden
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+              </button>
+              <ul id="enqCityListbox" class="enq-listbox" role="listbox" aria-label="City suggestions" hidden></ul>
+            </div>
+            <p id="enqCityStatus" class="enq-coverage-note" role="status" aria-live="polite" hidden></p>
+            <p id="errCity" class="enq-field-error" role="alert" hidden></p>
+          </div>
+
+          <!-- Single Lightweight Collapsible Disclosure for All Optional Details -->
+          <details class="enq-more" id="enqMoreDetails">
+            <summary class="enq-more-summary">
+              <span class="enq-more-trigger">
+                <svg class="enq-more-plus" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/></svg>
+                Add more details (optional)
+              </span>
+              <svg class="enq-more-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+
+            <div class="enq-more-body">
+              <!-- Conditional Registration No (shown when Car or Both) -->
+              <div class="enq-field" id="enqRegNoWrap" hidden>
+                <label class="enq-label" for="enqRegNo">Vehicle registration no.</label>
+                <input
+                  type="text"
+                  id="enqRegNo"
+                  name="registrationNo"
+                  class="enq-input"
+                  autocapitalize="characters"
+                  spellcheck="false"
+                  enterkeyhint="next"
+                  maxlength="32"
+                  placeholder="e.g. UP 65 AB 1234"
+                >
+              </div>
+
+              <!-- Email -->
+              <div class="enq-field">
+                <label class="enq-label" for="enqEmail">Email address</label>
+                <input
+                  type="email"
+                  id="enqEmail"
+                  aria-describedby="errEmail"
+                  name="email"
+                  class="enq-input"
+                  inputmode="email"
+                  autocomplete="email"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  enterkeyhint="next"
+                  maxlength="254"
+                  placeholder="e.g. rahul@example.com"
+                >
+                <p id="errEmail" class="enq-field-error" role="alert" hidden></p>
+              </div>
+
+              <!-- Area / Locality & House Address -->
               <div class="enq-grid-2">
-                <!-- Primary Location Control: City Autocomplete -->
                 <div class="enq-field">
-                  <label class="enq-label" for="enqCityInput">City <span class="enq-opt">Optional</span></label>
+                  <label class="enq-label" for="enqLocalityInput">Area / locality</label>
                   <div class="enq-combo-wrap">
                     <input
                       type="text"
-                      id="enqCityInput"
-                      aria-describedby="errCity"
-                      class="enq-input enq-combo-input"
+                      id="enqLocalityInput"
                       role="combobox"
-                      aria-autocomplete="list"
-                      aria-expanded="false"
-                      aria-controls="enqCityListbox"
                       aria-activedescendant=""
+                      name="locality"
+                      class="enq-input"
                       autocomplete="off"
                       enterkeyhint="next"
-                      placeholder="Search city (e.g. Varanasi)"
+                      maxlength="160"
+                      placeholder="e.g. Sigra"
+                      aria-autocomplete="list"
+                      aria-controls="enqLocalityListbox"
+                      aria-expanded="false"
                     >
-                    <button
-                      type="button"
-                      id="enqCityClearBtn"
-                      class="enq-clear-btn"
-                      aria-label="Clear city"
-                      hidden
-                    >
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
-                    </button>
-                    <ul id="enqCityListbox" class="enq-listbox" role="listbox" aria-label="City suggestions" hidden></ul>
+                    <ul id="enqLocalityListbox" class="enq-listbox" role="listbox" aria-label="Locality suggestions" hidden></ul>
                   </div>
-                  <p id="enqCityStatus" class="enq-coverage-note" role="status" aria-live="polite" hidden></p>
-                  <p id="errCity" class="enq-field-error" role="alert" hidden></p>
                 </div>
 
-                <!-- Optional Email -->
                 <div class="enq-field">
-                  <label class="enq-label" for="enqEmail">
-                    Email Address <span class="enq-opt">Optional</span>
-                  </label>
+                  <label class="enq-label" for="enqAddressLine">Street / house no.</label>
                   <input
-                    type="email"
-                    id="enqEmail"
-                    aria-describedby="errEmail"
-                    name="email"
+                    type="text"
+                    id="enqAddressLine"
+                    name="addressLine"
                     class="enq-input"
-                    inputmode="email"
-                    autocomplete="email"
-                    autocapitalize="none"
-                    spellcheck="false"
+                    autocomplete="street-address"
                     enterkeyhint="next"
-                    maxlength="254"
-                    placeholder="e.g. rahul@example.com"
+                    maxlength="500"
+                    placeholder="e.g. House 14"
                   >
-                  <p id="errEmail" class="enq-field-error" role="alert" hidden></p>
                 </div>
               </div>
 
-              <!-- Collapsible Address & Map Pin (Supportive, Secondary) -->
-              <details class="enq-disclosure enq-mt-md" id="enqAddressDisclosure">
-                <summary class="enq-disclosure-summary">
-                  <span class="enq-disclosure-title">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
-                    Add address or map pin
-                    <span class="enq-opt">Optional</span>
-                  </span>
-                  <svg class="enq-disclosure-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                </summary>
-                <div class="enq-disclosure-body">
-                  <div class="enq-grid-2">
-                    <div class="enq-field">
-                      <label class="enq-label" for="enqLocalityInput">
-                        Area / Locality <span class="enq-opt">Optional</span>
-                      </label>
-                      <div class="enq-combo-wrap">
-                        <input
-                          type="text"
-                          id="enqLocalityInput"
-                          role="combobox"
-                          aria-activedescendant=""
-                          name="locality"
-                          class="enq-input"
-                          autocomplete="off"
-                          enterkeyhint="next"
-                          maxlength="160"
-                          placeholder="e.g. Sigra, Mahmoorganj"
-                          aria-autocomplete="list"
-                          aria-controls="enqLocalityListbox"
-                          aria-expanded="false"
-                        >
-                        <ul id="enqLocalityListbox" class="enq-listbox" role="listbox" aria-label="Locality suggestions" hidden></ul>
-                      </div>
-                    </div>
-
-                    <div class="enq-field">
-                      <label class="enq-label" for="enqAddressLine">
-                        House / Street Address <span class="enq-opt">Optional</span>
-                      </label>
-                      <input
-                        type="text"
-                        id="enqAddressLine"
-                        name="addressLine"
-                        class="enq-input"
-                        autocomplete="street-address"
-                        enterkeyhint="next"
-                        maxlength="500"
-                        placeholder="e.g. House 14, Annapurna Nagar"
-                      >
-                    </div>
+              <!-- Compact Supportive Map Pin Controls -->
+              <div class="enq-map-box">
+                <div class="enq-map-summary" id="enqMapSummary">
+                  <div class="enq-map-summary-text">
+                    <span class="enq-map-summary-title">Map pin</span>
+                    <span id="enqLocationSummaryLabel" class="enq-map-summary-sub">No pin selected</span>
                   </div>
-
-                  <!-- Supportive Map Pin Controls -->
-                  <div class="enq-map-box enq-mt-sm">
-                    <div class="enq-map-summary" id="enqMapSummary">
-                      <div class="enq-map-summary-text">
-                        <span class="enq-map-summary-title">Map pin <span class="enq-opt">Optional</span></span>
-                        <span id="enqLocationSummaryLabel" class="enq-map-summary-sub">No pin selected</span>
-                      </div>
-                      <div class="enq-map-actions">
-                        <button type="button" id="enqOpenMapBtn" class="enq-btn-secondary enq-btn-sm">Pin on Map</button>
-                        <button type="button" id="enqUseGpsBtn" class="enq-btn-ghost enq-btn-sm enq-btn-bordered">Use My Location</button>
-                        <button type="button" id="enqRemovePinBtn" class="enq-btn-ghost enq-btn-sm" hidden>Remove</button>
-                      </div>
-                    </div>
-
-                    <!-- Lazy Interactive Map Picker Drawer (inline, no overlay) -->
-                    <div id="enqMapPanel" class="enq-map-panel" hidden>
-                      <div class="enq-map-search-row">
-                        <input
-                          type="text"
-                          id="enqMapSearchInput"
-                          aria-label="Search address on map"
-                          class="enq-input enq-input-sm"
-                          placeholder="Search address or locality on map..."
-                          autocomplete="off"
-                        >
-                        <button type="button" id="enqMapSearchBtn" class="enq-btn-secondary enq-btn-sm">Search</button>
-                      </div>
-                      <div id="enqMapSearchResults" class="enq-map-search-results" hidden></div>
-                      <div class="enq-map-actions enq-mt-xs">
-                        <button type="button" id="enqRecenterMapBtn" class="enq-btn-ghost enq-btn-sm enq-btn-bordered">Recenter to My Location</button>
-                      </div>
-
-                      <div class="enq-map-canvas-wrap enq-mt-xs">
-                        <div id="enqMapCanvas" class="enq-map-canvas" role="application" aria-label="Interactive service location map"></div>
-                        <div id="enqMapFallback" class="enq-map-fallback" hidden>
-                          Interactive map is currently unavailable. You can still submit your enquiry using the address fields above.
-                        </div>
-                      </div>
-
-                      <div id="enqMapDetectedAddress" class="enq-map-detected" aria-live="polite"></div>
-
-                      <!-- City mismatch confirmation -->
-                      <div id="enqCityMismatchBox" class="enq-mismatch-box" hidden>
-                        <p id="enqCityMismatchText"></p>
-                        <div class="enq-mismatch-actions">
-                          <button type="button" id="enqUseDetectedCityBtn" class="enq-btn-secondary enq-btn-sm">Switch City</button>
-                          <button type="button" id="enqKeepSelectedCityBtn" class="enq-btn-ghost enq-btn-sm">Keep My Selected City</button>
-                        </div>
-                      </div>
-
-                      <div class="enq-map-footer">
-                        <button type="button" id="enqConfirmPinBtn" class="enq-btn-primary enq-btn-sm">Confirm Pin</button>
-                        <button type="button" id="enqSkipMapBtn" class="enq-btn-ghost enq-btn-sm">Close</button>
-                      </div>
-                    </div>
-                    <p id="enqMapFeedback" class="enq-map-feedback" role="status" aria-live="polite" hidden></p>
-                    <div id="enqGpsHelp" class="enq-map-detected enq-gps-help" hidden>
-                      <p>Android: enable Location in Quick Settings and allow browser access. iPhone: open Settings → Privacy &amp; Security → Location Services and allow access for your browser.</p>
-                      <button type="button" id="enqRetryGpsBtn" class="enq-btn-secondary enq-btn-sm">Try Again</button>
-                    </div>
+                  <div class="enq-map-actions">
+                    <button type="button" id="enqOpenMapBtn" class="enq-btn-secondary enq-btn-sm">Pin on Map</button>
+                    <button type="button" id="enqUseGpsBtn" class="enq-btn-secondary enq-btn-sm">Use My Location</button>
+                    <button type="button" id="enqRemovePinBtn" class="enq-btn-ghost enq-btn-sm" hidden>Remove</button>
                   </div>
                 </div>
-              </details>
 
-              <!-- Collapsible Source & Additional Notes (Visually De-emphasized) -->
-              <details class="enq-disclosure enq-mt-sm" id="enqNotesDisclosure">
-                <summary class="enq-disclosure-summary">
-                  <span class="enq-disclosure-title">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                    Notes or referral source
-                    <span class="enq-opt">Optional</span>
-                  </span>
-                  <svg class="enq-disclosure-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                </summary>
-                <div class="enq-disclosure-body">
-                  <div class="enq-field">
-                    <label class="enq-label" for="enqLeadSource">How did you hear about us? <span class="enq-opt">Optional</span></label>
-                    <select id="enqLeadSource" name="leadSource" class="enq-input enq-select">
-                      <option value="">Select source</option>
-                      <option value="website">Website</option>
-                      <option value="facebook">Facebook</option>
-                      <option value="instagram">Instagram</option>
-                      <option value="google">Google</option>
-                      <option value="justdial">Justdial</option>
-                      <option value="reference">Reference / Recommendation</option>
-                      <option value="other">Other</option>
-                    </select>
-                  </div>
-                  <div class="enq-field enq-mt-sm" id="enqOtherSourceWrap" hidden>
-                    <label class="enq-label" for="enqOtherSourceName">
-                      Please specify <span class="enq-opt">Optional</span>
-                    </label>
+                <div id="enqMapPanel" class="enq-map-panel" hidden>
+                  <div class="enq-map-search-row">
                     <input
                       type="text"
-                      id="enqOtherSourceName"
-                      name="otherSourceName"
+                      id="enqMapSearchInput"
+                      aria-label="Search address on map"
                       class="enq-input"
-                      maxlength="120"
+                      placeholder="Search address on map..."
                       autocomplete="off"
-                      placeholder="Where did you hear about us?"
                     >
+                    <button type="button" id="enqMapSearchBtn" class="enq-btn-secondary enq-btn-sm">Search</button>
                   </div>
-                  <div class="enq-field enq-mt-sm">
-                    <label class="enq-label" for="enqNotes">Additional requirements <span class="enq-opt">Optional</span></label>
-                    <textarea
-                      id="enqNotes"
-                      name="notes"
-                      class="enq-input enq-textarea"
-                      rows="3"
-                      maxlength="1000"
-                      placeholder="Specific requirements, preferred time to call, etc."
-                    ></textarea>
+                  <div id="enqMapSearchResults" class="enq-map-search-results" hidden></div>
+                  <div class="enq-map-actions enq-mt-xs">
+                    <button type="button" id="enqRecenterMapBtn" class="enq-btn-secondary enq-btn-sm">Recenter to My Location</button>
+                  </div>
+                  <div class="enq-map-canvas-wrap enq-mt-xs">
+                    <div id="enqMapCanvas" class="enq-map-canvas" role="application" aria-label="Interactive service location map"></div>
+                    <div id="enqMapFallback" class="enq-map-fallback" hidden>
+                      Interactive map unavailable. You can still submit using the address fields above.
+                    </div>
+                  </div>
+                  <div id="enqMapDetectedAddress" class="enq-map-detected" aria-live="polite"></div>
+                  <div id="enqCityMismatchBox" class="enq-mismatch-box" hidden>
+                    <p id="enqCityMismatchText"></p>
+                    <div class="enq-mismatch-actions">
+                      <button type="button" id="enqUseDetectedCityBtn" class="enq-btn-secondary enq-btn-sm">Switch City</button>
+                      <button type="button" id="enqKeepSelectedCityBtn" class="enq-btn-ghost enq-btn-sm">Keep My Selected City</button>
+                    </div>
+                  </div>
+                  <div class="enq-map-footer">
+                    <button type="button" id="enqConfirmPinBtn" class="enq-btn-primary enq-btn-sm">Confirm Pin</button>
+                    <button type="button" id="enqSkipMapBtn" class="enq-btn-ghost enq-btn-sm">Close</button>
                   </div>
                 </div>
-              </details>
-            </fieldset>
+                <p id="enqMapFeedback" class="enq-map-feedback" role="status" aria-live="polite" hidden></p>
+                <div id="enqGpsHelp" class="enq-map-detected enq-gps-help" hidden>
+                  <p>Enable Location in device settings and allow browser access, then tap Try Again.</p>
+                  <button type="button" id="enqRetryGpsBtn" class="enq-btn-secondary enq-btn-sm">Try Again</button>
+                </div>
+              </div>
 
-            <!-- Turnstile Container (cleanly framed so it never clips) -->
-            <div id="turnstileWidgetWrap" class="enq-turnstile-wrap">
-              <div id="turnstileWidget" class="enq-turnstile" hidden></div>
-            </div>
+              <!-- Referral Source -->
+              <div class="enq-field">
+                <label class="enq-label" for="enqLeadSource">How did you hear about us?</label>
+                <select id="enqLeadSource" name="leadSource" class="enq-input enq-select">
+                  <option value="">Select source</option>
+                  <option value="website">Website</option>
+                  <option value="facebook">Facebook</option>
+                  <option value="instagram">Instagram</option>
+                  <option value="google">Google</option>
+                  <option value="justdial">Justdial</option>
+                  <option value="reference">Reference / Recommendation</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+              <div class="enq-field" id="enqOtherSourceWrap" hidden>
+                <label class="enq-label" for="enqOtherSourceName">Please specify</label>
+                <input
+                  type="text"
+                  id="enqOtherSourceName"
+                  name="otherSourceName"
+                  class="enq-input"
+                  maxlength="120"
+                  autocomplete="off"
+                  placeholder="Where did you hear about us?"
+                >
+              </div>
 
-            <!-- Reassurance & Primary Submit -->
-            <div class="enq-final-note">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-              <span>No payment is collected here. We'll call you back to discuss your requirement.</span>
+              <!-- Notes -->
+              <div class="enq-field">
+                <label class="enq-label" for="enqNotes">Additional notes</label>
+                <textarea
+                  id="enqNotes"
+                  name="notes"
+                  class="enq-input enq-textarea"
+                  rows="2"
+                  maxlength="1000"
+                  placeholder="Preferred time to call or specific requirements"
+                ></textarea>
+              </div>
             </div>
+          </details>
 
-            <div class="enq-submit-wrap">
-              <button type="submit" id="enqSubmitBtn" class="enq-btn-primary enq-btn-lg enq-btn-full">
-                Submit Service Enquiry
-              </button>
-              <p class="enq-privacy-note">
-                By submitting, you agree to our <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.
-                Your details are used solely to respond to this enquiry.
-              </p>
-            </div>
+          <!-- Cloudflare Turnstile (rendered only when configured) -->
+          <div id="turnstileWidgetWrap" class="enq-turnstile-wrap">
+            <div id="turnstileWidget" class="enq-turnstile" hidden></div>
           </div>
 
+          <!-- Primary Submit Action -->
+          <button type="submit" id="enqSubmitBtn" class="enq-btn-primary enq-btn-submit">
+            Submit enquiry
+          </button>
           <p id="enqSubmitStatus" class="enq-submit-status" role="status" aria-live="polite"></p>
-
-          <div id="enqStepNav" class="enq-step-nav" hidden>
-            <button type="button" id="enqBackBtn" class="enq-btn-ghost enq-btn-back">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-              Back
-            </button>
-            <button type="button" id="enqNextBtn" class="enq-btn-primary enq-btn-lg enq-btn-next">
-              Continue
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
-            </button>
-          </div>
+          <p class="enq-footnote">
+            No payment required. <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+          </p>
         </form>
 
-        <!-- DEDICATED SUCCESS STATE -->
+        <!-- Dedicated Success State -->
         <div id="enqSuccessView" class="enq-success" hidden role="status" aria-live="polite">
           <div class="enq-success-icon" aria-hidden="true">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
           </div>
           <h2 id="successTitle" tabindex="-1" class="enq-success-title">Enquiry received!</h2>
           <p id="successMessage" class="enq-success-msg">Our team will contact you to discuss your service requirements.</p>
 
           <dl class="enq-summary-list">
             <div>
-              <dt>Enquiry Reference</dt>
+              <dt>Reference</dt>
               <dd id="successRef" class="enq-ref-code">—</dd>
             </div>
             <div>
-              <dt>Service Category</dt>
+              <dt>Service</dt>
               <dd id="successService">—</dd>
             </div>
             <div id="successCityRow" hidden>
@@ -624,20 +440,17 @@
           </dl>
 
           <div class="enq-success-actions">
-            <a id="successWhatsappBtn" href="#" target="_blank" rel="noopener noreferrer" class="enq-btn-whatsapp enq-btn-lg enq-btn-full">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.816 9.816 0 0 0 12.04 2zm.01 1.67c2.2 0 4.26.86 5.82 2.41a8.17 8.17 0 0 1 2.41 5.83c0 4.54-3.7 8.24-8.24 8.24-1.42 0-2.82-.37-4.06-1.07l-.29-.17-3.02.79.81-2.95-.19-.3a8.196 8.196 0 0 1-1.26-4.33c0-4.54 3.7-8.24 8.24-8.24zm4.52 11.53c-.25-.13-1.47-.72-1.7-.81-.23-.08-.39-.13-.56.13-.17.25-.64.81-.79.97-.14.17-.29.19-.54.06-.25-.13-1.06-.39-2.02-1.25-.75-.67-1.26-1.5-1.41-1.75-.15-.25-.02-.39.11-.51.11-.11.25-.29.38-.44.12-.14.17-.25.25-.42.08-.17.04-.31-.02-.44-.06-.13-.56-1.35-.77-1.85-.2-.49-.41-.42-.56-.43h-.48c-.17 0-.44.06-.67.31-.23.25-.88.86-.88 2.1 0 1.24.9 2.44 1.03 2.61.13.17 1.77 2.7 4.29 3.79.6.26 1.07.41 1.43.53.6.19 1.15.16 1.58.1.48-.07 1.47-.6 1.68-1.18.21-.58.21-1.08.15-1.18-.07-.1-.23-.16-.48-.28z"/></svg>
-              Chat with us on WhatsApp
+            <a id="successWhatsappBtn" href="#" target="_blank" rel="noopener noreferrer" class="enq-btn-whatsapp enq-btn-submit">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.816 9.816 0 0 0 12.04 2zm.01 1.67c2.2 0 4.26.86 5.82 2.41a8.17 8.17 0 0 1 2.41 5.83c0 4.54-3.7 8.24-8.24 8.24-1.42 0-2.82-.37-4.06-1.07l-.29-.17-3.02.79.81-2.95-.19-.3a8.196 8.196 0 0 1-1.26-4.33c0-4.54 3.7-8.24 8.24-8.24zm4.52 11.53c-.25-.13-1.47-.72-1.7-.81-.23-.08-.39-.13-.56.13-.17.25-.64.81-.79.97-.14.17-.29.19-.54.06-.25-.13-1.06-.39-2.02-1.25-.75-.67-1.26-1.5-1.41-1.75-.15-.25-.02-.39.11-.51.11-.11.25-.29.38-.44.12-.14.17-.25.25-.42.08-.17.04-.31-.02-.44-.06-.13-.56-1.35-.77-1.85-.2-.49-.41-.42-.56-.43h-.48c-.17 0-.44.06-.67.31-.23.25-.88.86-.88 2.1 0 1.24.9 2.44 1.03 2.61.13.17 1.77 2.7 4.29 3.79.6.26 1.07.41 1.43.53.6.19 1.15.16 1.58.1.48-.07 1.47-.6 1.68-1.18.21-.58.21-1.08.15-1.18-.07-.1-.23-.16-.48-.28z"/></svg>
+              Chat on WhatsApp
             </a>
-            <button type="button" id="successDoneBtn" class="enq-btn-secondary enq-btn-lg enq-btn-full">Submit Another Enquiry</button>
+            <button type="button" id="successDoneBtn" class="enq-btn-secondary enq-btn-submit">Submit another enquiry</button>
           </div>
-          <p class="enq-success-footnote">WhatsApp is optional. Your enquiry is already saved.</p>
         </div>
       </section>
-    </div>
-  </main>
+    </main>
 
-  <footer class="enq-footer">
-    <div class="enq-container enq-footer-inner">
+    <footer class="enq-footer">
       <span>© 2026 CWP Detailers &amp; Motors</span>
       <nav class="enq-footer-links" aria-label="Legal and navigation">
         <a href="/privacy">Privacy</a>
@@ -645,12 +458,12 @@
         <a href="/refund">Refund</a>
         <a href="/">Home</a>
       </nav>
-    </div>
-  </footer>
+    </footer>
+  </div>
 
   <!-- Informational Toast Region (Coming Soon) -->
   <div id="enqToastRegion" class="enq-toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/js/book.js?v=2.1.0" defer></script>
+  <script src="/js/book.js?v=3.0.0" defer></script>
 </body>
 </html>
