@@ -45,7 +45,7 @@ export function DccProofDialog({
     <Dialog
       open={Boolean(dccTarget)}
       onClose={onClose}
-      busy={Boolean(busyJobId)}
+      busy={Boolean(busyJobId || dccPhotoProcessing)}
       error={dccFormError}
       title={dccTarget?.customerName || t('jobs.captureProofTitle')}
       subtitle={dccTarget?.vehicle || t('today.dcc')}
@@ -146,7 +146,7 @@ export function SpecialStartDialog({
     <Dialog
       open={Boolean(specialStartTarget)}
       onClose={onClose}
-      busy={Boolean(busyJobId)}
+      busy={Boolean(busyJobId || specialBeforeProcessing || specialBefore2Processing)}
       error={specialStartError}
       title={t('jobs.startServiceTitle')}
       subtitle={specialStartTarget?.customerName}
@@ -248,7 +248,7 @@ export function SpecialCompleteDialog({
     <Dialog
       open={Boolean(specialCompleteTarget)}
       onClose={onClose}
-      busy={Boolean(busyJobId)}
+      busy={Boolean(busyJobId || specialPhotoProcessing || specialPhoto2Processing)}
       error={specialFormError}
       title={t('jobs.completeServiceTitle')}
       subtitle={specialCompleteTarget?.customerName}

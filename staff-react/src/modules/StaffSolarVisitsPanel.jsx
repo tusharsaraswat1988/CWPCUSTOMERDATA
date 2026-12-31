@@ -553,8 +553,8 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
           open
           title={t('solar.completeTitle')}
           subtitle={completeTarget.customer_name || 'Solar Site'}
-          busy={submittingComplete}
-          onClose={() => !submittingComplete && setCompleteTarget(null)}
+          busy={submittingComplete || photoProcessing}
+          onClose={() => !submittingComplete && !photoProcessing && setCompleteTarget(null)}
           footer={
             <>
               <Button variant="secondary" disabled={submittingComplete} onClick={() => setCompleteTarget(null)}>{t('jobs.cancel')}</Button>

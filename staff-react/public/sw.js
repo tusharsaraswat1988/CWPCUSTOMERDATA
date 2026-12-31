@@ -1,7 +1,7 @@
 /**
  * CWP React Staff PWA — Scoped Service Worker
  * Scope: /staff (isolated from /admin/*)
- * Cache Versioning: cwp-staff-react-v1.4.0
+ * Cache Versioning: cwp-staff-react-v1.5.0
  *
  * Security & Offline Invariants:
  * - Never caches /api or /api/v1/* responses, auth secrets, PINs, or KYC data.
@@ -9,7 +9,7 @@
  * - Provides offline app-shell launch for /staff and /staff/*.
  */
 
-const CACHE_NAME = 'cwp-staff-react-v1.4.0';
+const CACHE_NAME = 'cwp-staff-react-v1.5.0';
 
 const SHELL_PRECACHE = [
   '/staff',
@@ -187,17 +187,24 @@ self.addEventListener('notificationclick', (event) => {
       for (const client of clientList) {
         if (client.url.includes('/staff') && 'focus' in client) {
           return client.focus().then(() => {
-            if (data.category === 'attendance_reminder' && data.reminderId && 'postMessage' in client) {
+            if ('postMessage' in client) {
               try {
+                if (data.category === 'attendance_reminder' && data.reminderId) {
+                  client.postMessage({
+                    type: 'ATTENDANCE_REMINDER_OPENED',
+                    reminderId: data.reminderId,
+                    reminderType: data.reminderType || null,
+                    body: data.body || null,
+                  });
+                }
+                // Let the SPA route safely without hard-reloading or killing an active camera capture.
                 client.postMessage({
-                  type: 'ATTENDANCE_REMINDER_OPENED',
-                  reminderId: data.reminderId,
-                  reminderType: data.reminderType || null,
-                  body: data.body || null,
+                  type: 'CWP_NOTIFICATION_NAVIGATE',
+                  url: targetUrl,
+                  category: data.category || null,
                 });
               } catch (_) {}
             }
-            if ('navigate' in client) return client.navigate(targetUrl).catch(() => {});
           });
         }
       }

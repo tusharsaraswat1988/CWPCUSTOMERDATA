@@ -1,5 +1,6 @@
 import React, { Component, createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { LiveCameraCaptureDialog } from './LiveCameraCaptureDialog';
+import { isCameraOverlayOpen } from '../lib/modalGuard';
 import { useI18n } from '../lib/i18n';
 
 /* ---------------- Toast Context ---------------- */
@@ -275,6 +276,8 @@ export function Dialog({ open, onClose = undefined, title = '', subtitle = '', e
     };
     const onCancelEvt = (e) => {
       e.preventDefault();
+      // Never dismiss parent form while a top-level camera dialog is active.
+      if (isCameraOverlayOpen()) return;
       if (!busy) onClose?.();
     };
     el.addEventListener('close', onCloseEvt);
@@ -287,9 +290,14 @@ export function Dialog({ open, onClose = undefined, title = '', subtitle = '', e
 
   if (!open) return null;
 
-  const isOutsideDialog = (e) => {
+  const isBackdropPointer = (e) => {
     const el = ref.current;
     if (!el) return false;
+    // Strictly require the event target to be the <dialog> backdrop element itself.
+    // Events originating from descendants or React portals (like LiveCameraCaptureDialog)
+    // must NEVER be treated as outside clicks on the parent dialog.
+    if (e.target !== el) return false;
+    if (isCameraOverlayOpen()) return false;
     const r = el.getBoundingClientRect();
     return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
   };
@@ -300,10 +308,10 @@ export function Dialog({ open, onClose = undefined, title = '', subtitle = '', e
       aria-labelledby={titleId}
       className="m-auto w-[calc(100%-1.5rem)] max-w-md rounded-3xl bg-white p-0 shadow-2xl border border-slate-200 text-slate-900 overflow-hidden"
       onPointerDown={(e) => {
-        pressedOutsideRef.current = isOutsideDialog(e);
+        pressedOutsideRef.current = isBackdropPointer(e);
       }}
       onPointerUp={(e) => {
-        if (!busy && pressedOutsideRef.current && isOutsideDialog(e)) {
+        if (!busy && pressedOutsideRef.current && isBackdropPointer(e)) {
           onClose?.();
         }
         pressedOutsideRef.current = false;

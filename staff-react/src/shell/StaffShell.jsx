@@ -8,6 +8,7 @@ import { formatStaffTimeDisplay } from '../lib/dateTime';
 import { useSync } from '../lib/syncEngine';
 import { usePwa } from '../lib/pwa';
 import { registerBackButtonHandler } from '../lib/platform';
+import { closeTopCameraOverlay, isCameraOverlayOpen, useIsCameraOverlayOpen } from '../lib/modalGuard';
 import { useAttendanceReminders } from '../lib/attendanceReminders';
 import { useStaffNotifications } from '../lib/staffNotifications';
 import { Button, Dialog, StatusBadge } from '../components/ui';
@@ -44,10 +45,12 @@ export function StaffShell({ children }) {
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [removeId, setRemoveId] = useState(null);
+  const cameraOverlayOpen = useIsCameraOverlayOpen();
 
-  // Android hardware back-button handling: close overlays first, then navigate back to /today.
+  // Android hardware back-button handling: close active camera first, then overlays, then navigate back to /today.
   useEffect(() => {
     return registerBackButtonHandler(() => {
+      if (closeTopCameraOverlay()) return;
       if (removeId) { setRemoveId(null); return; }
       if (logoutOpen) { setLogoutOpen(false); return; }
       if (syncSheetOpen) { setSyncSheetOpen(false); return; }
@@ -56,6 +59,22 @@ export function StaffShell({ children }) {
       }
     });
   }, [removeId, logoutOpen, syncSheetOpen, location, setLocation]);
+
+  // Listen for SW notification deep-link messages without hard-reloading or interrupting active camera capture.
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return undefined;
+    const onSwMessage = (ev) => {
+      if (ev?.data?.type !== 'CWP_NOTIFICATION_NAVIGATE') return;
+      if (isCameraOverlayOpen()) return;
+      const rawUrl = String(ev.data.url || '');
+      const base = rawUrl.startsWith('/staff/') ? rawUrl.slice('/staff'.length) : rawUrl === '/staff' ? '/today' : rawUrl;
+      if (base && base.startsWith('/')) {
+        setLocation(base);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, [setLocation]);
 
   async function confirmLogout() {
     if (loggingOut) return;
@@ -114,7 +133,7 @@ export function StaffShell({ children }) {
         </div>
       </header>
 
-      {activeReminder && <div role="status" className="bg-sky-50 border-b border-sky-200 p-3 text-sm text-sky-950"><div className="max-w-lg mx-auto flex items-center gap-2"><span className="flex-1">{activeReminder.message}</span><Button size="sm" variant="secondary" onClick={()=>setLocation('/attendance')}>{t('nav.attendance')}</Button><button type="button" aria-label={t('ui.dismiss')} onClick={dismissActiveReminder} className="min-h-12 min-w-12"><span className="material-symbols-outlined">close</span></button></div></div>}
+      {activeReminder && <div role="status" className="bg-sky-50 border-b border-sky-200 p-3 text-sm text-sky-950"><div className="max-w-lg mx-auto flex items-center gap-2"><span className="flex-1">{activeReminder.message}</span><Button size="sm" variant="secondary" disabled={cameraOverlayOpen} onClick={()=>{if(!isCameraOverlayOpen())setLocation('/attendance')}}>{t('nav.attendance')}</Button><button type="button" aria-label={t('ui.dismiss')} onClick={dismissActiveReminder} className="min-h-12 min-w-12"><span className="material-symbols-outlined">close</span></button></div></div>}
       {/* Offline / Queue Alert Banner */}
       {(!isOnline || pendingCount > 0 || failedCount > 0) && (
         <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-950">
@@ -174,6 +193,7 @@ export function StaffShell({ children }) {
               <button
                 type="button"
                 onClick={() => {
+                  if (isCameraOverlayOpen()) return;
                   const jobId = latestBookingAlert.jobId;
                   dismissBookingAlert();
                   setLocation(['STAFF_SHIFT_CHANGED','STAFF_LEAVE_REVIEWED'].includes(latestBookingAlert.updateType) ? '/attendance' : latestBookingAlert.updateType ? '/jobs' : jobId ? `/jobs?tab=special&jobId=${encodeURIComponent(jobId)}` : '/jobs?tab=special');
@@ -328,7 +348,8 @@ export function StaffShell({ children }) {
       {/* Bottom Mobile Navigation */}
       <nav
         aria-label={t('shell.navigation')}
-        className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 px-2 pb-[env(safe-area-inset-bottom)]"
+        aria-hidden={cameraOverlayOpen ? 'true' : undefined}
+        className={`fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 px-2 pb-[env(safe-area-inset-bottom)] ${cameraOverlayOpen ? 'pointer-events-none' : ''}`}
       >
         <div className="max-w-lg mx-auto grid grid-cols-4 min-h-16">
           {NAV_ITEMS.map((item) => {

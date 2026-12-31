@@ -13,6 +13,7 @@
     "paths": {
       "react": ["./src/env.d.ts"],
       "react/jsx-runtime": ["./src/env.d.ts"],
+      "react-dom": ["./src/env.d.ts"],
       "react-dom/client": ["./src/env.d.ts"],
       "wouter": ["./src/env.d.ts"],
       "@tanstack/react-query": ["./src/env.d.ts"]

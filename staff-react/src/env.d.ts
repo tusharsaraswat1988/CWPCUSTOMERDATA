@@ -45,6 +45,10 @@ declare module 'react/jsx-runtime' {
   export const Fragment: any;
 }
 
+declare module 'react-dom' {
+  export function createPortal(children: any, container: Element | DocumentFragment, key?: string | null): any;
+}
+
 declare module 'react-dom/client' {
   export function createRoot(container: Element | null): { render(node: any): void };
 }

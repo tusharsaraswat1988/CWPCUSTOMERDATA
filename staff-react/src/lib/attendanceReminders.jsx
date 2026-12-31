@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { restStaffRequest } from './apiClient';
 import { useStaffAuth } from './staffAuthContext';
 import { useSync } from './syncEngine';
+import { isCameraOverlayOpen } from './modalGuard';
 import {
   buildCheckoutAnnouncementText,
   buildMorningAnnouncementText,
@@ -36,6 +37,7 @@ export function AttendanceReminderProvider({ children }) {
 
   const morningCheckedForRef = useRef('');
   const acknowledgedIdsRef = useRef(new Set());
+  const deferredVoiceRef = useRef(null);
 
   // Re-detect browser SpeechSynthesis voices dynamically (Android loads them asynchronously)
   useEffect(() => {
@@ -104,6 +106,18 @@ export function AttendanceReminderProvider({ children }) {
       message: effectiveText,
       receivedAt: new Date().toISOString(),
     });
+
+    // Defer voice synthesis while live camera capture is open so camera/audio focus is never interrupted.
+    if (isCameraOverlayOpen()) {
+      deferredVoiceRef.current = { reminderId, reminderType, effectiveText };
+      await acknowledgeOnServer(reminderId, {
+        displayed: true,
+        voicePlayed: false,
+        voiceError: 'deferred_camera_open',
+      });
+      refreshAssistantStatus();
+      return { played: false, deferred: true, reason: 'camera_open' };
+    }
 
     const outcome = await assistantRef.current.speak({
       text: effectiveText,
@@ -217,10 +231,30 @@ export function AttendanceReminderProvider({ children }) {
     window.addEventListener('cwp:attendance-reminder', onReminderEvent);
     window.addEventListener('cwp:attendance-reminder-cancelled', onCancelledEvent);
     navigator.serviceWorker?.addEventListener?.('message', onSwMessage);
+    const onCameraClosed = () => {
+      const pending = deferredVoiceRef.current;
+      if (!pending) return;
+      deferredVoiceRef.current = null;
+      if (acknowledgedIdsRef.current.has(pending.reminderId)) return;
+      assistantRef.current.speak({
+        text: pending.effectiveText,
+        dedupeKey: pending.reminderId,
+      }).then((outcome) => {
+        setLastVoiceResult(outcome);
+        if (outcome.played || outcome.duplicate) acknowledgedIdsRef.current.add(pending.reminderId);
+        acknowledgeOnServer(pending.reminderId, {
+          displayed: true,
+          voicePlayed: Boolean(outcome.played),
+          voiceError: outcome.played ? null : outcome.reason,
+        });
+      }).catch(() => {});
+    };
+    window.addEventListener('cwp:camera-overlay-closed', onCameraClosed);
 
     return () => {
       window.removeEventListener('cwp:attendance-reminder', onReminderEvent);
       window.removeEventListener('cwp:attendance-reminder-cancelled', onCancelledEvent);
+      window.removeEventListener('cwp:camera-overlay-closed', onCameraClosed);
       navigator.serviceWorker?.removeEventListener?.('message', onSwMessage);
     };
   }, [status, staff?.staffName, announceReminder, refreshAssistantStatus, queryClient]);

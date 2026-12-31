@@ -145,6 +145,20 @@ dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
 }
+dialog.cwp-camera-dialog {
+  background-color: #000000;
+  color: #ffffff;
+}
+dialog.cwp-camera-dialog[open] {
+  display: flex;
+}
+dialog.cwp-camera-dialog:not([open]) {
+  display: none;
+}
+dialog.cwp-camera-dialog::backdrop {
+  background: #000000;
+  backdrop-filter: none;
+}
 
 @layer base {
   :where(button, a, summary, input, select, textarea):focus-visible {
@@ -163,10 +177,10 @@ dialog::backdrop {
 }
 
 /* Semantic Dark Mode Adaptations for Staff PWA */
-html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) {
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog:not(.cwp-camera-dialog)) {
   color: var(--cwp-text-primary);
 }
-html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog) .bg-white {
+html[data-resolved-theme="dark"] :is(.cwp-staff-shell, .cwp-staff-login, dialog:not(.cwp-camera-dialog)) .bg-white {
   background-color: var(--cwp-surface);
   color: var(--cwp-text-primary);
 }

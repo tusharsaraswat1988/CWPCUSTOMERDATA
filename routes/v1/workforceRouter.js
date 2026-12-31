@@ -243,15 +243,15 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
 
   if (subPath === '/me/app-policy' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
-    const latestApkVersion = String(process.env.STAFF_APK_VERSION || '1.6').trim() || '1.6';
+    const latestApkVersion = String(process.env.STAFF_APK_VERSION || '1.7').trim() || '1.7';
     const policy = {
       platform: 'android',
       minVersionCode: Number(process.env.STAFF_APK_MIN_VERSION_CODE || 6),
-      recommendedVersionCode: Number(process.env.STAFF_APK_RECOMMENDED_VERSION_CODE || 7),
+      recommendedVersionCode: Number(process.env.STAFF_APK_RECOMMENDED_VERSION_CODE || 8),
       latestVersionName: latestApkVersion,
       forceUpdate: String(process.env.STAFF_APK_FORCE_UPDATE || 'false').toLowerCase() === 'true',
       downloadUrl: String(process.env.STAFF_APK_DOWNLOAD_ENABLED || 'true').toLowerCase() !== 'false' ? '/staff/download' : null,
-      sha256: String(process.env.STAFF_APK_SHA256 || 'CC9EFE1C52360AD064B6E40406F5FB86924EB6438AE29565964482DB9FF45C67').trim(),
+      sha256: String(process.env.STAFF_APK_SHA256 || '27FF6D562DFA7F73FAF97625DC1C6D5CE3F717C87BBAF41C0B4A21CE397AC7D2').trim(),
       message: 'A new CWP Staff update is available.',
     };
     try {
