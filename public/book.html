@@ -7,7 +7,7 @@
   <!-- SEO_HEAD_PLACEHOLDER -->
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="stylesheet" href="/css/m3-tokens.css">
-  <link rel="stylesheet" href="/css/book.css?v=1.3.0">
+  <link rel="stylesheet" href="/css/book.css?v=1.3.1">
 </head>
 <body>
   <a href="#enquiryMain" class="skip-link">Skip to enquiry form</a>
@@ -328,7 +328,7 @@
                 <div class="enq-combo-wrap">
                   <input
                     type="text"
-                    id="enqLocalityInput"
+                    id="enqLocalityInput" role="combobox" aria-activedescendant=""
                     name="locality"
                     class="enq-input"
                     autocomplete="off"
@@ -379,7 +379,7 @@
                 <div class="enq-map-search-row">
                   <input
                     type="text"
-                    id="enqMapSearchInput"
+                    id="enqMapSearchInput" aria-label="Search address on map"
                     class="enq-input enq-input-sm"
                     placeholder="Search address or locality on map..."
                     autocomplete="off"
@@ -478,13 +478,13 @@
             <button type="submit" id="enqSubmitBtn" class="enq-btn-primary enq-btn-lg enq-btn-full">
               Submit Service Enquiry
             </button>
-            <p id="enqSubmitStatus" class="enq-submit-status" role="status" aria-live="polite"></p>
             <p class="enq-privacy-note">
               By submitting, you agree to our <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.
               We will only use your details to respond to this enquiry.
             </p>
           </div>
           </div>
+            <p id="enqSubmitStatus" class="enq-submit-status" role="status" aria-live="polite"></p>
           <div id="enqStepNav" class="enq-step-nav" hidden>
             <button type="button" id="enqBackBtn" class="enq-btn-secondary enq-btn-lg">Back</button>
             <button type="button" id="enqNextBtn" class="enq-btn-primary enq-btn-lg">Continue</button>
@@ -546,6 +546,6 @@
   <!-- Informational Toast Region (Coming Soon) -->
   <div id="enqToastRegion" class="enq-toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/js/book.js?v=1.1.0" defer></script>
+  <script src="/js/book.js?v=1.1.1" defer></script>
 </body>
 </html>

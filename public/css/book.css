@@ -1352,3 +1352,14 @@ button:disabled {
 @media (min-width: 600px) {
   .enq-progress li { flex-direction: row; justify-content: center; gap: 8px; }
 }
+
+/* Phase 5: avoid clipped controls and cramped cards on narrow screens. */
+.enq-layout { grid-template-columns: minmax(0,1fr); }
+.enq-header-actions { flex-shrink: 0; }
+.enq-brand-link { min-width: 0; }
+.enq-brand-logo { max-width: 100%; }
+.enq-service-card { min-width: 0; }
+.enq-step .enq-submit-wrap { min-width: 0; }
+.enq-map-actions > button, .enq-map-footer > button { white-space: normal; max-width: 100%; }
+@media (min-width: 960px) { .enq-layout { grid-template-columns: minmax(0,.39fr) minmax(0,.61fr); } }
+@media (max-width: 359px) { .enq-brand-logo { max-width: min(118px,100%); } .enq-header-link,.enq-header-back { padding-inline: 8px; } }

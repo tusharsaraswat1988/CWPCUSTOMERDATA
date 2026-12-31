@@ -14,6 +14,10 @@
     cityConfirmedByUser: false,
     selectedLocalityId: null,
     citySuggestions: [],
+    cityEdited: false,
+    citySearchVersion: 0,
+    localitySearchVersion: 0,
+    activeLocalityIndex: -1,
     activeCityIndex: -1,
     localitySuggestions: [],
     lastToastCityId: null,
@@ -33,6 +37,9 @@
       detectedCity: null,
       gpsRequest: 0,
       gpsBusy: false,
+      operation: 0,
+      searchVersion: 0,
+      busy: false,
     },
   };
 
@@ -72,6 +79,16 @@
 
   function isValidIndianMobile(raw) {
     return /^[6-9][0-9]{9}$/.test(normalizePhoneDigits(raw));
+  }
+
+  async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 15000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      if (!response.ok) throw new Error('Request failed');
+      return await response.json();
+    } finally { clearTimeout(timer); }
   }
 
   function debounce(fn, delayMs) {
@@ -231,6 +248,9 @@
 
   function applyCitySelection(city, { confirmedByUser = true, triggerToast = true } = {}) {
     const prevCityId = state.selectedCity ? state.selectedCity.cityId : null;
+    state.citySearchVersion += 1;
+    state.localitySearchVersion += 1;
+    if (confirmedByUser) state.cityEdited = true;
     state.selectedCity = city;
     state.cityConfirmedByUser = Boolean(city && confirmedByUser);
 
@@ -258,6 +278,9 @@
   }
 
   function clearCity() {
+    state.cityEdited = true;
+    state.citySearchVersion += 1;
+    state.localitySearchVersion += 1;
     state.selectedCity = null;
     state.cityConfirmedByUser = false;
     state.selectedLocalityId = null;
@@ -281,6 +304,7 @@
       input.setAttribute('aria-activedescendant', '');
     }
     if (listId === 'enqCityListbox') state.activeCityIndex = -1;
+    if (listId === 'enqLocalityListbox') state.activeLocalityIndex = -1;
   }
 
   function renderCitySuggestions(cities, messageText = '') {
@@ -348,7 +372,9 @@
     input.setAttribute('aria-expanded', 'true');
   }
 
-  const searchCitiesDebounced = debounce(async (queryText) => {
+  const searchCitiesDebounced = debounce(async (queryText, version) => {
+    const current = () => version === state.citySearchVersion && state.step === 3 && document.activeElement === $('enqCityInput');
+    if (!current()) return;
     const q = String(queryText || '').trim();
     if (q.length < 3) {
       closeListbox('enqCityListbox', 'enqCityInput');
@@ -357,19 +383,22 @@
     renderCitySuggestions([], 'Searching cities...');
     try {
       const res = await fetch(`/api/v1/public-enquiry/cities?q=${encodeURIComponent(q)}`);
+      if (!current()) return;
       if (!res.ok) {
         renderCitySuggestions([], res.status === 429 ? 'Too many searches. Please wait a moment.' : 'Unable to search cities right now.');
         return;
       }
       const json = await res.json();
       const cities = Array.isArray(json?.data?.cities) ? json.data.cities : [];
-      renderCitySuggestions(cities);
+      if (current()) renderCitySuggestions(cities);
     } catch {
-      renderCitySuggestions([], 'Network error loading cities.');
+      if (current()) renderCitySuggestions([], 'Network error loading cities.');
     }
   }, 300);
 
-  const searchLocalitiesDebounced = debounce(async (queryText) => {
+  const searchLocalitiesDebounced = debounce(async (queryText, version) => {
+    const current = () => version === state.localitySearchVersion && state.step === 3 && document.activeElement === $('enqLocalityInput');
+    if (!current()) return;
     if (!state.selectedCity) {
       closeListbox('enqLocalityListbox', 'enqLocalityInput');
       return;
@@ -383,6 +412,7 @@
       const res = await fetch(`/api/v1/public-enquiry/localities?cityId=${encodeURIComponent(state.selectedCity.cityId)}&q=${encodeURIComponent(q)}`);
       if (!res.ok) return;
       const json = await res.json();
+      if (!current()) return;
       const localities = Array.isArray(json?.data?.localities) ? json.data.localities : [];
       const list = $('enqLocalityListbox');
       const input = $('enqLocalityInput');
@@ -391,6 +421,7 @@
         return;
       }
       state.localitySuggestions = localities;
+      state.activeLocalityIndex = -1;
       list.replaceChildren();
       localities.forEach((loc, idx) => {
         const li = document.createElement('li');
@@ -398,8 +429,10 @@
         li.role = 'option';
         li.className = 'enq-listbox-item';
         li.textContent = loc.name;
+        li.setAttribute('aria-selected', 'false');
         li.addEventListener('pointerdown', (e) => {
           e.preventDefault();
+          state.localitySearchVersion += 1;
           input.value = loc.name;
           state.selectedLocalityId = loc.localityId || null;
           closeListbox('enqLocalityListbox', 'enqLocalityInput');
@@ -409,7 +442,7 @@
       list.hidden = false;
       input.setAttribute('aria-expanded', 'true');
     } catch {
-      closeListbox('enqLocalityListbox', 'enqLocalityInput');
+      if (current()) closeListbox('enqLocalityListbox', 'enqLocalityInput');
     }
   }, 280);
 
@@ -430,20 +463,23 @@
     return new Promise((resolve, reject) => {
       const existing = document.querySelector('script[data-cwp-book-gmaps="true"]');
       if (existing) {
-        existing.addEventListener('load', () => resolve(window.google.maps), { once: true });
-        existing.addEventListener('error', () => reject(new Error('Map load failed')), { once: true });
+        const timeout = setTimeout(() => reject(new Error('Map load timed out')), 15000);
+        existing.addEventListener('load', () => { clearTimeout(timeout); if (window.google?.maps) resolve(window.google.maps); else reject(new Error('Maps SDK missing')); }, { once: true });
+        existing.addEventListener('error', () => { clearTimeout(timeout); reject(new Error('Map load failed')); }, { once: true });
         return;
       }
       const script = document.createElement('script');
+      const timeout = setTimeout(() => { script.remove(); reject(new Error('Maps SDK timed out')); }, 15000);
       script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&v=weekly`;
       script.async = true;
       script.defer = true;
       script.dataset.cwpBookGmaps = 'true';
       script.onload = () => {
+        clearTimeout(timeout);
         if (window.google && window.google.maps) resolve(window.google.maps);
-        else reject(new Error('Maps SDK missing'));
+        else { script.remove(); reject(new Error('Maps SDK missing')); }
       };
-      script.onerror = () => reject(new Error('Maps SDK failed to load'));
+      script.onerror = () => { clearTimeout(timeout); script.remove(); reject(new Error('Maps SDK failed to load')); };
       document.head.appendChild(script);
     });
   }
@@ -521,6 +557,7 @@
       locationSource: source || 'manual_pin',
       formattedAddress: '',
       locality: '',
+      resolving: true,
     };
 
     const requestedPin = state.map.pendingPin;
@@ -531,9 +568,7 @@
     if (mismatchBox) mismatchBox.hidden = true;
 
     try {
-      const res = await fetch(`/api/v1/public-enquiry/reverse-geocode?lat=${encodeURIComponent(cleanLat)}&lng=${encodeURIComponent(cleanLng)}`);
-      if (!res.ok) throw new Error('reverse failed');
-      const json = await res.json();
+      const json = await fetchJsonWithTimeout(`/api/v1/public-enquiry/reverse-geocode?lat=${encodeURIComponent(cleanLat)}&lng=${encodeURIComponent(cleanLng)}`);
       const info = json?.data?.result;
       if (state.map.pendingPin !== requestedPin) return;
       if (info) {
@@ -559,11 +594,16 @@
     } catch {
       if (state.map.pendingPin !== requestedPin) return;
       if (detectedEl) detectedEl.textContent = `Selected coordinates: ${cleanLat.toFixed(5)}, ${cleanLng.toFixed(5)}`;
-    }
+    } finally { requestedPin.resolving = false; }
   }
 
   function confirmPendingPin() {
-    if (state.map.gpsBusy) return;
+    if (state.map.gpsBusy || state.map.busy) return;
+    if (state.map.pendingPin?.resolving) { updateMapFeedback('Please wait for the address lookup or skip the map location.'); return; }
+    if (!$('enqCityMismatchBox').hidden) {
+      updateMapFeedback('Please choose which city to keep before confirming the location.');
+      return;
+    }
     clearGpsHelp();
     if (!state.map.pendingPin) {
       $('enqMapPanel').hidden = true;
@@ -584,15 +624,22 @@
     if (locInput && !locInput.value.trim() && state.map.confirmedPin.locality) {
       locInput.value = state.map.confirmedPin.locality;
     }
+    state.map.searchVersion += 1;
     $('enqMapPanel').hidden = true;
     updateMapFeedback('Exact map pin saved. You can change or remove it anytime.');
   }
 
   function removeConfirmedPin() {
     cancelGpsRequest();
+    state.map.operation += 1;
+    state.map.searchVersion += 1;
+    state.map.busy = false;
     state.map.confirmedPin = null;
     state.map.pendingPin = null;
     state.map.detectedCity = null;
+    $('enqMapPanel').hidden = true;
+    $('enqCityMismatchBox').hidden = true;
+    $('enqMapDetectedAddress').textContent = '';
     const label = $('enqLocationSummaryLabel');
     const removeBtn = $('enqRemovePinBtn');
     const openBtn = $('enqOpenMapBtn');
@@ -607,6 +654,8 @@
     const box = $('enqMapSearchResults');
     const q = (input?.value || '').trim();
     if (!box || q.length < 3) return;
+    const version = ++state.map.searchVersion;
+    const current = () => version === state.map.searchVersion && state.step === 3 && !$('enqMapPanel').hidden;
     box.replaceChildren();
     box.hidden = false;
     const loading = document.createElement('div');
@@ -616,6 +665,7 @@
     try {
       const res = await fetch(`/api/v1/public-enquiry/geocode?q=${encodeURIComponent(q)}`);
       const json = await res.json();
+      if (!current()) return;
       const results = Array.isArray(json?.data?.results) ? json.data.results : [];
       box.replaceChildren();
       if (!results.length) {
@@ -631,15 +681,22 @@
         btn.className = 'enq-map-result-btn';
         btn.textContent = r.formattedAddress;
         btn.addEventListener('click', async () => {
+          if (state.map.busy) return;
+          const operation = ++state.map.operation;
+          state.map.busy = true;
           box.hidden = true;
           cancelGpsRequest();
           updateMapFeedback('');
-          await ensureMapInitialized(r.latitude, r.longitude);
-          await setPendingPin(r.latitude, r.longitude, null, 'search_select');
+          try {
+            await ensureMapInitialized(r.latitude, r.longitude);
+            if (operation !== state.map.operation) return;
+            await setPendingPin(r.latitude, r.longitude, null, 'search_select');
+          } finally { if (operation === state.map.operation) state.map.busy = false; }
         });
         box.appendChild(btn);
       });
     } catch {
+      if (!current()) return;
       box.replaceChildren();
       const err = document.createElement('div');
       err.className = 'enq-listbox-empty';
@@ -674,7 +731,7 @@
   }
 
   function requestCurrentGps() {
-    if (state.map.gpsBusy) return;
+    if (state.map.gpsBusy || state.map.busy) return;
     clearGpsHelp();
     if (!navigator.geolocation || window.isSecureContext === false) {
       updateMapFeedback('Location is unavailable in this browser. Open this page in a secure browser, or choose a pin or enter your address manually.');
@@ -732,7 +789,7 @@
     container.hidden = false;
 
     const renderWidget = () => {
-      if (!window.turnstile || state.turnstileWidgetId !== null) return;
+      if (state.step !== 3 || !window.turnstile || state.turnstileWidgetId !== null) return;
       state.turnstileWidgetId = window.turnstile.render(container, {
         sitekey: siteKey,
         theme: 'light',
@@ -761,9 +818,7 @@
 
   async function refreshConfig() {
     try {
-      const res = await fetch('/api/v1/public-enquiry/config', { cache: 'no-store' });
-      if (!res.ok) return;
-      const json = await res.json();
+      const json = await fetchJsonWithTimeout('/api/v1/public-enquiry/config', { cache: 'no-store' });
       const cfg = json?.data || null;
       if (!cfg) return;
       state.config = cfg;
@@ -783,7 +838,7 @@
       }
 
       // Pre-fill editable default city (NOT marked as user-confirmed!)
-      if (cfg.defaultCity && !state.selectedCity) {
+      if (cfg.defaultCity && !state.selectedCity && !state.cityEdited && !$('enqCityInput')?.value.trim()) {
         applyCitySelection(cfg.defaultCity, { confirmedByUser: false, triggerToast: false });
       }
 
@@ -803,6 +858,16 @@
      ======================================================================== */
   function showStep(step, { focus = true } = {}) {
     state.step = Math.max(1, Math.min(3, step));
+    if (state.step !== 3) {
+      state.citySearchVersion += 1;
+      state.localitySearchVersion += 1;
+      closeListbox('enqCityListbox', 'enqCityInput');
+      closeListbox('enqLocalityListbox', 'enqLocalityInput');
+      cancelGpsRequest();
+      state.map.operation += 1;
+      state.map.searchVersion += 1;
+      state.map.busy = false;
+    }
     document.querySelectorAll('[data-enq-step]').forEach(el => {
       el.hidden = Number(el.dataset.enqStep) !== state.step;
     });
@@ -1032,7 +1097,7 @@
       return;
     }
     if (!validateForm()) return;
-    if (state.map.gpsBusy || (!$('enqMapPanel').hidden && state.map.pendingPin)) {
+    if (state.map.gpsBusy || state.map.busy || (!$('enqMapPanel').hidden && state.map.pendingPin)) {
       showBannerError('Please confirm or skip your map location before submitting.');
       return;
     }
@@ -1056,12 +1121,18 @@
     }
 
     try {
-      const res = await fetch('/api/v1/public-enquiry/submit', {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 30000);
+      let res, json;
+      try {
+        res = await fetch('/api/v1/public-enquiry/submit', {
+        signal: controller.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildPayload()),
       });
-      const json = await res.json().catch(() => ({}));
+        json = await res.json().catch(() => ({}));
+      } finally { clearTimeout(timeout); }
       if (!res.ok || json.success !== true || !json.data?.enquiry) {
         const msg = json?.error?.message || json?.error || 'Could not confirm your enquiry. Your details are still on this page — please retry.';
         showBannerError(typeof msg === 'string' ? msg : 'Could not confirm your enquiry. Please retry.');
@@ -1078,6 +1149,12 @@
       renderSuccess(json.data.enquiry);
     } catch {
       showBannerError('Network error. Your details are still on screen — please retry submitting.');
+      state.turnstileToken = '';
+      if (window.turnstile && state.turnstileWidgetId !== null) {
+        window.turnstile.reset(state.turnstileWidgetId);
+      } else {
+        await refreshConfig();
+      }
     } finally {
       state.submitting = false;
       form.removeAttribute('aria-busy');
@@ -1097,7 +1174,16 @@
     state.selectedService = '';
     state.idempotencyKey = generateIdempotencyKey();
     state.lastToastCityId = null;
+    state.cityEdited = false;
+    state.citySearchVersion += 1;
+    state.localitySearchVersion += 1;
     removeConfirmedPin();
+    $('enqMapPanel').hidden = true;
+    $('enqCityMismatchBox').hidden = true;
+    $('enqMapSearchResults').hidden = true;
+    $('enqMapSearchResults').replaceChildren();
+    $('enqMapDetectedAddress').textContent = '';
+    for (const [err, id] of [['errName','enqName'],['errPhone','enqPhone'],['errEmail','enqEmail'],['errPanelCount','enqPanelCount'],['errKwLoad','enqKwLoad']]) setFieldError(err, $(id), '');
     updateSeaterPills('');
     selectService('');
     const otherWrap = $('enqOtherSourceWrap');
@@ -1147,6 +1233,9 @@
     const clearBtn = $('enqCityClearBtn');
     cityInput?.addEventListener('input', () => {
       const val = cityInput.value;
+      state.cityEdited = true;
+      state.citySearchVersion += 1;
+      closeListbox('enqCityListbox', 'enqCityInput');
       if (clearBtn) clearBtn.hidden = !val;
       if (state.selectedCity && val !== state.selectedCity.displayLabel) {
         state.selectedCity = null;
@@ -1155,17 +1244,20 @@
         updateCoverageUi({ triggerToast: false });
       }
       setFieldError('errCity', cityInput, '');
-      searchCitiesDebounced(val);
+      searchCitiesDebounced(val, state.citySearchVersion);
     });
     cityInput?.addEventListener('keydown', (e) => {
       const list = $('enqCityListbox');
-      if (!list || list.hidden || !state.citySuggestions.length) return;
+      if (!list || list.hidden) return;
+      if (e.key === 'Escape') { state.citySearchVersion += 1; closeListbox('enqCityListbox', 'enqCityInput'); return; }
+      if (e.key === 'Enter') e.preventDefault();
+      if (!state.citySuggestions.length) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         state.activeCityIndex = (state.activeCityIndex + 1) % state.citySuggestions.length;
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        state.activeCityIndex = (state.activeCityIndex - 1 + state.citySuggestions.length) % state.citySuggestions.length;
+        state.activeCityIndex = state.activeCityIndex <= 0 ? state.citySuggestions.length - 1 : state.activeCityIndex - 1;
       } else if (e.key === 'Enter' && state.activeCityIndex >= 0) {
         e.preventDefault();
         applyCitySelection(state.citySuggestions[state.activeCityIndex], { confirmedByUser: true, triggerToast: true });
@@ -1184,6 +1276,7 @@
       });
     });
     cityInput?.addEventListener('blur', () => {
+      state.citySearchVersion += 1;
       setTimeout(() => closeListbox('enqCityListbox', 'enqCityInput'), 150);
     });
     clearBtn?.addEventListener('click', () => {
@@ -1195,17 +1288,48 @@
     const locInput = $('enqLocalityInput');
     locInput?.addEventListener('input', () => {
       state.selectedLocalityId = null;
-      searchLocalitiesDebounced(locInput.value);
+      state.localitySearchVersion += 1;
+      closeListbox('enqLocalityListbox', 'enqLocalityInput');
+      searchLocalitiesDebounced(locInput.value, state.localitySearchVersion);
+    });
+    locInput?.addEventListener('keydown', (e) => {
+      const list = $('enqLocalityListbox');
+      if (!list || list.hidden) return;
+      if (e.key === 'Escape') { state.localitySearchVersion += 1; closeListbox('enqLocalityListbox', 'enqLocalityInput'); return; }
+      if (e.key === 'Enter') e.preventDefault();
+      const options = state.localitySuggestions;
+      if (!options.length) return;
+      if (e.key === 'ArrowDown') { e.preventDefault(); state.activeLocalityIndex = (state.activeLocalityIndex + 1) % options.length; }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); state.activeLocalityIndex = state.activeLocalityIndex <= 0 ? options.length - 1 : state.activeLocalityIndex - 1; }
+      else if (e.key === 'Enter' && state.activeLocalityIndex >= 0) {
+        const loc = options[state.activeLocalityIndex];
+        state.localitySearchVersion += 1;
+        locInput.value = loc.name;
+        state.selectedLocalityId = loc.localityId || null;
+        closeListbox('enqLocalityListbox', 'enqLocalityInput');
+        return;
+      } else return;
+      list.querySelectorAll('.enq-listbox-item').forEach((item, idx) => {
+        const active = idx === state.activeLocalityIndex;
+        item.classList.toggle('is-active', active);
+        item.setAttribute('aria-selected', String(active));
+        if (active) locInput.setAttribute('aria-activedescendant', item.id);
+      });
     });
     locInput?.addEventListener('blur', () => {
+      state.localitySearchVersion += 1;
       setTimeout(() => closeListbox('enqLocalityListbox', 'enqLocalityInput'), 150);
     });
 
     // Map controls
     $('enqOpenMapBtn')?.addEventListener('click', async () => {
-      if (state.map.gpsBusy) return;
+      if (state.map.gpsBusy || state.map.busy) return;
+      const operation = ++state.map.operation;
+      state.map.busy = true;
       const pin = state.map.confirmedPin;
       const available = await ensureMapInitialized(pin?.latitude ?? state.selectedCity?.lat, pin?.longitude ?? state.selectedCity?.lng);
+      if (operation !== state.map.operation) return;
+      state.map.busy = false;
       state.map.pendingPin = pin ? { ...pin } : null;
       state.map.detectedCity = null;
       $('enqCityMismatchBox').hidden = true;
@@ -1218,11 +1342,18 @@
     $('enqConfirmPinBtn')?.addEventListener('click', confirmPendingPin);
     $('enqSkipMapBtn')?.addEventListener('click', () => {
       cancelGpsRequest();
+      state.map.operation += 1;
+      state.map.searchVersion += 1;
+      state.map.busy = false;
       state.map.pendingPin = null;
       state.map.detectedCity = null;
       $('enqCityMismatchBox').hidden = true;
       $('enqMapPanel').hidden = true;
       updateMapFeedback('');
+    });
+    $('enqMapSearchInput')?.addEventListener('input', () => {
+      state.map.searchVersion += 1;
+      $('enqMapSearchResults').hidden = true;
     });
     $('enqMapSearchBtn')?.addEventListener('click', runMapSearch);
     $('enqMapSearchInput')?.addEventListener('keydown', (e) => {
