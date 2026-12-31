@@ -743,6 +743,42 @@ async function onboardCustomerWithServices(payload = {}, { actor = 'admin', scop
   const allSucceeded = failedCount === 0;
   const partialSuccess = !profileOnly && createdCount >= 0 && failedCount > 0;
 
+  let consolidatedSettlement = null;
+  if (payload.consolidatedCheckout && typeof payload.consolidatedCheckout === 'object' && createdCount > 0) {
+    const bookingCheckoutService = deps.bookingCheckoutService || require('./bookingCheckoutService');
+    try {
+      const settleItems = results
+        .filter((x) => x.status === 'created' && x.settlement?.billingDocument?.id && x.settlement?.billingDocument?.documentStatus === 'issued')
+        .map((x) => ({
+          bookingId: x.entityType === 'booking' ? x.entityId : null,
+          contractId: x.entityType === 'contract' ? x.entityId : null,
+          billingDocumentId: x.settlement.billingDocument.id,
+          finalAmount: Number(x.settlement.finalAmount ?? x.totalAmount ?? 0),
+        }));
+      if (settleItems.length > 0) {
+        consolidatedSettlement = await bookingCheckoutService.settleConsolidatedMultiItemCheckout({
+          customer,
+          businessUnitId: customer.business_unit_id || null,
+          items: settleItems,
+          checkoutInput: payload.consolidatedCheckout,
+          actor,
+          scope,
+          idempotencyKey: onboardingKey,
+          repos: r,
+          db: database,
+        });
+      }
+    } catch (settleErr) {
+      consolidatedSettlement = {
+        status: 'failed',
+        error: settleErr?.message || 'Consolidated payment settlement failed; individual bookings/bills remain saved.',
+        errorCode: settleErr?.code || 'CONSOLIDATED_SETTLEMENT_FAILED',
+        payment: null,
+        allocations: [],
+      };
+    }
+  }
+
   if (results.length > 0) {
     await r.auditLogs.logChange({
       entityType: 'customer',
@@ -780,6 +816,7 @@ async function onboardCustomerWithServices(payload = {}, { actor = 'admin', scop
     solarInstallations: solars,
     profileOnly,
     results,
+    consolidatedSettlement,
     summary: {
       totalItems: results.length,
       createdCount,

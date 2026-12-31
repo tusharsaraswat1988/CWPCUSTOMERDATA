@@ -948,6 +948,7 @@ export function CustomerFormDialog({
       const { customerData, solarInstallations } = buildCreateCustomerPayload();
       const rawItems = createBookings ? buildOnboardingPayloadItems() : [];
       let items = rawItems;
+      let consolidatedCheckout = undefined;
       if (createBookings && rawItems.length === 1) {
         const single = rawItems[0];
         let singleBase = 0;
@@ -979,11 +980,54 @@ export function CustomerFormDialog({
             checkout: buildCheckoutPayload(checkoutState, { skipAutoStatutory: true, docType: 'standard_service_bill' }),
           }];
         }
+      } else if (createBookings && rawItems.length > 1) {
+        let totalEst = 0;
+        for (const it of rawItems) {
+          if (it.kind === 'package') {
+            const pkg = selectedPackages.find((p) => String(p.id) === String(it.packageId));
+            const info = pkg ? classifyPackage(pkg) : null;
+            const veh = info?.requiresVehicle ? getAssociatedVehicle(`package:${it.packageId}`) : null;
+            const sol = info?.requiresSolar ? getAssociatedSolar(`package:${it.packageId}`) : null;
+            const pm = pkg ? resolveItemPricing(pkg, { kind: 'package', vehicle: veh, solar: sol, solarTiers }) : null;
+            totalEst += pm?.status === 'resolved' ? Number(pm.amount || 0) : 0;
+          } else {
+            const svc = selectedServices.find((s) => String(s.id) === String(it.serviceId));
+            const info = svc ? classifyService(svc) : null;
+            const veh = info?.assetType === 'vehicle' ? getAssociatedVehicle(`service:${it.serviceId}`) : null;
+            const sol = info?.assetType === 'solar' ? getAssociatedSolar(`service:${it.serviceId}`) : null;
+            const pm = svc ? resolveItemPricing(svc, { kind: 'service', vehicle: veh, solar: sol, solarTiers }) : null;
+            totalEst += pm?.status === 'resolved' ? Number(pm.amount || 0) : 0;
+          }
+        }
+        if (totalEst > 0) {
+          const ckErr = validateCheckoutState(checkoutState, totalEst, 0, checkoutContext);
+          if (ckErr) {
+            setError(ckErr);
+            setStep(4);
+            setSubmitting(false);
+            return;
+          }
+        }
+        items = rawItems.map((it) => ({
+          ...it,
+          checkout: {
+            discount: { type: 'none', value: 0 },
+            settlement: { mode: 'pay_later' },
+            billing: { docType: 'standard_service_bill', issueNow: true, skipAutoStatutory: true },
+          },
+        }));
+        if (checkoutState.settlementMode !== 'pay_later') {
+          consolidatedCheckout = buildCheckoutPayload(
+            { ...checkoutState, discountType: 'none', discountValue: '', discountReason: '' },
+            { skipAutoStatutory: true, docType: 'standard_service_bill' }
+          );
+        }
       }
       const payload = {
         onboardingKey,
         existingCustomerId: createdCustomerId || undefined,
         profileOnly: !createBookings || items.length === 0,
+        consolidatedCheckout,
         customerData: {
           ...customerData,
           ...(createBookings ? {} : {
@@ -2507,9 +2551,25 @@ export function CustomerFormDialog({
                       <span className="text-slate-950 dark:text-white">₹{totalEstimated.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Each confirmed booking/contract maintains its own canonical billing record (no statutory GST auto-issued before finance review). To record a single combined payment across all items, use <strong>Record Payment</strong> from Customer 360 after confirmation to allocate across each bill without creating duplicate receipts.
+                      Each booking/contract creates its own canonical bill (no statutory GST auto-issued before finance review). Complete payment below to record <strong>one single receipt</strong> allocated across all bills automatically.
                     </p>
                   </div>
+                  {totalEstimated > 0 && (
+                    <div className="px-3 pb-3">
+                      <BookingCheckoutSection
+                        value={checkoutState}
+                        onChange={setCheckoutState}
+                        customerId={createdCustomerId || ''}
+                        businessUnitId={businessUnitId || ''}
+                        serviceLabel={`Combined (${rows.length} selected items)`}
+                        assetLabel="Multi-item consolidated settlement"
+                        baseAmount={totalEstimated}
+                        addonsTotal={0}
+                        docType="standard_service_bill"
+                        onContextLoaded={setCheckoutContext}
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })()}

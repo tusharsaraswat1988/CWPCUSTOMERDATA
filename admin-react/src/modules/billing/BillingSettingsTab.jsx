@@ -112,6 +112,53 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
     expectedVersion: undefined,
   });
 
+  // Discount Approval Policy (Superadmin only)
+  const [discCaps, setDiscCaps] = useState({
+    superadmin: '100',
+    finance_admin: '25',
+    business_unit_admin: '0',
+    city_manager: '0',
+  });
+  const discPolicyQuery = useQuery({
+    queryKey: ['finance', 'discount-policy', activeBuId],
+    queryFn: () => restRequest(`/api/v1/finance/policies/discount${activeBuId ? `?businessUnitId=${encodeURIComponent(activeBuId)}` : ''}`),
+    enabled: Boolean(canManageGst || hasPermission('finance.discount.approve')),
+  });
+  useEffect(() => {
+    const pol = discPolicyQuery.data?.policies?.[0];
+    if (pol?.policy_json?.roleCapsPct) {
+      const c = pol.policy_json.roleCapsPct;
+      setDiscCaps({
+        superadmin: String(c.superadmin ?? 100),
+        finance_admin: String(c.finance_admin ?? 25),
+        business_unit_admin: String(c.business_unit_admin ?? 0),
+        city_manager: String(c.city_manager ?? 0),
+      });
+    }
+  }, [discPolicyQuery.data]);
+  const saveDiscPolicyMutation = useMutation({
+    mutationFn: () => restRequest('/api/v1/finance/policies/discount', {
+      method: 'PUT',
+      body: {
+        businessUnitId: activeBuId || null,
+        isConfigured: true,
+        roleCapsPct: {
+          superadmin: Number(discCaps.superadmin || 0),
+          finance_admin: Number(discCaps.finance_admin || 0),
+          business_unit_admin: Number(discCaps.business_unit_admin || 0),
+          city_manager: Number(discCaps.city_manager || 0),
+        },
+      },
+    }),
+    onSuccess: () => {
+      toast.success('Discount approval policy saved.');
+      queryClient.invalidateQueries({ queryKey: ['finance', 'discount-policy'] });
+      queryClient.invalidateQueries({ queryKey: ['booking-checkout-context'] });
+      queryClient.invalidateQueries({ queryKey: ['booking-checkout-preview'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to save discount policy.'),
+  });
+
   // Supplier GST Registration modal
   const [supDialog, setSupDialog] = useState({
     open: false,
@@ -734,6 +781,56 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
           />
         </div>
       </Dialog>
+
+      {/* Discount Approval Policy Card */}
+      <Card
+        title="Discount Approval Policy (Role Caps)"
+        subtitle="Percentage discount thresholds above which bills require explicit finance approval before issuance & payment."
+        actions={
+          <StatusBadge
+            label={discPolicyQuery.data?.policies?.[0]?.is_configured ? 'Configured' : 'Unconfigured (Fail-Closed)'}
+            tone={discPolicyQuery.data?.policies?.[0]?.is_configured ? 'success' : 'warning'}
+          />
+        }
+      >
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <Input
+            label="Superadmin Cap (%)"
+            type="number" min="0" max="100" step="0.5"
+            disabled={!canManageGst}
+            value={discCaps.superadmin}
+            onChange={(e) => setDiscCaps((p) => ({ ...p, superadmin: e.target.value }))}
+          />
+          <Input
+            label="Finance Admin Cap (%)"
+            type="number" min="0" max="100" step="0.5"
+            disabled={!canManageGst}
+            value={discCaps.finance_admin}
+            onChange={(e) => setDiscCaps((p) => ({ ...p, finance_admin: e.target.value }))}
+          />
+          <Input
+            label="BU Admin Cap (%)"
+            type="number" min="0" max="100" step="0.5"
+            disabled={!canManageGst}
+            value={discCaps.business_unit_admin}
+            onChange={(e) => setDiscCaps((p) => ({ ...p, business_unit_admin: e.target.value }))}
+          />
+          <Input
+            label="City Manager Cap (%)"
+            type="number" min="0" max="100" step="0.5"
+            disabled={!canManageGst}
+            value={discCaps.city_manager}
+            onChange={(e) => setDiscCaps((p) => ({ ...p, city_manager: e.target.value }))}
+          />
+        </div>
+        {canManageGst && (
+          <div className="flex justify-end mt-3">
+            <Button size="sm" loading={saveDiscPolicyMutation.isPending} onClick={() => saveDiscPolicyMutation.mutate()}>
+              Save Discount Policy
+            </Button>
+          </div>
+        )}
+      </Card>
 
       {/* Add Supplier GSTIN Dialog */}
       <Dialog

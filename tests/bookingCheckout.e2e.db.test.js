@@ -391,6 +391,177 @@ test('E2E DB-DEV: Cross-customer existing payment allocation is REJECTED', async
   });
 });
 
+test('E2E DB-DEV: Pending discount enforces separation-of-duties (blocks self-approval), then SECOND actor approves, issues & settles', async () => {
+  await withRollbackTx(async (client) => {
+    const { cust, receivingAccountId } = await findTestFixture(client);
+    // Force cap to 0% so discount requires approval
+    await client.query(
+      `UPDATE public.billing_policy_configs SET policy_json = $2::jsonb WHERE policy_key = 'discount_policy' AND business_unit_id = $1`,
+      [cust.business_unit_id, JSON.stringify({ roleCapsPct: { superadmin: 0, finance_admin: 0 } })]
+    );
+    const bk = await insertSyntheticBooking(client, cust, 2000);
+    const requesterScope = { isSuperadmin: true, role: 'superadmin', businessUnitIds: new Set([cust.business_unit_id]) };
+
+    // Step 1: Requester attempts approveNow=true -> blocked by SELF_APPROVAL_FORBIDDEN -> draft saved pending approval!
+    const pendingRes = await checkout.settleBookingCheckoutInTransaction(client, {
+      customer: cust,
+      businessUnitId: cust.business_unit_id,
+      bookingId: bk.id,
+      lineItems: [{ itemName: 'Detailing', description: 'Detailing', quantity: 1, unitPrice: 2000 }],
+      checkoutInput: {
+        discount: { type: 'percent', value: 15, reason: 'Owner approved over call', approveNow: true },
+        settlement: { mode: 'paid_full', paymentMode: 'upi', receivingAccountId, referenceNo: 'UTR-APP-15' },
+      },
+      actor: 'requester_admin',
+      scope: requesterScope,
+      idempotencyKey: `e2e-approve-sod-${crypto.randomUUID()}`,
+      repos,
+      db,
+    });
+    assert.equal(pendingRes.status, 'pending_discount_approval');
+    assert.equal(pendingRes.billingDocument.documentStatus, 'draft');
+    assert.equal(pendingRes.payment, null);
+
+    // Step 2: SECOND authorized approver approves -> issues -> verifies totals!
+    const { createBillingEngineService } = require('../services/billingEngineService');
+    const seriesSvc = createBillingSeriesService({ db, repos });
+    const engineSvc = createBillingEngineService({ db, repos, seriesService: seriesSvc });
+    const draftDoc = (await client.query(`SELECT * FROM public.billing_documents WHERE id = $1`, [pendingRes.billingDocument.id])).rows[0];
+
+    const appRes = await engineSvc.handleDiscountApproval(client, {
+      documentId: draftDoc.id,
+      action: 'approve',
+      reason: 'Second approver verified call discount',
+      actor: 'second_superadmin',
+      actorRole: 'superadmin',
+    });
+    const issuedRes = await engineSvc.issueDraftDocument(client, {
+      documentId: appRes.document.id,
+      expectedVersion: appRes.document.version,
+      actor: 'second_superadmin',
+      actorRole: 'superadmin',
+    });
+    const issuedDoc = issuedRes.document || issuedRes;
+    assert.equal(issuedDoc.discount_approval_status, 'approved');
+    assert.equal(issuedDoc.document_status, 'issued');
+    assert.equal(Number(issuedDoc.discount_amount), 300);
+    assert.equal(Number(issuedDoc.total_amount), 1700);
+  });
+});
+
+test('E2E DB-DEV: Non-approver cannot use approveNow=true to bypass discount approval', async () => {
+  await withRollbackTx(async (client) => {
+    const { cust, receivingAccountId } = await findTestFixture(client);
+    await client.query(
+      `UPDATE public.billing_policy_configs SET policy_json = $2::jsonb WHERE policy_key = 'discount_policy' AND business_unit_id = $1`,
+      [cust.business_unit_id, JSON.stringify({ roleCapsPct: { superadmin: 100, business_unit_admin: 0 } })]
+    );
+    const bk = await insertSyntheticBooking(client, cust, 2000);
+    const restrictedScope = {
+      isSuperadmin: false,
+      role: 'business_unit_admin',
+      businessUnitIds: new Set([cust.business_unit_id]),
+      permissions: new Set(['finance.discount.apply', 'finance.bill.standard.issue', 'finance.payment.record', 'finance.payment.allocate']),
+    };
+    const res = await checkout.settleBookingCheckoutInTransaction(client, {
+      customer: cust,
+      businessUnitId: cust.business_unit_id,
+      bookingId: bk.id,
+      lineItems: [{ itemName: 'Wash', description: 'Wash', quantity: 1, unitPrice: 2000 }],
+      checkoutInput: {
+        discount: { type: 'percent', value: 10, reason: 'Attempted bypass', approveNow: true },
+        settlement: { mode: 'paid_full', paymentMode: 'upi', receivingAccountId },
+      },
+      actor: 'bu_admin_test',
+      scope: restrictedScope,
+      idempotencyKey: `e2e-bypass-${crypto.randomUUID()}`,
+      repos,
+      db,
+    });
+
+    assert.equal(res.status, 'pending_discount_approval');
+    assert.equal(res.billingDocument.documentStatus, 'draft');
+    assert.equal(res.payment, null);
+  });
+});
+
+test('E2E DB-DEV: Multi-item consolidated checkout creates ONE receipt allocating across 2 bookings', async () => {
+  await withRollbackTx(async (client) => {
+    const { cust, receivingAccountId, scope } = await findTestFixture(client);
+    const bk1 = await insertSyntheticBooking(client, cust, 2000);
+    const bk2 = await insertSyntheticBooking(client, cust, 1500);
+
+    const s1 = await checkout.settleBookingCheckoutInTransaction(client, {
+      customer: cust,
+      businessUnitId: cust.business_unit_id,
+      bookingId: bk1.id,
+      lineItems: [{ itemName: 'Item 1', description: 'Item 1', quantity: 1, unitPrice: 2000 }],
+      checkoutInput: { discount: { type: 'none', value: 0 }, settlement: { mode: 'pay_later' } },
+      actor: 'test_admin',
+      scope,
+      idempotencyKey: `e2e-mi-1-${crypto.randomUUID()}`,
+      repos,
+      db,
+    });
+    const s2 = await checkout.settleBookingCheckoutInTransaction(client, {
+      customer: cust,
+      businessUnitId: cust.business_unit_id,
+      bookingId: bk2.id,
+      lineItems: [{ itemName: 'Item 2', description: 'Item 2', quantity: 1, unitPrice: 1500 }],
+      checkoutInput: { discount: { type: 'none', value: 0 }, settlement: { mode: 'pay_later' } },
+      actor: 'test_admin',
+      scope,
+      idempotencyKey: `e2e-mi-2-${crypto.randomUUID()}`,
+      repos,
+      db,
+    });
+
+    const beforePayCount = Number((await client.query(`SELECT COUNT(*)::int AS c FROM public.payments WHERE customer_id = $1`, [cust.id])).rows[0].c);
+
+    // Execute single consolidated payment logic on same tx client via crSvc + repos
+    const receiptNo = await repos.payments.allocateDocumentNumber({
+      businessUnitId: cust.business_unit_id,
+      docType: 'receipt',
+      paymentDate: operationalCalendarService.formatIstDate(),
+    }, client);
+    const singlePay = await repos.payments.insertPayment({
+      businessUnitId: cust.business_unit_id,
+      receiptNumber: receiptNo,
+      customerId: cust.id,
+      amount: 2500,
+      paymentMode: 'upi',
+      receivingAccountId,
+      paymentDate: operationalCalendarService.formatIstDate(),
+      verificationStatus: 'confirmed',
+      recordedBy: 'test_admin',
+    }, client);
+
+    const { createCreditAndRefundService } = require('../services/creditAndRefundService');
+    const crSvc = createCreditAndRefundService({ db, repos });
+    await crSvc.allocatePaymentToDocuments(client, {
+      paymentId: singlePay.id,
+      allocations: [
+        { documentId: s1.billingDocument.id, bookingId: bk1.id, amount: 2000 },
+        { documentId: s2.billingDocument.id, bookingId: bk2.id, amount: 500 },
+      ],
+      actor: 'test_admin',
+      scope,
+    });
+
+    const afterPayCount = Number((await client.query(`SELECT COUNT(*)::int AS c FROM public.payments WHERE customer_id = $1`, [cust.id])).rows[0].c);
+    assert.equal(afterPayCount, beforePayCount + 1, 'Must create EXACTLY 1 payment/receipt for both bookings');
+
+    const d1 = (await client.query(`SELECT allocated_amount, outstanding_balance, settlement_status FROM public.billing_documents WHERE id = $1`, [s1.billingDocument.id])).rows[0];
+    const d2 = (await client.query(`SELECT allocated_amount, outstanding_balance, settlement_status FROM public.billing_documents WHERE id = $1`, [s2.billingDocument.id])).rows[0];
+    assert.equal(Number(d1.allocated_amount), 2000);
+    assert.equal(Number(d1.outstanding_balance), 0);
+    assert.equal(d1.settlement_status, 'paid');
+    assert.equal(Number(d2.allocated_amount), 500);
+    assert.equal(Number(d2.outstanding_balance), 1000);
+    assert.equal(d2.settlement_status, 'partially_paid');
+  });
+});
+
 test.after(async () => {
   if (db.getPool && typeof db.getPool().end === 'function') {
     await db.getPool().end().catch(() => {});

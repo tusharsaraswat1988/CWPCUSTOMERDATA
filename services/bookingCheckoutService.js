@@ -86,6 +86,7 @@ function normalizeCheckoutInput(rawCheckout) {
   if (discountType !== 'none' && discountValue > 0 && !discountReason) {
     throw createCheckoutError('A reason is required when applying a manual discount.', 400, 'DISCOUNT_REASON_REQUIRED');
   }
+  const approveDiscountNow = Boolean(rawDiscount.approveNow ?? rawCheckout.approveDiscountNow ?? false);
 
   const rawSettlement = rawCheckout.settlement && typeof rawCheckout.settlement === 'object' ? rawCheckout.settlement : {};
   const settlementMode = String(
@@ -168,6 +169,7 @@ function normalizeCheckoutInput(rawCheckout) {
       type: discountType,
       value: round2(discountValue),
       reason: discountReason || null,
+      approveNow: approveDiscountNow,
     },
     settlement: {
       mode: settlementMode,
@@ -553,14 +555,53 @@ async function settleBookingCheckoutInTransaction(client, {
     billingDoc = created.document || created;
   } catch (err) {
     if (err && err.code === 'DISCOUNT_APPROVAL_REQUIRED') {
-      // Save as draft pending approval instead of silently bypassing or failing booking!
-      pendingDiscountApproval = true;
-      warnings.push('Discount exceeds your auto-approval limit. A draft bill has been saved pending finance approval.');
-      const draftCreated = await engineSvc.createDocument(client, {
-        ...docCreateParams,
-        mode: 'draft',
-      });
-      billingDoc = draftCreated.document || draftCreated;
+      const canSelfApprove = Boolean(normalized.discount.approveNow && hasPerm(scope, 'finance.discount.approve'));
+      if (canSelfApprove) {
+        // Explicit, audited approval -> issue -> continue settlement inside SAME transaction!
+        // Strictly respects billingEngineService's SELF_APPROVAL_FORBIDDEN separation-of-duties rule.
+        const draftCreated = await engineSvc.createDocument(client, {
+          ...docCreateParams,
+          mode: 'draft',
+        });
+        const draftDoc = draftCreated.document || draftCreated;
+        try {
+          const appRes = await engineSvc.handleDiscountApproval(client, {
+            documentId: draftDoc.id,
+            action: 'approve',
+            reason: normalized.discount.reason || 'Approved explicitly during booking checkout',
+            actor,
+            actorRole,
+          });
+          const approvedDoc = appRes.document || appRes;
+          const issuedRes = await engineSvc.issueDraftDocument(client, {
+            documentId: approvedDoc.id,
+            expectedVersion: approvedDoc.version,
+            issueDate,
+            dueDate,
+            actor,
+            actorRole,
+          });
+          billingDoc = issuedRes.document || issuedRes;
+          pendingDiscountApproval = false;
+        } catch (approvalErr) {
+          if (approvalErr && approvalErr.code === 'SELF_APPROVAL_FORBIDDEN') {
+            pendingDiscountApproval = true;
+            billingDoc = draftDoc;
+            warnings.push('Separation-of-duties rule: a different authorized approver must approve this discount before issuing the bill and recording payment. Configure your role cap in Finance → Settings if instant discounts are intended.');
+          } else {
+            throw approvalErr;
+          }
+        }
+      } else {
+        // Save as draft pending approval instead of silently bypassing or failing booking!
+        pendingDiscountApproval = true;
+        warnings.push('Discount exceeds your auto-approval limit. A draft bill has been saved pending finance approval.');
+        const draftCreated = await engineSvc.createDocument(client, {
+          ...docCreateParams,
+          mode: 'draft',
+        });
+        billingDoc = draftCreated.document || draftCreated;
+      }
     } else if (
       err &&
       (err.code === 'SERIES_NOT_CONFIGURED' || err.code === 'BILLING_SERIES_MISSING' || err.code === 'NO_ACTIVE_SERIES') &&
@@ -928,6 +969,166 @@ function uuidv5FromString(seed) {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
+/**
+ * Settles multiple created bookings/contracts with ONE single payment & ONE receipt,
+ * allocating deterministically across all issued billing documents (no duplicate receipts).
+ */
+async function settleConsolidatedMultiItemCheckout({
+  customer,
+  businessUnitId,
+  items = [], // [{ bookingId, contractId, billingDocumentId, finalAmount }]
+  checkoutInput = null,
+  actor = 'admin',
+  scope = null,
+  idempotencyKey = null,
+  repos = defaultRepos,
+  db = defaultDb,
+}) {
+  const normalized = normalizeCheckoutInput(checkoutInput);
+  if (!normalized || normalized.settlement.mode === 'pay_later') {
+    return null;
+  }
+  const effBuId = businessUnitId || customer?.business_unit_id || null;
+  if (!effBuId) {
+    throw createCheckoutError('Customer must belong to a business unit for payment settlement.', 409, 'BUSINESS_UNIT_REQUIRED');
+  }
+  const eligible = (items || []).filter((it) => it && it.billingDocumentId && Number(it.finalAmount || 0) > 0);
+  if (eligible.length === 0) {
+    return { status: 'no_eligible_documents', totalPaidAmount: 0, payment: null, allocations: [] };
+  }
+
+  const totalDue = round2(eligible.reduce((s, it) => s + Number(it.finalAmount || 0), 0));
+  const mode = normalized.settlement.mode;
+  const targetPayAmount = mode === 'paid_full'
+    ? totalDue
+    : round2(Number(normalized.settlement.amount || 0));
+
+  if (!Number.isFinite(targetPayAmount) || targetPayAmount <= 0) {
+    throw createCheckoutError('Payment amount must be greater than ₹0.', 400, 'INVALID_PAYMENT_AMOUNT');
+  }
+  if (targetPayAmount > totalDue + 0.001) {
+    throw createCheckoutError(
+      `Payment amount (₹${targetPayAmount.toFixed(2)}) cannot exceed combined payable amount (₹${totalDue.toFixed(2)}).`,
+      400,
+      'PAYMENT_EXCEEDS_TOTAL'
+    );
+  }
+
+  if (mode === 'paid_full' || mode === 'partial') {
+    if (!hasPerm(scope, 'finance.payment.record') || !hasPerm(scope, 'finance.payment.allocate')) {
+      throw createCheckoutError('Insufficient permission to record and allocate payments.', 403, 'PAYMENT_RECORD_FORBIDDEN');
+    }
+  } else if (mode === 'existing_payment' && !hasPerm(scope, 'finance.payment.allocate')) {
+    throw createCheckoutError('Insufficient permission to allocate existing payments.', 403, 'PAYMENT_ALLOCATE_FORBIDDEN');
+  }
+
+  const crSvc = createCreditAndRefundService({ db, repos });
+
+  return db.withTransaction(async (client) => {
+    let paymentRow = null;
+    let reusedExistingPayment = false;
+
+    if (mode === 'existing_payment') {
+      const pRes = await client.query(`SELECT * FROM public.payments WHERE id = $1 FOR UPDATE`, [normalized.settlement.existingPaymentId]);
+      paymentRow = pRes.rows[0];
+      if (!paymentRow) throw createCheckoutError('Existing payment not found.', 404, 'PAYMENT_NOT_FOUND');
+      if (String(paymentRow.customer_id) !== String(customer.id)) throw createCheckoutError('Cross-customer payment denied.', 403, 'CROSS_CUSTOMER_DENIED');
+      if (String(paymentRow.business_unit_id) !== String(effBuId)) throw createCheckoutError('Cross-BU payment denied.', 403, 'CROSS_BU_DENIED');
+      reusedExistingPayment = true;
+    } else {
+      const raId = normalized.settlement.receivingAccountId;
+      if (!raId) throw createCheckoutError('Receiving account is required.', 400, 'RECEIVING_ACCOUNT_REQUIRED');
+      const account = await repos.payments.findReceivingAccountById(raId, client);
+      if (!account || !account.is_active) throw createCheckoutError('Active receiving account not found.', 400, 'INVALID_RECEIVING_ACCOUNT');
+      if (String(account.business_unit_id) !== String(effBuId)) throw createCheckoutError('Cross-BU receiving account denied.', 403, 'CROSS_BU_ACCOUNT_DENIED');
+
+      const payIdemKey = idempotencyKey ? uuidv5FromString(`cwp:multi-checkout-pay:${idempotencyKey}`) : null;
+      if (payIdemKey) {
+        paymentRow = await repos.payments.findPaymentByIdempotencyKey(payIdemKey, client);
+      }
+      if (!paymentRow) {
+        const receiptNumber = await repos.payments.allocateDocumentNumber({
+          businessUnitId: effBuId,
+          docType: 'receipt',
+          paymentDate: normalized.settlement.paymentDate,
+        }, client);
+        paymentRow = await repos.payments.insertPayment({
+          businessUnitId: effBuId,
+          receiptNumber,
+          customerId: customer.id,
+          bookingId: null,
+          amount: targetPayAmount,
+          paymentMode: normalized.settlement.paymentMode,
+          receivingAccountId: raId,
+          paymentDate: normalized.settlement.paymentDate,
+          referenceNo: normalized.settlement.referenceNo,
+          verificationStatus: 'confirmed',
+          collectedByStaffId: null,
+          recordedBy: actor,
+          notes: normalized.settlement.notes || `Consolidated payment covering ${eligible.length} bookings`,
+          idempotencyKey: payIdemKey,
+        }, client);
+        await repos.payments.insertVerificationEvent({
+          paymentId: paymentRow.id,
+          eventType: 'confirmed_by_admin',
+          previousStatus: null,
+          newStatus: 'confirmed',
+          reason: 'Confirmed during multi-item onboarding checkout',
+          actor,
+        }, client);
+        await crSvc.projectPaymentReceipt(client, paymentRow, actor).catch(() => null);
+      }
+    }
+
+    // Build deterministic allocations across each issued billing document
+    let remaining = targetPayAmount;
+    const allocations = [];
+    for (const it of eligible) {
+      if (remaining <= 0.001) break;
+      const allocAmt = round2(Math.min(remaining, Number(it.finalAmount)));
+      if (allocAmt > 0) {
+        allocations.push({
+          documentId: it.billingDocumentId,
+          bookingId: it.bookingId || null,
+          contractId: it.contractId || null,
+          amount: allocAmt,
+        });
+        remaining = round2(remaining - allocAmt);
+      }
+    }
+
+    const totalAllocated = round2(allocations.reduce((s, a) => s + a.amount, 0));
+    if (allocations.length > 0) {
+      const allocIdemKey = idempotencyKey ? uuidv5FromString(`cwp:multi-checkout-alloc:${idempotencyKey}`) : null;
+      await crSvc.allocatePaymentToDocuments(client, {
+        paymentId: paymentRow.id,
+        allocations,
+        idempotencyKey: allocIdemKey,
+        actor,
+        scope,
+      });
+    }
+
+    return {
+      status: totalAllocated >= totalDue - 0.009 ? 'settled' : 'partially_paid',
+      totalFinalAmount: totalDue,
+      totalPaidAmount: totalAllocated,
+      totalOutstandingAmount: Math.max(0, round2(totalDue - totalAllocated)),
+      reusedExistingPayment,
+      payment: {
+        id: paymentRow.id,
+        receiptNumber: paymentRow.receipt_number,
+        amount: targetPayAmount,
+        paymentMode: paymentRow.payment_mode,
+        receivingAccountId: paymentRow.receiving_account_id,
+        paymentDate: paymentRow.payment_date,
+        referenceNo: paymentRow.reference_no || null,
+      },
+      allocations,
+    };
+  });
+}
+
 module.exports = {
   VALID_DISCOUNT_TYPES,
   VALID_SETTLEMENT_MODES,
@@ -938,5 +1139,6 @@ module.exports = {
   computeCheckoutPricing,
   getCheckoutContext,
   settleBookingCheckoutInTransaction,
+  settleConsolidatedMultiItemCheckout,
   uuidv5FromString,
 };

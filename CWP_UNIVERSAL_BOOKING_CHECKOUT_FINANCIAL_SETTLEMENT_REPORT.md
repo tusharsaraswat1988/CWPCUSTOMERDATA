@@ -73,4 +73,20 @@
 - `public/admin-react/*` (rebuilt)
 - `CWP_UNIVERSAL_BOOKING_CHECKOUT_FINANCIAL_SETTLEMENT_REPORT.md`
 
-*All unrelated concurrent modifications in `android/`, `staff-react/`, `public/staff-react/`, `public/staff-android/`, `tests/test_staff_camera_navigation_regression.cjs`, and untracked directories were preserved untouched.*
+## 7. Operational Gaps Closure (Post-`9c6872d`)
+
+| Gap | Resolution |
+|---|---|
+| **Discount Policy Configuration API & UI** | Added `GET /api/v1/finance/policies/discount` and `PUT /api/v1/finance/policies/discount` (`finance.gst.policy.manage` / superadmin only) in `routes/v1/billingV23Router.js`, plus a **Discount Approval Policy (Role Caps)** card in `BillingSettingsTab.jsx` (`superadmin`, `finance_admin`, `business_unit_admin`, `city_manager`). **Production note:** Per `AGENTS.md`, production DB is strictly **OFFLINE / NO-TOUCH** — no read/write was executed against production. |
+| **Separation-of-Duties (`SELF_APPROVAL_FORBIDDEN`)** | Added explicit `discount.approveNow` option in `bookingCheckoutService.js` & `BookingCheckoutSection.jsx` while strictly honoring `billingEngineService`'s anti-fraud `SELF_APPROVAL_FORBIDDEN` rule: a single actor cannot self-approve a draft discount exceeding their configured role cap; a second authorized approver approves → issues → settles. Verified end-to-end on DB-DEV. |
+| **Genuine Multi-Item Onboarding Checkout** | Added `settleConsolidatedMultiItemCheckout` in `services/bookingCheckoutService.js`, wired into `customerOnboardingService.js` (`payload.consolidatedCheckout`) and `CustomerFormDialog.jsx` (inline `BookingCheckoutSection` for 2+ items). Records **ONE single confirmed payment & receipt** and allocates deterministically across all created billing documents — zero duplicate receipts, no redirect to Customer 360 required. |
+| **Cancelled `Not Due` Ledger Reconciliation** | Verified directly on DB-DEV: all **16** cancelled unpaid bookings have **0** issued billing documents and **₹0.00** active receivable (`Not Due` hides zero real receivables). |
+
+### Updated Automated Test Count: **`28/28` Passed (`0` Failed)**
+- `tests/bookingCheckout.test.js`: **14 / 14** PASS
+- `tests/bookingCheckout.db.test.js`: **4 / 4** PASS
+- `tests/bookingCheckout.e2e.db.test.js`: **10 / 10** PASS (including two-actor separation-of-duties approval lifecycle, non-approver bypass rejection, and multi-item single-receipt allocation across 2 bookings).
+
+### Build Verification
+- `npm run build:admin`: succeeded cleanly in `4.68s` (`2463` modules transformed, zero errors).
+

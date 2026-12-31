@@ -27,6 +27,7 @@ export function createDefaultCheckoutState() {
     discountType: 'none',
     discountValue: '',
     discountReason: '',
+    approveDiscountNow: false,
     settlementMode: 'pay_later', // 'pay_later' | 'paid_full' | 'partial' | 'existing_payment' | 'customer_credit'
     paymentAmount: '',
     paymentMode: 'upi',
@@ -129,6 +130,7 @@ export function buildCheckoutPayload(state, { skipAutoStatutory = false, docType
       type: discType,
       value: Number.isFinite(discVal) && discVal >= 0 ? round2(discVal) : 0,
       reason: discType !== 'none' && discVal > 0 ? String(state.discountReason || '').trim() : undefined,
+      approveNow: Boolean(state.approveDiscountNow),
     },
     settlement: {
       mode,
@@ -407,15 +409,31 @@ export function BookingCheckoutSection({
             </p>
           )}
           {!discountError && effDiscount > 0 && discountApprovalStatus === 'pending_approval' && (
-            <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-1.5">
-              <AppIcon name="approval" size={14} className="shrink-0 mt-0.5" />
-              <span>
-                {discountPolicyConfigured
-                  ? <>Discount exceeds your auto-approval limit ({roleCapPct}%).</>
-                  : <>Discount approval policy is not configured for this business unit (fail-closed).</>
-                }{' '}
-                Booking will save a <strong>draft bill pending finance approval</strong>; payment will not be recorded until approved.
-              </span>
+            <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 px-2.5 py-2 text-[11px] text-amber-900 dark:text-amber-200 space-y-1.5">
+              <div className="flex items-start gap-1.5">
+                <AppIcon name="approval" size={14} className="shrink-0 mt-0.5" />
+                <span>
+                  {discountPolicyConfigured
+                    ? <>Discount exceeds your auto-approval limit ({roleCapPct}%).</>
+                    : <>Discount approval policy is not configured for this business unit (fail-closed).</>
+                  }{' '}
+                  {state.approveDiscountNow
+                    ? <>You are explicitly approving &amp; issuing this discount now (audit-logged).</>
+                    : <>Booking will save a <strong>draft bill pending finance approval</strong>; payment will not be recorded until approved.</>
+                  }
+                </span>
+              </div>
+              {perms.canApproveDiscount && (
+                <label className="flex items-center gap-2 pt-0.5 cursor-pointer font-semibold text-amber-950 dark:text-amber-100">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(state.approveDiscountNow)}
+                    onChange={(e) => update({ approveDiscountNow: e.target.checked })}
+                    className="rounded border-amber-400"
+                  />
+                  Approve this discount now &amp; issue bill immediately
+                </label>
+              )}
             </div>
           )}
         </div>

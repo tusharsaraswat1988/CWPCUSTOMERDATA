@@ -181,6 +181,98 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
   // -----------------------------------------------------------------------
   // 2. Receiving Accounts Report: GET /api/v1/finance/reports/receiving-accounts
   // -----------------------------------------------------------------------
+  if (method === 'GET' && subPath === '/policies/discount') {
+    if (!scope.isSuperadmin) {
+      try {
+        orgScopeService.assertPermission(scope, 'finance.ar.view');
+      } catch (_) {
+        orgScopeService.assertPermission(scope, 'finance.discount.approve');
+      }
+    }
+    const buId = query && query.get('businessUnitId') && query.get('businessUnitId') !== 'all'
+      ? query.get('businessUnitId')
+      : null;
+    if (buId) orgScopeService.assertBusinessUnitAccess(scope, buId);
+    const params = [];
+    let where = `WHERE policy_key = 'discount_policy'`;
+    if (buId) {
+      params.push(buId);
+      where += ` AND (business_unit_id = $1 OR business_unit_id IS NULL)`;
+    }
+    const polRes = await db.query(
+      `SELECT id, business_unit_id, policy_key, is_configured, policy_json, approved_by, approved_at, updated_at
+       FROM public.billing_policy_configs
+       ${where}
+       ORDER BY (business_unit_id IS NOT NULL) DESC, updated_at DESC`,
+      params
+    );
+    return sendSuccess(res, { policies: polRes.rows });
+  }
+
+  if (method === 'PUT' && subPath === '/policies/discount') {
+    orgScopeService.assertPermission(scope, 'finance.gst.policy.manage');
+    const body = await readJsonBody(req);
+    const buId = body.businessUnitId && body.businessUnitId !== 'all' ? String(body.businessUnitId).trim() : null;
+    const rawCaps = body.roleCapsPct && typeof body.roleCapsPct === 'object' ? body.roleCapsPct : {};
+    const sanitizedCaps = {};
+    for (const role of ['superadmin', 'finance_admin', 'business_unit_admin', 'city_manager', 'supervisor']) {
+      if (rawCaps[role] !== undefined && rawCaps[role] !== '') {
+        const v = Number(rawCaps[role]);
+        if (!Number.isFinite(v) || v < 0 || v > 100) {
+          return sendError(res, `Invalid cap percentage for role '${role}' (must be 0-100)`, 400, 'VALIDATION_ERROR');
+        }
+        sanitizedCaps[role] = Number(v.toFixed(2));
+      }
+    }
+    const rawFixedCaps = body.roleCapsFixed && typeof body.roleCapsFixed === 'object' ? body.roleCapsFixed : {};
+    const sanitizedFixedCaps = {};
+    for (const role of ['superadmin', 'finance_admin', 'business_unit_admin', 'city_manager', 'supervisor']) {
+      if (rawFixedCaps[role] !== undefined && rawFixedCaps[role] !== '') {
+        const v = Number(rawFixedCaps[role]);
+        if (!Number.isFinite(v) || v < 0) {
+          return sendError(res, `Invalid fixed cap amount for role '${role}'`, 400, 'VALIDATION_ERROR');
+        }
+        sanitizedFixedCaps[role] = Number(v.toFixed(2));
+      }
+    }
+    const policyJson = { roleCapsPct: sanitizedCaps, roleCapsFixed: sanitizedFixedCaps };
+    const isConfigured = body.isConfigured !== false;
+    const existing = await db.query(
+      `SELECT id FROM public.billing_policy_configs
+       WHERE policy_key = 'discount_policy' AND COALESCE(business_unit_id, '00000000-0000-0000-0000-000000000000'::uuid) = COALESCE($1::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+       LIMIT 1`,
+      [buId]
+    );
+    let saved;
+    if (existing.rows[0]) {
+      saved = (await db.query(
+        `UPDATE public.billing_policy_configs
+         SET is_configured = $2, policy_json = $3::jsonb, approved_by = $4, approved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [existing.rows[0].id, isConfigured, JSON.stringify(policyJson), actorName]
+      )).rows[0];
+    } else {
+      saved = (await db.query(
+        `INSERT INTO public.billing_policy_configs (
+           business_unit_id, policy_key, is_configured, policy_json, approved_by, approved_at
+         ) VALUES ($1, 'discount_policy', $2, $3::jsonb, $4, CURRENT_TIMESTAMP)
+         RETURNING *`,
+        [buId, isConfigured, JSON.stringify(policyJson), actorName]
+      )).rows[0];
+    }
+    if (repos?.auditLogs?.logChange) {
+      await repos.auditLogs.logChange({
+        entityType: 'billing_policy_config',
+        entityId: saved.id,
+        action: 'DISCOUNT_POLICY_UPDATED',
+        changedBy: actorName,
+        afterState: { businessUnitId: buId, isConfigured, policyJson },
+      }).catch(() => null);
+    }
+    return sendSuccess(res, { policy: saved });
+  }
+
   if (method === 'GET' && subPath === '/reports/receiving-accounts') {
     orgScopeService.assertPermission(scope, 'finance.ar.view');
     const buId = query && query.get('businessUnitId') && query.get('businessUnitId') !== 'all'
