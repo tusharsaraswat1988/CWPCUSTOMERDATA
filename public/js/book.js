@@ -26,7 +26,6 @@
     turnstileWidgetId: null,
     idempotencyKey: generateIdempotencyKey(),
     submitting: false,
-    step: 1,
     campaign: extractCampaignParams(),
     map: {
       loaded: false,
@@ -77,6 +76,22 @@
     else if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
     else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
     return digits;
+  }
+
+  /* Strip redundant country prefix visually so +91 never appears twice. */
+  function stripVisibleCountryPrefix(raw) {
+    const val = String(raw || '');
+    const digits = val.replace(/\D/g, '');
+    if (/^\s*(?:\+91|0091|091)[\s-]?/.test(val)) {
+      return val.replace(/^\s*(?:\+91|0091|091)[\s-]*/, '').trimStart();
+    }
+    if (digits.length === 12 && digits.startsWith('91')) {
+      return digits.slice(2);
+    }
+    if (digits.length === 11 && digits.startsWith('0')) {
+      return digits.slice(1);
+    }
+    return val;
   }
 
   function isValidIndianMobile(raw) {
@@ -138,7 +153,7 @@
     const title = document.createElement('strong');
     title.textContent = `Coming soon to ${cityName}!`;
     const body = document.createElement('span');
-    body.textContent = `We are not currently operating in ${cityName}, but you can still submit your enquiry and register your interest.`;
+    body.textContent = `We are not currently operating in ${cityName}, but you can still submit your enquiry to register interest.`;
     copy.appendChild(title);
     copy.appendChild(body);
 
@@ -198,11 +213,11 @@
         const liveLabel = cov.car ? 'Car Care' : 'Solar Care';
         const soonLabel = cov.car ? 'Solar Care' : 'Car Care';
         statusEl.classList.add('is-partial');
-        statusEl.textContent = `${liveLabel} is available in ${city.name}. ${soonLabel} is coming soon — you can still submit your enquiry.`;
+        statusEl.textContent = `${liveLabel} is live in ${city.name}. ${soonLabel} is coming soon.`;
         statusEl.hidden = false;
       } else {
         statusEl.classList.add('is-soon');
-        statusEl.textContent = `Coming soon to ${city.name}. You can still submit your enquiry to register your interest.`;
+        statusEl.textContent = `Coming soon to ${city.name} — you can still register interest.`;
         statusEl.hidden = false;
         if (triggerToast && state.lastToastCityId !== city.cityId) {
           state.lastToastCityId = city.cityId;
@@ -213,14 +228,14 @@
 
     if (submitBtn && !state.submitting) {
       submitBtn.textContent = covStatus === 'expansion_interest'
-        ? 'Register Your Interest'
-        : 'Submit Service Enquiry';
+        ? 'Register interest'
+        : 'Submit enquiry';
     }
   }
 
   function selectService(serviceVal) {
     state.selectedService = serviceVal;
-    document.querySelectorAll('.enq-service-card').forEach((card) => {
+    document.querySelectorAll('.enq-service-tile').forEach((card) => {
       const val = card.getAttribute('data-service');
       const input = card.querySelector('input[type="radio"]');
       const active = val === serviceVal;
@@ -232,7 +247,9 @@
     const showSolar = serviceVal === 'solar' || serviceVal === 'both';
     const carSec = $('carFieldsSection');
     const solarSec = $('solarFieldsSection');
+    const regWrap = $('enqRegNoWrap');
     if (carSec) carSec.hidden = !showCar;
+    if (regWrap) regWrap.hidden = !showCar;
     if (solarSec) solarSec.hidden = !showSolar;
 
     setFieldError('errServiceChoice', null, '');
@@ -240,7 +257,7 @@
   }
 
   function updateSeaterPills(val) {
-    document.querySelectorAll('.enq-pill').forEach((pill) => {
+    document.querySelectorAll('.enq-seg-pill').forEach((pill) => {
       const input = pill.querySelector('input[type="radio"]');
       const selected = Boolean(input && input.value === val);
       pill.classList.toggle('is-selected', selected);
@@ -261,13 +278,12 @@
     if (cityInput) cityInput.value = city ? city.displayLabel : '';
     if (clearBtn) clearBtn.hidden = !city && !(cityInput && cityInput.value);
 
-    // If city changed, clear incompatible locality ID (keep user-entered address line!)
     if (prevCityId !== (city ? city.cityId : null)) {
       state.selectedLocalityId = null;
       state.localitySuggestions = [];
       closeListbox('enqLocalityListbox', 'enqLocalityInput');
       if (state.map.confirmedPin && state.map.detectedCity && city && state.map.detectedCity.cityId !== city.cityId) {
-        updateMapFeedback('Your selected city changed. Please confirm or update the map pin if needed.');
+        updateMapFeedback('Selected city changed. Update the map pin if needed.');
       }
       if (city && evaluateClientCoverage(city, state.selectedService) === 'operational') {
         state.lastToastCityId = null;
@@ -375,7 +391,7 @@
   }
 
   const searchCitiesDebounced = debounce(async (queryText, version) => {
-    const current = () => version === state.citySearchVersion && state.step === 2 && document.activeElement === $('enqCityInput');
+    const current = () => version === state.citySearchVersion && document.activeElement === $('enqCityInput');
     if (!current()) return;
     const q = String(queryText || '').trim();
     if (q.length < 3) {
@@ -387,7 +403,7 @@
       const res = await fetch(`/api/v1/public-enquiry/cities?q=${encodeURIComponent(q)}`);
       if (!current()) return;
       if (!res.ok) {
-        renderCitySuggestions([], res.status === 429 ? 'Too many searches. Please wait a moment.' : 'Unable to search cities right now.');
+        renderCitySuggestions([], res.status === 429 ? 'Too many searches. Wait a moment.' : 'Unable to search cities.');
         return;
       }
       const json = await res.json();
@@ -399,9 +415,8 @@
   }, 300);
 
   const searchLocalitiesDebounced = debounce(async (queryText, version) => {
-    const current = () => version === state.localitySearchVersion && state.step === 2 && document.activeElement === $('enqLocalityInput');
-    if (!current()) return;
-    if (!state.selectedCity) {
+    const current = () => version === state.localitySearchVersion && document.activeElement === $('enqLocalityInput');
+    if (!current() || !state.selectedCity) {
       closeListbox('enqLocalityListbox', 'enqLocalityInput');
       return;
     }
@@ -582,11 +597,10 @@
             ? `Selected pin: ${info.formattedAddress}`
             : `Selected coordinates: ${cleanLat.toFixed(5)}, ${cleanLng.toFixed(5)}`;
         }
-        // If user manually selected a city and GPS city differs, ask — never silently overwrite!
         if (info.matchedCity && state.selectedCity && state.cityConfirmedByUser && info.matchedCity.cityId !== state.selectedCity.cityId) {
           const textEl = $('enqCityMismatchText');
           if (textEl) {
-            textEl.textContent = `The map pin appears to be in ${info.matchedCity.name}, ${info.matchedCity.state}, which differs from your selected city (${state.selectedCity.name}). Which city is your service address in?`;
+            textEl.textContent = `This pin appears to be in ${info.matchedCity.name}, ${info.matchedCity.state} (selected: ${state.selectedCity.name}). Which city?`;
           }
           if (mismatchBox) mismatchBox.hidden = false;
         }
@@ -601,9 +615,9 @@
 
   function confirmPendingPin() {
     if (state.map.gpsBusy || state.map.busy) return;
-    if (state.map.pendingPin?.resolving) { updateMapFeedback('Please wait for the address lookup or skip the map location.'); return; }
+    if (state.map.pendingPin?.resolving) { updateMapFeedback('Please wait for the address lookup or close the map.'); return; }
     if (!$('enqCityMismatchBox').hidden) {
-      updateMapFeedback('Please choose which city to keep before confirming the location.');
+      updateMapFeedback('Choose which city to keep before confirming.');
       return;
     }
     clearGpsHelp();
@@ -617,10 +631,10 @@
     const openBtn = $('enqOpenMapBtn');
     if (label) {
       label.textContent = state.map.confirmedPin.formattedAddress
-        || `Pinned location (${state.map.confirmedPin.latitude.toFixed(5)}, ${state.map.confirmedPin.longitude.toFixed(5)})`;
+        || `Pinned (${state.map.confirmedPin.latitude.toFixed(5)}, ${state.map.confirmedPin.longitude.toFixed(5)})`;
     }
     if (removeBtn) removeBtn.hidden = false;
-    if (openBtn) openBtn.textContent = 'Change Location';
+    if (openBtn) openBtn.textContent = 'Change';
 
     const locInput = $('enqLocalityInput');
     if (locInput && !locInput.value.trim() && state.map.confirmedPin.locality) {
@@ -628,7 +642,7 @@
     }
     state.map.searchVersion += 1;
     $('enqMapPanel').hidden = true;
-    updateMapFeedback('Exact map pin saved. You can change or remove it anytime.');
+    updateMapFeedback('Map pin saved.');
   }
 
   function removeConfirmedPin() {
@@ -645,9 +659,9 @@
     const label = $('enqLocationSummaryLabel');
     const removeBtn = $('enqRemovePinBtn');
     const openBtn = $('enqOpenMapBtn');
-    if (label) label.textContent = 'No map pin selected. You can skip this step.';
+    if (label) label.textContent = 'No pin selected';
     if (removeBtn) removeBtn.hidden = true;
-    if (openBtn) openBtn.textContent = 'Select on Map';
+    if (openBtn) openBtn.textContent = 'Pin on Map';
     updateMapFeedback('');
   }
 
@@ -657,7 +671,7 @@
     const q = (input?.value || '').trim();
     if (!box || q.length < 3) return;
     const version = ++state.map.searchVersion;
-    const current = () => version === state.map.searchVersion && state.step === 2 && !$('enqMapPanel').hidden;
+    const current = () => version === state.map.searchVersion && !$('enqMapPanel').hidden;
     box.replaceChildren();
     box.hidden = false;
     const loading = document.createElement('div');
@@ -702,7 +716,7 @@
       box.replaceChildren();
       const err = document.createElement('div');
       err.className = 'enq-listbox-empty';
-      err.textContent = 'Address search unavailable right now.';
+      err.textContent = 'Address search unavailable.';
       box.appendChild(err);
     }
   }
@@ -736,37 +750,35 @@
     if (state.map.gpsBusy || state.map.busy) return;
     clearGpsHelp();
     if (!navigator.geolocation || window.isSecureContext === false) {
-      updateMapFeedback('Location is unavailable in this browser. Open this page in a secure browser, or choose a pin or enter your address manually.');
+      updateMapFeedback('Location unavailable in this browser. Enter your address manually.');
       return;
     }
     const request = ++state.map.gpsRequest;
     setGpsBusy(true);
-    updateMapFeedback('Requesting your current location. Allow location access if your browser asks.');
+    updateMapFeedback('Requesting current location...');
     const fail = (error) => {
       if (request !== state.map.gpsRequest) return;
       setGpsBusy(false);
       const message = error?.code === 1
-        ? 'Location permission is blocked. Enable device Location and allow location access for this website in your browser settings, then tap Try Again.'
+        ? 'Location permission blocked. Allow access in browser settings and retry.'
         : error?.code === 3
-          ? 'Location took too long. Turn on device Location (GPS), enable precise location if available, and tap Try Again.'
-          : 'Current location is unavailable. Turn on device Location (GPS), allow browser location access, and tap Try Again.';
+          ? 'Location timed out. Enable GPS and tap Try Again.'
+          : 'Current location unavailable. Check GPS settings and retry.';
       showGpsHelp(message);
     };
     try {
       navigator.geolocation.getCurrentPosition(
         async (pos) => {
           if (request !== state.map.gpsRequest) return;
-          const lat = pos.coords.latitude;
-          const lng = pos.coords.longitude;
-          const acc = pos.coords.accuracy;
+          const { latitude: lat, longitude: lng, accuracy: acc } = pos.coords;
           try {
             const available = await ensureMapInitialized(lat, lng);
             if (request !== state.map.gpsRequest) return;
             await setPendingPin(lat, lng, acc, 'current_location');
             if (request !== state.map.gpsRequest) return;
             updateMapFeedback(available
-              ? 'Current location detected. Check the pin and confirm your service location.'
-              : 'Current coordinates detected. You can confirm them even though the interactive map is unavailable.');
+              ? 'Current location detected. Check pin and confirm.'
+              : 'Coordinates detected. You can confirm them.');
           } catch {
             fail({ code: 2 });
           } finally {
@@ -785,13 +797,13 @@
      Turnstile Loading (only when configured)
      ======================================================================== */
   function initTurnstile(siteKey) {
-    if (!siteKey || state.step !== 2) return;
+    if (!siteKey) return;
     const container = $('turnstileWidget');
     if (!container) return;
     container.hidden = false;
 
     const renderWidget = () => {
-      if (state.step !== 2 || !window.turnstile || state.turnstileWidgetId !== null) return;
+      if (!window.turnstile || state.turnstileWidgetId !== null) return;
       state.turnstileWidgetId = window.turnstile.render(container, {
         sitekey: siteKey,
         theme: 'light',
@@ -825,163 +837,115 @@
       if (!cfg) return;
       state.config = cfg;
 
-      // Apply admin-configured branding logo
       const logo = $('enqBrandLogo');
       if (logo && cfg.branding?.headerLogo) {
         logo.src = cfg.branding.headerLogo;
       }
 
-      // Header phone link
       const phoneLink = $('enqHeaderPhone');
       if (phoneLink && cfg.contact?.phone) {
         phoneLink.href = `tel:${cfg.contact.phone}`;
-        const textSpan = phoneLink.querySelector('.enq-header-phone-text');
-        if (textSpan) textSpan.textContent = cfg.contact.phone;
       }
 
-      // Pre-fill editable default city (NOT marked as user-confirmed!)
       if (cfg.defaultCity && !state.selectedCity && !state.cityEdited && !$('enqCityInput')?.value.trim()) {
         applyCitySelection(cfg.defaultCity, { confirmedByUser: false, triggerToast: false });
       }
 
-      // Anti-bot configuration
       if (cfg.security?.turnstileSiteKey) {
         initTurnstile(cfg.security.turnstileSiteKey);
       } else if (cfg.security?.challengeToken) {
         state.turnstileToken = cfg.security.challengeToken;
       }
     } catch {
-      // Keep page usable even if config request hiccups
+      // Keep page usable if config hiccups
     }
   }
 
   /* ========================================================================
-     Form Validation & Submission
+     Single-Page Validation & Submission
      ======================================================================== */
-  function showStep(step, { focus = true } = {}) {
-    state.step = Math.max(1, Math.min(2, step));
-    if (state.step !== 2) {
-      state.citySearchVersion += 1;
-      state.localitySearchVersion += 1;
-      closeListbox('enqCityListbox', 'enqCityInput');
-      closeListbox('enqLocalityListbox', 'enqLocalityInput');
-      cancelGpsRequest();
-      state.map.operation += 1;
-      state.map.searchVersion += 1;
-      state.map.busy = false;
-    }
-    document.querySelectorAll('[data-enq-step]').forEach(el => {
-      el.hidden = Number(el.dataset.enqStep) !== state.step;
-    });
-    document.querySelectorAll('[data-enq-progress]').forEach(el => {
-      const n = Number(el.dataset.enqProgress);
-      el.classList.toggle('is-complete', n < state.step);
-      if (n === state.step) el.setAttribute('aria-current', 'step');
-      else el.removeAttribute('aria-current');
-    });
-    $('enqJourney').hidden = false;
-    $('enqStepNav').hidden = false;
-    $('enqBackBtn').hidden = state.step === 1;
-    $('enqNextBtn').hidden = state.step === 2;
-    $('enqStepStatus').textContent = 'Step ' + state.step + ' of 2: ' + ['Service and contact', 'Location and submit'][state.step - 1];
-    if (focus) {
-      const legend = document.querySelector('[data-enq-step="' + state.step + '"] legend');
-      if (legend) {
-        legend.setAttribute('tabindex', '-1');
-        legend.focus({ preventScroll: true });
-        legend.scrollIntoView({ block: 'start' });
-      }
-    }
-    if (state.step === 2 && state.config?.security?.turnstileSiteKey) {
-      initTurnstile(state.config.security.turnstileSiteKey);
-    }
-  }
-
-  function validateForm(onlyStep = null) {
+  function validateForm() {
     let valid = true;
     let firstInvalid = null;
     showBannerError('');
 
-    if (onlyStep === null || onlyStep === 1) {
-      if (!state.selectedService || !['car', 'solar', 'both'].includes(state.selectedService)) {
-        setFieldError('errServiceChoice', null, 'Please select Car Care, Solar Care, or Both.');
-        valid = false;
-        firstInvalid = firstInvalid || document.querySelector('input[name="serviceChoice"]');
-      } else {
-        setFieldError('errServiceChoice', null, '');
-      }
-      // Optional Solar numeric validation only when shown & non-empty
-      const wantsSolar = state.selectedService === 'solar' || state.selectedService === 'both';
-      const panelEl = $('enqPanelCount');
-      const kwEl = $('enqKwLoad');
-      setFieldError('errPanelCount', panelEl, '');
-      setFieldError('errKwLoad', kwEl, '');
-      if (wantsSolar) {
-        const pRaw = (panelEl?.value || '').trim();
-        if (pRaw !== '' || panelEl?.validity.badInput) {
-          const pNum = Number(pRaw);
-          if (!Number.isInteger(pNum) || pNum < 1 || pNum > 100000 || panelEl.validity.badInput) {
-            setFieldError('errPanelCount', panelEl, 'Enter a whole number of panels from 1 to 100,000.');
-            valid = false;
-            firstInvalid = firstInvalid || panelEl;
-          }
-        }
-        const kRaw = (kwEl?.value || '').trim();
-        if (kRaw !== '' || kwEl?.validity.badInput) {
-          const kNum = Number(kRaw);
-          if (!Number.isFinite(kNum) || kNum < 0.1 || kNum > 100000 || kwEl.validity.badInput) {
-            setFieldError('errKwLoad', kwEl, 'Enter a capacity from 0.1 to 100,000 kW.');
-            valid = false;
-            firstInvalid = firstInvalid || kwEl;
-          }
+    if (!state.selectedService || !['car', 'solar', 'both'].includes(state.selectedService)) {
+      setFieldError('errServiceChoice', null, 'Please select Car Care, Solar Care, or Both.');
+      valid = false;
+      firstInvalid = firstInvalid || document.querySelector('input[name="serviceChoice"]');
+    } else {
+      setFieldError('errServiceChoice', null, '');
+    }
+
+    const wantsSolar = state.selectedService === 'solar' || state.selectedService === 'both';
+    const panelEl = $('enqPanelCount');
+    const kwEl = $('enqKwLoad');
+    setFieldError('errPanelCount', panelEl, '');
+    setFieldError('errKwLoad', kwEl, '');
+    if (wantsSolar) {
+      const pRaw = (panelEl?.value || '').trim();
+      if (pRaw !== '' || panelEl?.validity.badInput) {
+        const pNum = Number(pRaw);
+        if (!Number.isInteger(pNum) || pNum < 1 || pNum > 100000 || panelEl.validity.badInput) {
+          setFieldError('errPanelCount', panelEl, 'Enter a whole number from 1 to 100,000.');
+          valid = false;
+          firstInvalid = firstInvalid || panelEl;
         }
       }
-
-      const nameEl = $('enqName');
-      const nameVal = (nameEl?.value || '').trim();
-      if (!nameVal || nameVal.length < 2) {
-        setFieldError('errName', nameEl, 'Please enter your full name (at least 2 characters).');
-        valid = false;
-        firstInvalid = firstInvalid || nameEl;
-      } else {
-        setFieldError('errName', nameEl, '');
-      }
-
-      const phoneEl = $('enqPhone');
-      const phoneRaw = (phoneEl?.value || '').trim();
-      if (!phoneRaw || !isValidIndianMobile(phoneRaw)) {
-        setFieldError('errPhone', phoneEl, 'Please enter a valid 10-digit Indian mobile number.');
-        valid = false;
-        firstInvalid = firstInvalid || phoneEl;
-      } else {
-        setFieldError('errPhone', phoneEl, '');
+      const kRaw = (kwEl?.value || '').trim();
+      if (kRaw !== '' || kwEl?.validity.badInput) {
+        const kNum = Number(kRaw);
+        if (!Number.isFinite(kNum) || kNum < 0.1 || kNum > 100000 || kwEl.validity.badInput) {
+          setFieldError('errKwLoad', kwEl, 'Enter capacity from 0.1 to 100,000 kW.');
+          valid = false;
+          firstInvalid = firstInvalid || kwEl;
+        }
       }
     }
-    if (onlyStep === null || onlyStep === 2) {
-      const emailEl = $('enqEmail');
-      const emailVal = (emailEl?.value || '').trim();
-      if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
-        setFieldError('errEmail', emailEl, 'Please enter a valid email address.');
-        valid = false;
-        firstInvalid = firstInvalid || emailEl;
-      } else {
-        setFieldError('errEmail', emailEl, '');
-      }
 
-      // Reject unrecognised typed city text instead of saving garbage
-      const cityInput = $('enqCityInput');
-      const cityText = (cityInput?.value || '').trim();
-      if (cityText && (!state.selectedCity || cityText !== state.selectedCity.displayLabel)) {
-        setFieldError('errCity', cityInput, 'Please pick a city from the suggestions or clear the city field.');
-        valid = false;
-        firstInvalid = firstInvalid || cityInput;
-      } else {
-        setFieldError('errCity', cityInput, '');
-      }
+    const nameEl = $('enqName');
+    const nameVal = (nameEl?.value || '').trim();
+    if (!nameVal || nameVal.length < 2) {
+      setFieldError('errName', nameEl, 'Please enter your full name (at least 2 characters).');
+      valid = false;
+      firstInvalid = firstInvalid || nameEl;
+    } else {
+      setFieldError('errName', nameEl, '');
     }
+
+    const phoneEl = $('enqPhone');
+    const phoneRaw = (phoneEl?.value || '').trim();
+    if (!phoneRaw || !isValidIndianMobile(phoneRaw)) {
+      setFieldError('errPhone', phoneEl, 'Please enter a valid 10-digit Indian mobile number.');
+      valid = false;
+      firstInvalid = firstInvalid || phoneEl;
+    } else {
+      setFieldError('errPhone', phoneEl, '');
+    }
+
+    const cityInput = $('enqCityInput');
+    const cityText = (cityInput?.value || '').trim();
+    if (cityText && (!state.selectedCity || cityText !== state.selectedCity.displayLabel)) {
+      setFieldError('errCity', cityInput, 'Pick a city from the suggestions or clear it.');
+      valid = false;
+      firstInvalid = firstInvalid || cityInput;
+    } else {
+      setFieldError('errCity', cityInput, '');
+    }
+
+    const emailEl = $('enqEmail');
+    const emailVal = (emailEl?.value || '').trim();
+    if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
+      const more = $('enqMoreDetails');
+      if (more) more.open = true;
+      setFieldError('errEmail', emailEl, 'Please enter a valid email address.');
+      valid = false;
+      firstInvalid = firstInvalid || emailEl;
+    } else {
+      setFieldError('errEmail', emailEl, '');
+    }
+
     if (firstInvalid && typeof firstInvalid.focus === 'function') {
-      const step = Number(firstInvalid.closest('[data-enq-step]')?.dataset.enqStep);
-      if (step && step !== state.step) showStep(step, { focus: false });
       firstInvalid.focus({ preventScroll: true });
       firstInvalid.scrollIntoView({ block: 'center' });
     }
@@ -1047,9 +1011,7 @@
     const titleEl = $('successTitle');
     const msgEl = $('successMessage');
     const badgeEl = $('successStatusBadge');
-    if (titleEl) {
-      titleEl.textContent = isExpansion ? 'Interest registered!' : 'Enquiry received!';
-    }
+    if (titleEl) titleEl.textContent = isExpansion ? 'Interest registered!' : 'Enquiry received!';
     if (msgEl) {
       msgEl.textContent = isExpansion
         ? `Thank you for your interest in bringing CWP services to ${enquiry.cityName || 'your city'}.`
@@ -1093,13 +1055,11 @@
   async function handleSubmit(e) {
     e.preventDefault();
     if (state.submitting) return;
-    if (state.step < 2) {
-      if (validateForm(state.step)) showStep(state.step + 1);
-      return;
-    }
     if (!validateForm()) return;
     if (state.map.gpsBusy || state.map.busy || (!$('enqMapPanel').hidden && state.map.pendingPin)) {
-      showBannerError('Please confirm or skip your map location before submitting.');
+      const more = $('enqMoreDetails');
+      if (more) more.open = true;
+      showBannerError('Please confirm or close your map pin before submitting.');
       return;
     }
     if (state.config?.security?.turnstileSiteKey && !state.turnstileToken) {
@@ -1111,11 +1071,9 @@
     state.submitting = true;
     const form = $('enquiryForm');
     form.setAttribute('aria-busy', 'true');
-    $('enqBackBtn').disabled = true;
-    document.querySelector('[data-enq-step="2"]').inert = true;
-    $('enqSubmitStatus').textContent = 'Sending your enquiry. Please keep this page open.';
+    $('enqSubmitStatus').textContent = 'Sending your enquiry...';
     const submitBtn = $('enqSubmitBtn');
-    const origText = submitBtn ? submitBtn.textContent : 'Submit Service Enquiry';
+    const origText = submitBtn ? submitBtn.textContent : 'Submit enquiry';
     if (submitBtn) {
       submitBtn.disabled = true;
       submitBtn.textContent = 'Submitting...';
@@ -1127,15 +1085,16 @@
       let res, json;
       try {
         res = await fetch('/api/v1/public-enquiry/submit', {
-        signal: controller.signal,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildPayload()),
-      });
+          signal: controller.signal,
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildPayload()),
+        });
         json = await res.json().catch(() => ({}));
       } finally { clearTimeout(timeout); }
+
       if (!res.ok || json.success !== true || !json.data?.enquiry) {
-        const msg = json?.error?.message || json?.error || 'Could not confirm your enquiry. Your details are still on this page — please retry.';
+        const msg = json?.error?.message || json?.error || 'Could not confirm your enquiry. Please retry.';
         showBannerError(typeof msg === 'string' ? msg : 'Could not confirm your enquiry. Please retry.');
         if (json?.error?.code === 'CAPTCHA_INVALID' || json?.error?.code === 'CAPTCHA_REPLAY' || json?.error?.code === 'CAPTCHA_REQUIRED') {
           if (window.turnstile && state.turnstileWidgetId !== null) {
@@ -1149,7 +1108,7 @@
       }
       renderSuccess(json.data.enquiry);
     } catch {
-      showBannerError('Network error. Your details are still on screen — please retry submitting.');
+      showBannerError('Network error. Your details are still here — please retry.');
       state.turnstileToken = '';
       if (window.turnstile && state.turnstileWidgetId !== null) {
         window.turnstile.reset(state.turnstileWidgetId);
@@ -1159,8 +1118,6 @@
     } finally {
       state.submitting = false;
       form.removeAttribute('aria-busy');
-      $('enqBackBtn').disabled = false;
-      document.querySelector('[data-enq-step="2"]').inert = false;
       $('enqSubmitStatus').textContent = '';
       if (submitBtn) {
         submitBtn.disabled = false;
@@ -1184,17 +1141,17 @@
     $('enqMapSearchResults').hidden = true;
     $('enqMapSearchResults').replaceChildren();
     $('enqMapDetectedAddress').textContent = '';
-    for (const [err, id] of [['errName','enqName'],['errPhone','enqPhone'],['errEmail','enqEmail'],['errPanelCount','enqPanelCount'],['errKwLoad','enqKwLoad']]) setFieldError(err, $(id), '');
+    for (const [err, id] of [['errName', 'enqName'], ['errPhone', 'enqPhone'], ['errEmail', 'enqEmail'], ['errPanelCount', 'enqPanelCount'], ['errKwLoad', 'enqKwLoad']]) {
+      setFieldError(err, $(id), '');
+    }
     updateSeaterPills('');
     selectService('');
     const otherWrap = $('enqOtherSourceWrap');
     const otherInput = $('enqOtherSourceName');
     if (otherWrap) otherWrap.hidden = true;
     if (otherInput) otherInput.value = '';
-    const addrDisc = $('enqAddressDisclosure');
-    const notesDisc = $('enqNotesDisclosure');
-    if (addrDisc) addrDisc.open = false;
-    if (notesDisc) notesDisc.open = false;
+    const more = $('enqMoreDetails');
+    if (more) more.open = false;
     showBannerError('');
     if (state.config?.defaultCity) {
       applyCitySelection(state.config.defaultCity, { confirmedByUser: false, triggerToast: false });
@@ -1209,31 +1166,37 @@
     }
     $('enqSuccessView').hidden = true;
     $('enquiryForm').hidden = false;
-    showStep(1);
   }
 
   function bindEvents() {
-    // Service category cards
-    document.querySelectorAll('.enq-service-card').forEach((card) => {
+    document.querySelectorAll('.enq-service-tile').forEach((card) => {
       const val = card.getAttribute('data-service');
       const input = card.querySelector('input[type="radio"]');
       card.addEventListener('click', () => selectService(val));
       input?.addEventListener('change', () => selectService(val));
     });
 
-    // Seating pills
-    document.querySelectorAll('.enq-pill input[type="radio"]').forEach((input) => {
+    document.querySelectorAll('.enq-seg-pill input[type="radio"]').forEach((input) => {
       input.addEventListener('change', () => updateSeaterPills(input.value));
     });
 
-    // Inline error clearing on input
     $('enqName')?.addEventListener('input', () => setFieldError('errName', $('enqName'), ''));
-    $('enqPhone')?.addEventListener('input', () => setFieldError('errPhone', $('enqPhone'), ''));
+
+    // Immediately strip redundant +91 / 0091 / 0 prefix on input or paste
+    const phoneEl = $('enqPhone');
+    const cleanPhoneField = () => {
+      if (!phoneEl) return;
+      const cleaned = stripVisibleCountryPrefix(phoneEl.value);
+      if (cleaned !== phoneEl.value) phoneEl.value = cleaned;
+      setFieldError('errPhone', phoneEl, '');
+    };
+    phoneEl?.addEventListener('input', cleanPhoneField);
+    phoneEl?.addEventListener('paste', () => setTimeout(cleanPhoneField, 0));
+
     $('enqEmail')?.addEventListener('input', () => setFieldError('errEmail', $('enqEmail'), ''));
     $('enqPanelCount')?.addEventListener('input', () => setFieldError('errPanelCount', $('enqPanelCount'), ''));
     $('enqKwLoad')?.addEventListener('input', () => setFieldError('errKwLoad', $('enqKwLoad'), ''));
 
-    // City combobox
     const cityInput = $('enqCityInput');
     const clearBtn = $('enqCityClearBtn');
     cityInput?.addEventListener('input', () => {
@@ -1267,9 +1230,6 @@
         e.preventDefault();
         applyCitySelection(state.citySuggestions[state.activeCityIndex], { confirmedByUser: true, triggerToast: true });
         return;
-      } else if (e.key === 'Escape') {
-        closeListbox('enqCityListbox', 'enqCityInput');
-        return;
       } else {
         return;
       }
@@ -1289,7 +1249,6 @@
       cityInput?.focus();
     });
 
-    // Locality autocomplete (Varanasi master only)
     const locInput = $('enqLocalityInput');
     locInput?.addEventListener('input', () => {
       state.selectedLocalityId = null;
@@ -1326,7 +1285,6 @@
       setTimeout(() => closeListbox('enqLocalityListbox', 'enqLocalityInput'), 150);
     });
 
-    // Map controls
     $('enqOpenMapBtn')?.addEventListener('click', async () => {
       if (state.map.gpsBusy || state.map.busy) return;
       const operation = ++state.map.operation;
@@ -1338,7 +1296,7 @@
       state.map.pendingPin = pin ? { ...pin } : null;
       state.map.detectedCity = null;
       $('enqCityMismatchBox').hidden = true;
-      $('enqMapDetectedAddress').textContent = pin ? (pin.formattedAddress || 'Previously selected location') : (available ? 'Tap the map or move the pin to select your service location, or use Recenter to My Location.' : 'You can use your current location or enter your address manually.');
+      $('enqMapDetectedAddress').textContent = pin ? (pin.formattedAddress || 'Previously selected location') : (available ? 'Tap the map or drag the pin, or tap Recenter.' : 'Use your current location or enter address manually.');
     });
     $('enqUseGpsBtn')?.addEventListener('click', requestCurrentGps);
     $('enqRecenterMapBtn')?.addEventListener('click', requestCurrentGps);
@@ -1362,10 +1320,7 @@
     });
     $('enqMapSearchBtn')?.addEventListener('click', runMapSearch);
     $('enqMapSearchInput')?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        runMapSearch();
-      }
+      if (e.key === 'Enter') { e.preventDefault(); runMapSearch(); }
     });
     $('enqUseDetectedCityBtn')?.addEventListener('click', () => {
       if (state.map.detectedCity) {
@@ -1377,7 +1332,6 @@
       $('enqCityMismatchBox').hidden = true;
     });
 
-    // Optional lead source & conditional Other text input
     const leadSourceEl = $('enqLeadSource');
     const otherSourceWrap = $('enqOtherSourceWrap');
     const otherSourceInput = $('enqOtherSourceName');
@@ -1387,21 +1341,12 @@
       if (!isOther && otherSourceInput) otherSourceInput.value = '';
     });
 
-    // Step navigation keeps the original controls mounted and values intact.
-    $('enqNextBtn')?.addEventListener('click', () => {
-      if (!state.submitting && validateForm(state.step)) showStep(state.step + 1);
-    });
-    $('enqBackBtn')?.addEventListener('click', () => {
-      if (!state.submitting) { showBannerError(''); showStep(state.step - 1); }
-    });
-    // Submit & Done
     $('enquiryForm')?.addEventListener('submit', handleSubmit);
     $('successDoneBtn')?.addEventListener('click', resetFormForNewEnquiry);
   }
 
   document.addEventListener('DOMContentLoaded', () => {
     bindEvents();
-    showStep(1, { focus: false });
     if (state.campaign.preselectedService) {
       selectService(state.campaign.preselectedService);
     }

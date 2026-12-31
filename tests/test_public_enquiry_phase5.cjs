@@ -4,58 +4,79 @@ const vm = require('node:vm');
 const path = require('node:path');
 const js = fs.readFileSync(path.join(__dirname, '../public/js/book.js'), 'utf8');
 const results = [];
-const e = (v = '', step = 1) => ({ value: v, hidden: false, validity: { badInput: false }, dataset: { enqStep: String(step) }, textContent: '', disabled: false, setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] }, focus() {}, scrollIntoView() {}, closest() { return this }, replaceChildren() {}, classList: { toggle() {}, add() {} } });
+const e = (v = '') => ({ value: v, hidden: false, open: false, validity: { badInput: false }, textContent: '', disabled: false, setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] }, focus() {}, scrollIntoView() {}, replaceChildren() {}, classList: { toggle() {}, add() {} } });
+
 async function run() {
-  const els = { enqName: e('Test User', 1), enqPhone: e('9876543210', 1), enqEmail: e('', 2), enqCityInput: e('', 2), enqPanelCount: e('', 1), enqKwLoad: e('', 1), enqMapPanel: e(), enqCityMismatchBox: e(), enqSubmitBtn: e(), enquiryForm: e(), enqSuccessView: e(), enqGpsHelp: e() };
-  els.enqMapPanel.hidden = true; els.enqCityMismatchBox.hidden = true;
-  const steps = [e('', 1), e('', 2)], radio = e('', 1);
-  const doc = { getElementById: id => els[id] ?? (els[id] = e()), querySelector: q => q.includes('serviceChoice') ? radio : q === '[data-enq-step="2"]' ? steps[1] : null, querySelectorAll: q => q === '[data-enq-step]' ? steps : [], addEventListener() {} };
+  const els = {
+    enqName: e('Test User'),
+    enqPhone: e('9876543210'),
+    enqEmail: e(''),
+    enqCityInput: e(''),
+    enqPanelCount: e(''),
+    enqKwLoad: e(''),
+    enqMapPanel: e(),
+    enqCityMismatchBox: e(),
+    enqSubmitBtn: e(),
+    enquiryForm: e(),
+    enqSuccessView: e(),
+    enqGpsHelp: e(),
+    enqMoreDetails: e(),
+    formErrorBanner: e(),
+  };
+  els.enqMapPanel.hidden = true;
+  els.enqCityMismatchBox.hidden = true;
+  const radio = e('');
+  const doc = {
+    getElementById: id => els[id] ?? (els[id] = e()),
+    querySelector: q => q.includes('serviceChoice') ? radio : null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+  };
   let calls = [], mode = 'network';
-  const fetch = async (url, opts) => { if (url.endsWith('/config')) return { ok: true, json: async () => ({ data: {} }) }; calls.push({ url, body: JSON.parse(opts.body) }); if (mode === 'network') throw Error('offline'); return { ok: true, json: async () => ({ success: true, data: { enquiry: { enquiryRef: 'TEST-REF', serviceChoice: 'car', coverageStatus: 'operational' } } }) } };
+  const fetch = async (url, opts) => {
+    if (url.endsWith('/config')) return { ok: true, json: async () => ({ data: {} }) };
+    calls.push({ url, body: JSON.parse(opts.body) });
+    if (mode === 'network') throw Error('offline');
+    return { ok: true, json: async () => ({ success: true, data: { enquiry: { enquiryRef: 'TEST-REF', serviceChoice: 'car', coverageStatus: 'operational' } } }) };
+  };
   const context = { document: doc, window: { location: { search: '', pathname: '/book' } }, URLSearchParams, AbortController, fetch, setTimeout, clearTimeout };
-  const exposed = js.replace(/\}\)\(\);\s*$/, 'return {state,showStep,validateForm,handleSubmit,removeConfirmedPin,confirmPendingPin,refreshConfig,normalizePhoneDigits,isValidIndianMobile};})();');
+  const exposed = js.replace(/\}\)\(\);\s*$/, 'return {state,validateForm,handleSubmit,removeConfirmedPin,confirmPendingPin,refreshConfig,normalizePhoneDigits,stripVisibleCountryPrefix,isValidIndianMobile,selectService};})();');
   const api = vm.runInNewContext(exposed, context);
   const test = (name, value) => { assert.ok(value, name); results.push(name); };
 
+  // Phone normalization & visible +91 stripping
+  test('stripVisibleCountryPrefix removes +91', api.stripVisibleCountryPrefix('+91 98765-43210') === '98765-43210');
+  test('stripVisibleCountryPrefix removes 0091', api.stripVisibleCountryPrefix('0091 98765 43210') === '98765 43210');
+  test('stripVisibleCountryPrefix removes 12-digit 91', api.stripVisibleCountryPrefix('919876543210') === '9876543210');
   test('phone normalize +91 space/hyphen', api.normalizePhoneDigits('+91 98765-43210') === '9876543210' && api.isValidIndianMobile('+91 98765-43210'));
   test('phone normalize 0091 prefix', api.normalizePhoneDigits('0091 98765 43210') === '9876543210' && api.isValidIndianMobile('0091 98765 43210'));
   test('phone normalize leading 0', api.normalizePhoneDigits('098765-43210') === '9876543210' && api.isValidIndianMobile('098765-43210'));
   test('phone normalize invalid length rejected', !api.isValidIndianMobile('+91 98765 4321'));
 
-  api.showStep(1, { focus: false });
-  test('initial 2-step visibility', !steps[0].hidden && steps[1].hidden);
-  test('service required', !api.validateForm(1));
-  api.state.selectedService = 'solar';
+  // Single-page validation
+  test('service required', !api.validateForm());
+  api.selectService('solar');
   els.enqPanelCount.value = '100001';
-  test('solar upper bound', !api.validateForm(1));
+  test('solar upper bound', !api.validateForm());
   els.enqPanelCount.value = '12';
   els.enqKwLoad.value = '5.5';
-  test('valid service and contact on step 1', api.validateForm(1));
+  test('valid solar single-page form', api.validateForm());
 
   els.enqPhone.value = '123';
-  test('invalid phone caught on step 1', !api.validateForm(1));
+  test('invalid phone rejected', !api.validateForm());
   els.enqPhone.value = '9876543210';
 
-  api.showStep(2, { focus: false });
-  test('step 2 visibility', steps[0].hidden && !steps[1].hidden);
-  api.showStep(1, { focus: false });
-  test('back retains values', els.enqPanelCount.value === '12' && els.enqName.value === 'Test User');
-
-  api.showStep(2, { focus: false });
-  test('blank optional city valid', api.validateForm());
   els.enqCityInput.value = 'Invalid city';
-  test('unconfirmed city rejected', !api.validateForm(2));
+  test('unconfirmed city rejected', !api.validateForm());
   els.enqCityInput.value = '';
-  els.enqEmail.value = 'not-an-email';
-  test('invalid optional email rejected on step 2', !api.validateForm(2));
+
+  els.enqEmail.value = 'bad-email';
+  els.enqMoreDetails.open = false;
+  test('invalid email auto-opens disclosure', !api.validateForm() && els.enqMoreDetails.open === true);
   els.enqEmail.value = '';
 
-  els.enqPhone.value = '123';
-  test('final validation returns to step 1', !api.validateForm() && api.state.step === 1);
-  els.enqPhone.value = '9876543210';
-  api.showStep(2, { focus: false });
-
-  api.state.selectedService = 'car';
+  // Map pin guards
+  api.selectService('car');
   api.state.map.pendingPin = { latitude: 25, longitude: 82, resolving: true };
   api.confirmPendingPin();
   test('unresolved pin blocked', !api.state.map.confirmedPin);
@@ -66,7 +87,9 @@ async function run() {
   api.removeConfirmedPin();
   test('remove clears pin and closes map', !api.state.map.pendingPin && els.enqMapPanel.hidden && els.enqCityMismatchBox.hidden);
 
-  const evt = { preventDefault() {} }, key = api.state.idempotencyKey;
+  // Submission, failure retention, retry idempotency, success, duplicate block
+  const evt = { preventDefault() {} };
+  const key = api.state.idempotencyKey;
   api.state.map.busy = true;
   await api.handleSubmit(evt);
   test('busy map blocks submission', calls.length === 0);
@@ -74,8 +97,8 @@ async function run() {
 
   await api.handleSubmit(evt);
   test('network failure retains form', els.enqName.value === 'Test User' && !els.enquiryForm.hidden);
-  test('failure unlocks controls', !api.state.submitting && !steps[1].inert && !els.enqSubmitBtn.disabled);
-  test('failure feedback', els.formErrorBanner.textContent.includes('Network error'));
+  test('failure unlocks submit button', !api.state.submitting && !els.enqSubmitBtn.disabled);
+  test('failure feedback displayed', els.formErrorBanner.textContent.includes('Network error'));
 
   mode = 'success';
   await api.handleSubmit(evt);
