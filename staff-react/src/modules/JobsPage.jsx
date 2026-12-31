@@ -3,6 +3,7 @@ import { useSearch } from 'wouter';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getTodayIst, restStaffRequest } from '../lib/apiClient';
 import { formatStaffDateDisplay, formatStaffTimeDisplay, getCurrentIstMonthKey } from '../lib/dateTime';
+import { formatStaffSchedule, getStaffJobStatusMeta, parseStaffJobNotes } from '../lib/staffPresentation';
 import { DatePicker } from '../components/DateTimeControls';
 import { vibrateSuccess } from '../lib/haptics';
 import { getFastSoftGps, prewarmSoftGps } from '../lib/geolocation';
@@ -882,32 +883,47 @@ export default function JobsPage() {
         role="tablist"
         aria-label="Job categories"
       >
-        {canDcc && (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={segment === 'dcc'}
-            onClick={() => setSegment('dcc')}
-            className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold whitespace-normal break-words leading-tight cursor-pointer ${
-              segment === 'dcc' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
-            }`}
-          >
-            {t('jobs.dccTab', { count: dccJobs.length })}
-          </button>
-        )}
-        {hasOtherRoles && (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={segment === 'special'}
-            onClick={() => setSegment('special')}
-            className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold whitespace-normal break-words leading-tight cursor-pointer ${
-              segment === 'special' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
-            }`}
-          >
-            {t('jobs.specialTab', { count: otherJobs.length })}
-          </button>
-        )}
+        {canDcc && (() => {
+          const dccRemaining = dccJobs.filter((j) => {
+            const st = String(j.status || '').toLowerCase();
+            return !(st === 'completed' || st === 'verified' || st === 'car_not_available' || j.completedToday || j.carNotAvailable);
+          }).length;
+          const label = dccRemaining < dccJobs.length
+            ? (lang === 'hinglish' ? `Cleaning (${dccRemaining}/${dccJobs.length})` : `${t('jobs.dccTab', { count: `${dccRemaining}/${dccJobs.length}` })}`)
+            : t('jobs.dccTab', { count: dccJobs.length });
+          return (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={segment === 'dcc'}
+              onClick={() => setSegment('dcc')}
+              className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold whitespace-normal break-words leading-tight cursor-pointer ${
+                segment === 'dcc' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })()}
+        {hasOtherRoles && (() => {
+          const activeOtherCount = otherJobs.filter((j) => {
+            const st = String(j.status || '').toLowerCase();
+            return !['completed', 'verified', 'cancelled', 'failed'].includes(st);
+          }).length;
+          return (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={segment === 'special'}
+              onClick={() => setSegment('special')}
+              className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold whitespace-normal break-words leading-tight cursor-pointer ${
+                segment === 'special' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
+              }`}
+            >
+              {t('jobs.specialTab', { count: activeOtherCount })}
+            </button>
+          );
+        })()}
         {canSolar && (
           <button
             type="button"
@@ -1059,61 +1075,51 @@ export default function JobsPage() {
               const isCarMissing = st === 'car_not_available' || job.carNotAvailable || Boolean(localProof?.isNotPresent);
               const telHref = safeTelHref(job.customerPhone || job.customerNumber || job.phone);
 
-              const badgeLabel = syncConflict
-                ? (lang === 'hi' ? 'टकराव — रीफ़्रेश करें' : 'Conflict (Refresh)')
-                : syncFailed
-                ? t('jobs.statusSyncFailed')
-                : syncWaiting
-                ? t('jobs.statusWaitingSync')
-                : isStopped
-                ? t('jobs.paused')
-                : isCarMissing
-                ? t('jobs.carNotPresent')
-                : isDone
-                ? t('jobs.statusSaved')
-                : t('jobs.statusPending');
-
-              const badgeTone = syncConflict
-                ? 'warning'
-                : syncFailed
-                ? 'danger'
-                : syncWaiting
-                ? 'warning'
-                : isStopped
-                ? 'neutral'
-                : isCarMissing
-                ? 'warning'
-                : isDone
-                ? 'success'
-                : 'info';
+              const dccMeta = getStaffJobStatusMeta(st, {
+                lang,
+                syncConflict,
+                syncFailed,
+                syncWaiting,
+                isStopped,
+                isCarMissing,
+                isDone,
+                isVerified: st === 'verified',
+              });
+              const badgeLabel = dccMeta.label;
+              const badgeTone = dccMeta.tone;
 
               const isHighlighted = Boolean(highlightJobId && String(vehKey) === String(highlightJobId));
 
               return (
                 <div id={`job-card-${vehKey}`} key={vehKey} className={`scroll-mt-20 ${isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : ''}`}>
-                <Card>
+                <Card className="!p-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-500">
+                      <div className="text-[11px] font-semibold text-slate-500">
                         {t('jobs.stopNumber', { num: job.stopOrder ?? idx + 1 })}
                         {job.frequency ? ` · ${job.frequency}` : ''}
                       </div>
-                      <h3 className="text-lg font-bold text-slate-900 break-words">{job.customerName}</h3>
-                      <div className="text-sm font-semibold text-slate-700 mt-1">
+                      <h3 className="text-[17px] font-bold text-slate-900 leading-snug break-words">{job.customerName}</h3>
+                      <div className="text-[13px] font-semibold text-slate-700 mt-0.5 tabular-nums">
                         {job.vehicle || 'Vehicle'}
                         {job.carMake ? ` · ${job.carMake}` : ''}
                         {job.carColor ? ` · ${job.carColor}` : ''}
                       </div>
                     </div>
-                    <StatusBadge label={badgeLabel} tone={badgeTone} />
+                    <StatusBadge label={badgeLabel} tone={badgeTone} className="shrink-0 max-w-full leading-tight" />
                   </div>
 
-                  {renderStaffAddressBlock(job, t)}
-                  {job.instructions && job.instructions !== job.parkingDetails && (
-                    <p className="text-sm leading-relaxed text-slate-700 mt-2 bg-amber-50 p-3 rounded-xl border border-amber-200">
-                      {job.instructions}
-                    </p>
-                  )}
+                  {renderStaffAddressBlock(job, t, lang)}
+                  {job.instructions && job.instructions !== job.parkingDetails && (() => {
+                    const parsed = parseStaffJobNotes(job.instructions, lang);
+                    if (!parsed.messages.length && !parsed.cleanNote) return null;
+                    return (
+                      <div className="text-xs leading-snug text-slate-700 mt-1.5 bg-amber-50 px-2.5 py-2 rounded-xl border border-amber-200 space-y-0.5">
+                        {parsed.messages.map((m, i) => <div key={i} className="font-semibold text-amber-950">{m}</div>)}
+                        {parsed.cleanNote && <div>{parsed.cleanNote}</div>}
+                      </div>
+                    );
+                  })()}
                   {isStopped && (
                     <div className="mt-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium">
                       {t('jobs.servicePausedNote', { reason: job.stoppedReason || t('jobs.defaultStoppedReason') })}
@@ -1298,85 +1304,71 @@ export default function JobsPage() {
             const isHighlighted = Boolean(highlightJobId && String(jId) === String(highlightJobId));
             const catBucket = normalizeServiceJobBucket(job);
             const catMeta = getServiceBucketMeta(catBucket, t);
+            const scheduleText = formatStaffSchedule(job.scheduledDate, job.scheduledTime, lang);
+            const spMeta = getStaffJobStatusMeta(st, {
+              lang,
+              syncConflict,
+              syncFailed,
+              syncWaiting,
+              isDone: st === 'completed',
+              isVerified: st === 'verified',
+            });
+            const parsedNotes = parseStaffJobNotes(job.specialInstructions || job.instructions, lang);
+            const showServiceTitle = job.serviceType && job.serviceType.toLowerCase() !== catMeta.label.toLowerCase();
 
             return (
               <div id={`job-card-${jId}`} key={jId} className={`scroll-mt-20 ${isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : ''}`}>
-              <Card>
+              <Card className="!p-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                      <StatusBadge label={catMeta.label} tone={catMeta.tone} />
-                      {(job.scheduledDate || job.scheduledTime) && (
-                        <span className="text-xs font-semibold text-slate-600 tabular-nums">
-                          {[
-                            job.scheduledDate ? formatStaffDateDisplay(job.scheduledDate, lang, { compact: true }) : '',
-                            job.scheduledTime ? formatStaffTimeDisplay(job.scheduledTime, lang, { includeSeconds: false }) : '',
-                          ].filter(Boolean).join(' · ')}
+                    <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                      <StatusBadge label={catMeta.label} tone={catMeta.tone} className="!py-0.5 !px-2 !text-[11px]" />
+                      {scheduleText && (
+                        <span className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                          {scheduleText}
                         </span>
                       )}
                     </div>
-                    <div className="text-sm font-semibold text-blue-800">
-                      {job.serviceType || catMeta.label}
-                    </div>
-                    <h3 className="text-lg font-bold text-slate-900 break-words">{job.customerName}</h3>
-                    <div className="text-sm text-slate-600 mt-1">
-                      {job.panelCount ? `${job.panelCount} Solar Panels` : job.vehicle || '—'}
-                      {job.carColor ? ` · ${job.carColor}` : ''}
+                    {showServiceTitle && (
+                      <div className="text-xs font-semibold text-blue-800 leading-tight">
+                        {job.serviceType}
+                      </div>
+                    )}
+                    <h3 className="text-[17px] font-bold text-slate-900 leading-snug break-words">{job.customerName}</h3>
+                    <div className="text-[13px] text-slate-600 mt-0.5 font-medium">
+                      {catBucket === 'solar'
+                        ? (job.panelCount ? `${job.panelCount} Solar Panels` : '')
+                        : [job.vehicle || '', job.carColor || ''].filter(Boolean).join(' · ')}
                     </div>
                   </div>
                   <StatusBadge
-                    label={
-                      syncConflict
-                        ? (lang === 'hi' ? 'टकराव — रीफ़्रेश करें' : 'Conflict (Refresh)')
-                        : syncFailed
-                        ? t('jobs.statusSyncFailed')
-                        : syncWaiting
-                        ? t('jobs.statusWaitingSync')
-                        : st === 'enrolled'
-                        ? t('jobs.accepted')
-                        : st === 'in_progress'
-                        ? t('jobs.statusInProgress')
-                        : st === 'completed'
-                        ? t('jobs.statusCompleted')
-                        : st === 'verified'
-                        ? t('jobs.statusVerified')
-                        : st === 'assigned'
-                        ? t('jobs.statusAssigned')
-                        : st === 'cancelled'
-                        ? t('jobs.statusCancelled')
-                        : st.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())
-                    }
-                    tone={
-                      syncConflict
-                        ? 'warning'
-                        : syncFailed
-                        ? 'danger'
-                        : syncWaiting
-                        ? 'warning'
-                        : st === 'completed' || st === 'verified'
-                        ? 'success'
-                        : st === 'in_progress'
-                        ? 'info'
-                        : 'neutral'
-                    }
+                    label={spMeta.label}
+                    tone={spMeta.tone}
+                    className="shrink-0 max-w-full leading-tight"
                   />
                 </div>
 
-                {renderStaffAddressBlock(job, t)}
-                {(job.specialInstructions || job.instructions) && (
-                  <p className="text-sm leading-relaxed text-slate-700 mt-2 bg-amber-50 p-3 rounded-xl border border-amber-200">
-                    {job.specialInstructions || job.instructions}
-                  </p>
+                {renderStaffAddressBlock(job, t, lang)}
+                {(parsedNotes.messages.length > 0 || parsedNotes.cleanNote) && (
+                  <div className="text-xs leading-snug text-slate-700 mt-1.5 bg-amber-50 px-2.5 py-2 rounded-xl border border-amber-200 space-y-0.5">
+                    {parsedNotes.messages.map((m, i) => (
+                      <div key={i} className="font-semibold text-amber-950 flex items-center gap-1">
+                        <span className="material-symbols-outlined text-[14px] text-emerald-700" aria-hidden="true">check_circle</span>
+                        <span>{m}</span>
+                      </div>
+                    ))}
+                    {parsedNotes.cleanNote && <div>{parsedNotes.cleanNote}</div>}
+                  </div>
                 )}
 
                 {st === 'in_progress' && (
-                  <div className="mt-2.5 p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-950 space-y-1">
+                  <div className="mt-1.5 px-2.5 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-950 space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
                       <span className="inline-flex items-center gap-1">
                         <span className="material-symbols-outlined text-[15px] text-sky-700" aria-hidden="true">schedule</span>
                         {job.startedAt
-                          ? t('jobs.inProgressStartedAt', { time: formatStaffTimeDisplay(job.startedAt, lang) })
-                          : t('jobs.statusInProgress')}
+                          ? t('jobs.inProgressStartedAt', { time: formatStaffTimeDisplay(job.startedAt, lang, { includeSeconds: false }) })
+                          : (lang === 'hinglish' ? 'Ab cleaning poori karke baad ki photo lein.' : t('jobs.inProgressCarWashHint'))}
                       </span>
                       {Array.isArray(job.beforePhotos) && job.beforePhotos.length > 0 && (
                         <button
@@ -1393,9 +1385,6 @@ export default function JobsPage() {
                         </button>
                       )}
                     </div>
-                    {isCarWashJob(job) && (
-                      <div className="text-[11px] text-sky-900">{t('jobs.inProgressCarWashHint')}</div>
-                    )}
                   </div>
                 )}
 
@@ -1491,42 +1480,45 @@ export default function JobsPage() {
                         {isCarWashJob(job) ? t('jobs.completeAfterWashBtn') : t('jobs.complete')}
                       </Button>
                     )}
-                    <Button
-                      variant="secondary"
-                      size="md"
-                      icon="report_problem"
-                      onClick={() => {
-                        setExceptionTarget(job);
-                        setExcReason('customer_unavailable');
-                        setExcRemarks('');
-                        setExceptionError('');
-                      }}
-                    >
-                      {t('jobs.reportException')}
-                    </Button>
-                    {telHref && (
-                      <a
-                        href={telHref}
-                        aria-label={t('jobs.callCustomer')}
-                        className="min-h-12 min-w-12 px-3 text-sm rounded-xl inline-flex items-center justify-center gap-1.5 font-semibold border bg-slate-50 text-slate-800 hover:bg-slate-100 border-slate-300"
-                      >
-                        <span className="material-symbols-outlined text-[19px]" aria-hidden="true">call</span>{t('jobs.callShort')}
-                      </a>
-                    )}
-                    {(() => {
-                      const navUrl = resolveStaffNavUrl(job);
-                      return navUrl ? (
+                    <div className="grid grid-cols-3 gap-1.5 w-full">
+                      {telHref && (
                         <a
-                          href={navUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          aria-label={t('jobs.navigate')}
-                          className="min-h-12 min-w-12 px-3 text-sm rounded-xl inline-flex items-center justify-center gap-1.5 font-semibold border bg-slate-50 text-slate-800 hover:bg-slate-100 border-slate-300"
+                          href={telHref}
+                          aria-label={t('jobs.callCustomer')}
+                          className="min-h-11 px-2 text-xs rounded-xl inline-flex items-center justify-center gap-1 font-semibold border bg-slate-50 text-slate-800 hover:bg-slate-100 border-slate-300"
                         >
-                          <span className="material-symbols-outlined text-[19px]" aria-hidden="true">directions</span>{t('jobs.directionsShort')}
+                          <span className="material-symbols-outlined text-[17px]" aria-hidden="true">call</span>{t('jobs.callShort')}
                         </a>
-                      ) : null;
-                    })()}
+                      )}
+                      {(() => {
+                        const navUrl = resolveStaffNavUrl(job);
+                        return navUrl ? (
+                          <a
+                            href={navUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={t('jobs.navigate')}
+                            className="min-h-11 px-2 text-xs rounded-xl inline-flex items-center justify-center gap-1 font-semibold border bg-slate-50 text-slate-800 hover:bg-slate-100 border-slate-300"
+                          >
+                            <span className="material-symbols-outlined text-[17px]" aria-hidden="true">directions</span>{t('jobs.directionsShort')}
+                          </a>
+                        ) : null;
+                      })()}
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="!min-h-11 !px-2 !text-xs"
+                        icon="report_problem"
+                        onClick={() => {
+                          setExceptionTarget(job);
+                          setExcReason('customer_unavailable');
+                          setExcRemarks('');
+                          setExceptionError('');
+                        }}
+                      >
+                        {t('jobs.reportException')}
+                      </Button>
+                    </div>
                   </div>
                 )}
               </Card>

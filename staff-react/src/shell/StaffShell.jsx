@@ -11,6 +11,8 @@ import { registerBackButtonHandler } from '../lib/platform';
 import { closeTopCameraOverlay, isCameraOverlayOpen, useIsCameraOverlayOpen } from '../lib/modalGuard';
 import { useAttendanceReminders } from '../lib/attendanceReminders';
 import { useStaffNotifications } from '../lib/staffNotifications';
+import { formatStaffSchedule } from '../lib/staffPresentation';
+import { NewBookingAlertModal } from '../components/NewBookingAlertModal';
 import { Button, Dialog, StatusBadge } from '../components/ui';
 
 const NAV_ITEMS = [
@@ -184,7 +186,7 @@ export function StaffShell({ children }) {
                 {latestBookingAlert.updateType ? t('shell.event.'+latestBookingAlert.updateType) : t('shell.newBooking', { service: latestBookingAlert.serviceType || latestBookingAlert.serviceCategory })}
               </div>
               <div className="text-[11px] text-emerald-900 truncate">
-                {[latestBookingAlert.customerName, latestBookingAlert.vehicle, latestBookingAlert.scheduledDate]
+                {[latestBookingAlert.customerName, latestBookingAlert.vehicle, formatStaffSchedule(latestBookingAlert.scheduledDate, latestBookingAlert.scheduledTime, lang)]
                   .filter(Boolean)
                   .join(' · ')}
               </div>
@@ -214,6 +216,9 @@ export function StaffShell({ children }) {
           </div>
         </div>
       )}
+
+      {/* Actionable New Booking Popup (stays open until accepted; never interrupts camera) */}
+      <NewBookingAlertModal />
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-lg mx-auto px-3 sm:px-4 py-3 space-y-3">

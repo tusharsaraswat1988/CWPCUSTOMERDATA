@@ -282,17 +282,17 @@ export default function AttendancePage() {
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-3 text-xs">
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+        <div className="grid grid-cols-2 gap-2.5 text-xs">
+          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
             <div className="text-slate-500">{t('att.checkinTime')}</div>
-            <div className="text-sm font-bold text-slate-900 mt-1">
-              {record?.checkin_at ? formatStaffTimeDisplay(record.checkin_at, lang) : pendingCheckin ? t('att.pendingSend') : '—'}
+            <div className="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">
+              {record?.checkin_at ? formatStaffTimeDisplay(record.checkin_at, lang, { includeSeconds: false }) : pendingCheckin ? t('att.pendingSend') : '—'}
             </div>
           </div>
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
             <div className="text-slate-500">{t('att.checkoutTime')}</div>
-            <div className="text-sm font-bold text-slate-900 mt-1">
-              {record?.checkout_at ? formatStaffTimeDisplay(record.checkout_at, lang) : pendingCheckout ? t('att.pendingSend') : '—'}
+            <div className="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">
+              {record?.checkout_at ? formatStaffTimeDisplay(record.checkout_at, lang, { includeSeconds: false }) : pendingCheckout ? t('att.pendingSend') : '—'}
             </div>
           </div>
         </div>

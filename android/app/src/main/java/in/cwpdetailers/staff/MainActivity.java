@@ -20,11 +20,13 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CwpSecureCameraPlugin.class);
         registerPlugin(CwpOfflineStorePlugin.class);
         registerPlugin(CwpSecureStorePlugin.class);
+        registerPlugin(CwpStaffAlertsPlugin.class);
         super.onCreate(savedInstanceState);
+        CwpStaffAlertsPlugin.ensureNotificationChannels(this);
 
-        // Single authoritative Android 15/16 (targetSdk 36) edge-to-edge WindowInsets handler.
-        // Uses adjustResize + Math.max(systemBars.bottom, ime.bottom) so system bars and IME
-        // never double-pad or collide with Capacitor's Keyboard resize listener.
+        // Single authoritative Android 8–16 edge-to-edge WindowInsets handler.
+        // Paired with windowSoftInputMode="adjustNothing" so system bars and IME
+        // NEVER double-resize or create a blank white gap above the numeric keyboard.
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         getWindow().setStatusBarColor(Color.parseColor("#0E141B"));
         getWindow().setNavigationBarColor(Color.parseColor("#0E141B"));
@@ -52,7 +54,7 @@ public class MainActivity extends BridgeActivity {
                         if (getBridge() != null && getBridge().getWebView() != null) {
                             WebView wv = getBridge().getWebView();
                             wv.evaluateJavascript(
-                                    "document.documentElement.dataset.imeOpen='" + (open ? "true" : "false") + "';",
+                                    "document.documentElement.dataset.imeOpen='" + (open ? "true" : "false") + "';window.dispatchEvent(new Event('resize'));",
                                     null
                             );
                         }

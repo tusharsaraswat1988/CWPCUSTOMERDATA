@@ -123,6 +123,7 @@ export function MonthlyAttendanceCalendar() {
   const { lang } = useI18n();
   const { isOnline } = useSync();
   const hi = lang === 'hi';
+  const isHinglish = lang === 'hinglish';
   const current = getTodayIst().slice(0,7);
   const [month,setMonth] = useState(current);
   const [selected,setSelected] = useState(getTodayIst());
@@ -134,15 +135,42 @@ export function MonthlyAttendanceCalendar() {
   });
   const days = Array.isArray(query.data?.days) ? query.data.days : [];
   const info = d => STATES[attendanceCategory(d)] || STATES.unknown;
-  const label = d => info(d)[hi ? 1 : 0];
+  const HINGLISH_STATE = {
+    present: 'Poore din ki haziri',
+    half: 'Aadhe din ki haziri',
+    absent: 'Gair hazir',
+    weekly_off: 'Chhutti (Weekly off)',
+    paid_leave: 'Chhutti',
+    unpaid_leave: 'Chhutti (Unpaid)',
+    holiday: 'Chhutti',
+    today_pending: 'Aaj duty chal rahi hai',
+    today_not_started: 'Aaj haziri baaki hai',
+    unresolved: 'Jaanch baaki hai',
+  };
+  const label = d => {
+    const k = attendanceCategory(d);
+    if (isHinglish && HINGLISH_STATE[k]) return HINGLISH_STATE[k];
+    return (STATES[k] || STATES.unknown)[hi ? 1 : 0];
+  };
+  const statLabel = k => (isHinglish && HINGLISH_STATE[k]) ? HINGLISH_STATE[k] : STATES[k][hi ? 1 : 0];
   const chosen = days.find(d=>d.date===selected);
   const offset = (new Date(month+'-01T00:00:00Z').getUTCDay()+6)%7;
   const counts = summarizeAttendance(days);
-  return <Card title={hi?'महीने की हाज़िरी':'Monthly attendance'} subtitle={hi?'दिन पर टैप करके जानकारी देखें':'Tap a date to see details'}>
-    <input type="month" aria-label={hi?'महीना':'Month'} value={month} max={current} onChange={e=>{if(e.target.value && e.target.value<=current){setMonth(e.target.value);setSelected('');setDetailOpen(false)}}} className="w-full min-h-12 rounded-xl border border-slate-300 p-2 text-base mb-3"/>
-    {!isOnline ? <p role="status">{hi?'हाज़िरी देखने के लिए इंटरनेट चालू करें।':'Connect to the internet to view attendance.'}</p> : query.isError ? <div role="alert"><p>{hi?'हाज़िरी की जानकारी नहीं मिली।':'Attendance could not be loaded.'}</p><Button onClick={()=>query.refetch()}>{hi?'फिर कोशिश करें':'Try again'}</Button></div> : query.isPending ? <p aria-live="polite">{hi?'जानकारी आ रही है...':'Loading attendance...'}</p> : <>
+  const hasTodayPending = Boolean(counts.today_pending > 0);
+  return <Card title={hi?'महीने की हाज़िरी':isHinglish?'Is mahine ki haziri':'Monthly attendance'} subtitle={hi?'दिन पर टैप करके जानकारी देखें':isHinglish?'Kisi bhi tareekh par dabakar detail dekhein':'Tap a date to see details'}>
+    <input type="month" aria-label={hi?'महीना':'Month'} value={month} max={current} onChange={e=>{if(e.target.value && e.target.value<=current){setMonth(e.target.value);setSelected('');setDetailOpen(false)}}} className="w-full min-h-11 rounded-xl border border-slate-300 p-2 text-sm mb-3"/>
+    {!isOnline ? <p role="status" className="text-sm">{hi?'हाज़िरी देखने के लिए इंटरनेट चालू करें।':isHinglish?'Haziri dekhne ke liye internet chalu karein.':'Connect to the internet to view attendance.'}</p> : query.isError ? <div role="alert" className="space-y-2"><p className="text-sm">{hi?'हाज़िरी की जानकारी नहीं मिली।':isHinglish?'Haziri load nahi hui. Dobara try karein.':'Attendance could not be loaded.'}</p><Button size="sm" onClick={()=>query.refetch()}>{hi?'फिर कोशिश करें':isHinglish?'Dobara try karein':'Try again'}</Button></div> : query.isPending ? <p aria-live="polite" className="text-sm">{hi?'जानकारी आ रही है...':isHinglish?'Haziri aa rahi hai...':'Loading attendance...'}</p> : <>
+      {hasTodayPending && (
+        <div role="status" className="mb-3 rounded-xl border border-cyan-200 bg-cyan-50 px-3 py-2 text-xs font-medium text-cyan-950">
+          {hi
+            ? 'आज की हाज़िरी लग गई है। ड्यूटी पूरी होने (चेक-आउट) के बाद आज का दिन फ़ाइनल गिना जाएगा।'
+            : isHinglish
+            ? 'Aaj ki haziri lag gayi hai. Duty poori hone (check-out) ke baad aaj ka attendance final hoga.'
+            : 'You are checked in today. Today counts as a finalized present day after check-out.'}
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-2 mb-3 text-center">
-        {['present','half','absent','unresolved'].map(k=><div key={k} className={'rounded-xl p-2 '+STATES[k][3]}><div className="text-xl font-bold">{counts[k]||0}</div><div className="text-xs">{STATES[k][hi?1:0]}</div></div>)}
+        {['present','half','absent','unresolved'].map(k=><div key={k} className={'rounded-xl px-2 py-2 '+STATES[k][3]}><div className="text-lg font-bold tabular-nums">{counts[k]||0}</div><div className="text-[11px] font-semibold leading-tight">{statLabel(k)}</div></div>)}
       </div>
       {counts.unresolved>0 && <div role="status" className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{hi?'कुछ दिनों की जाँच बाकी है। इन्हें हाज़िर या गैरहाज़िर नहीं गिना गया है। सुपरवाइज़र से बात करें।':'Some days need review. They are not counted as present or absent. Ask your supervisor.'}{counts.shift_unconfigured>0 && <p className="mt-1">{hi?'ड्यूटी का समय तय नहीं:':'Duty timing missing:'} {counts.shift_unconfigured}</p>}</div>}
       <div className="grid grid-cols-7 gap-1 text-center">

@@ -78,19 +78,30 @@ export function StaffLoginGate() {
       <header className="cwp-login-header bg-[#0E141B] text-white px-5 pt-3 pb-6 transition-[padding] duration-150">
         <div className="max-w-sm mx-auto">
           <div className="flex justify-end">
-            <div className="inline-flex rounded-xl border border-slate-600 p-0.5 text-sm font-semibold">
-              {['en','hi'].map(l=><button key={l} type="button" disabled={submitting} onClick={()=>{setLang(l);setError('')}} aria-pressed={lang===l} className={'min-h-10 px-3 rounded-lg '+(lang===l?'bg-white text-[#0E141B]':'text-slate-200')}>{l==='en'?'English':'हिन्दी'}</button>)}
+            <div className="inline-flex rounded-xl border border-slate-600 p-0.5 text-xs font-semibold">
+              {[{ id: 'hinglish', label: 'Hinglish' }, { id: 'hi', label: 'हिन्दी' }, { id: 'en', label: 'EN' }].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => { setLang(item.id); setError(''); }}
+                  aria-pressed={lang === item.id}
+                  className={'min-h-9 px-2.5 rounded-lg ' + (lang === item.id ? 'bg-white text-[#0E141B]' : 'text-slate-200')}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
           </div>
-          <div className="cwp-login-brand flex items-center gap-3 mt-2.5">
-            <BrandLogo darkSurface slot="loginLogo" alt="CWP Detailers" className="cwp-login-logo size-12 rounded-xl object-contain shrink-0 transition-all duration-150"/>
-            <div><h1 className="text-xl font-bold leading-tight">{t('login.title')}</h1><p className="mt-0.5 text-xs text-slate-300">{t('login.brandLine')}</p></div>
+          <div className="cwp-login-brand flex items-center gap-3 mt-2">
+            <BrandLogo darkSurface slot="loginLogo" alt="CWP Detailers" className="cwp-login-logo size-11 rounded-xl object-contain shrink-0 transition-all duration-150"/>
+            <div><h1 className="text-lg font-bold leading-tight">{t('login.title')}</h1><p className="mt-0.5 text-xs text-slate-300">{t('login.brandLine')}</p></div>
           </div>
         </div>
       </header>
-      <section className="w-full max-w-sm mx-auto flex-1 px-5 py-5">
-        <h2 className="text-xl font-bold text-slate-900">{t('login.welcome')}</h2>
-        <p className="cwp-login-subtitle text-sm leading-relaxed text-slate-600 mt-1 mb-5">{t('login.subtitle')}</p>
+      <section className="cwp-login-form-wrap w-full max-w-sm mx-auto flex-1 px-5 py-4">
+        <h2 className="text-lg font-bold text-slate-900">{t('login.welcome')}</h2>
+        <p className="cwp-login-subtitle text-sm leading-snug text-slate-600 mt-1 mb-4">{t('login.subtitle')}</p>
         {authState === 'service_unavailable' ? (
           <div role="alert" className="mb-4 p-3 rounded-xl border border-amber-200 bg-amber-50 text-sm text-amber-950 space-y-2">
             <p>{error || t('login.serviceUnavailable')}</p>
@@ -120,6 +131,7 @@ export function StaffLoginGate() {
                 required
                 disabled={submitting}
                 value={phone}
+                onFocus={e => setTimeout(() => e.target.scrollIntoView({ behavior: 'smooth', block: 'center' }), 150)}
                 onChange={e=>{const digits=e.target.value.replace(/\D/g,'');setPhone(digits.length===12&&digits.startsWith('91')?digits.slice(2):digits.slice(0,10));setError('')}}
                 onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();pinInputRef.current?.focus();}}}
                 placeholder={t('login.mobilePlaceholder')}
@@ -143,6 +155,7 @@ export function StaffLoginGate() {
                 required
                 disabled={submitting}
                 value={pin}
+                onFocus={e => setTimeout(() => e.target.scrollIntoView({ behavior: 'smooth', block: 'center' }), 150)}
                 onChange={e=>{setPin(e.target.value.replace(/\D/g,'').slice(0,6));setError('')}}
                 placeholder={t('login.pinPlaceholder')}
                 className="min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none focus:outline-none focus-visible:outline-none"
@@ -160,9 +173,9 @@ export function StaffLoginGate() {
           </div>
           <Button type="submit" size="lg" variant="primary" loading={submitting} className="w-full" icon="login">{submitting?t('login.signingIn'):t('login.signIn')}</Button>
         </form>
-        <div className="mt-5 text-center text-sm text-slate-600 leading-relaxed">{t('login.helpPin')}</div>
+        <div className="cwp-login-help mt-4 text-center text-xs text-slate-600 leading-relaxed">{t('login.helpPin')}</div>
         {!isNativeContainer() && (
-          <div className="mt-5 pt-4 border-t border-slate-200/80 dark:border-slate-700/80 text-center">
+          <div className="cwp-login-download mt-4 pt-3 border-t border-slate-200/80 dark:border-slate-700/80 text-center">
             <a
               href="/staff/download"
               className="inline-flex items-center justify-center gap-1.5 min-h-11 px-3 rounded-xl text-sm font-medium text-[#007A85] dark:text-[#4FD1C5] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"

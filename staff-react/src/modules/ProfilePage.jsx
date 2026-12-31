@@ -13,6 +13,8 @@ import { useTracking } from '../lib/trackingEngine';
 import { useSync } from '../lib/syncEngine';
 import { Button, Card, Input, StatusBadge, useToast } from '../components/ui';
 import { AttendanceAssistantPanel } from '../components/AttendanceAssistantPanel';
+import { isNativeAlertsAvailable, openDeviceAppSettings, playNativeTestAlert } from '../lib/staffAlerts';
+import { vibrateNotification } from '../lib/haptics';
 
 export default function ProfilePage() {
   const { staff, isAuthenticated } = useStaffAuth();
@@ -100,7 +102,11 @@ export default function ProfilePage() {
         <div className="divide-y divide-slate-100 text-sm">
           <div className="flex items-center justify-between gap-2 min-h-12 py-2">
             <span className="font-semibold">{t('prof.languageLabel')}</span>
-            <select aria-label={t('prof.languageLabel')} value={lang} onChange={e=>setLang(e.target.value)} className="h-11 py-1.5 leading-snug rounded-xl bg-slate-50 border border-slate-300 px-3 text-sm font-medium"><option value="en">English</option><option value="hi">हिन्दी</option></select>
+            <select aria-label={t('prof.languageLabel')} value={lang} onChange={e=>setLang(e.target.value)} className="h-11 py-1.5 leading-snug rounded-xl bg-slate-50 border border-slate-300 px-3 text-sm font-medium">
+              <option value="hinglish">Hinglish</option>
+              <option value="hi">हिन्दी</option>
+              <option value="en">English</option>
+            </select>
           </div>
           <div className="flex items-center justify-between gap-2 min-h-12 py-2">
             <span className="font-semibold">{lang === 'hi' ? 'थीम' : 'Theme'}</span>
@@ -112,12 +118,35 @@ export default function ProfilePage() {
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 min-h-12 py-2">
             <span className="font-semibold">{t('prof.pwaNotifLabel')}</span>
-            {notificationPermission==='granted' ? <StatusBadge tone="success" label={t('prof.remindersOn')}/> : notificationPermission==='denied'||notificationPermission==='unsupported' ? <StatusBadge tone="warning" label={t('prof.remindersAttention')}/> : <Button size="sm" variant="secondary" onClick={()=>requestNotificationPermission()}>{t('prof.pwaEnableNotif')}</Button>}
+            <div className="flex items-center gap-2">
+              {notificationPermission==='granted' ? <StatusBadge tone="success" label={t('prof.remindersOn')}/> : notificationPermission==='denied'||notificationPermission==='unsupported' ? <StatusBadge tone="warning" label={t('prof.remindersAttention')}/> : <Button size="sm" variant="secondary" onClick={()=>requestNotificationPermission()}>{t('prof.pwaEnableNotif')}</Button>}
+              {isNativeAlertsAvailable() && notificationPermission==='denied' && (
+                <Button size="sm" variant="secondary" onClick={()=>openDeviceAppSettings()}>
+                  {lang === 'hi' ? 'सेटिंग्स' : 'Settings'}
+                </Button>
+              )}
+            </div>
           </div>
-          {notificationPermission==='denied' && <p className="py-2 text-sm text-amber-900">{t('prof.pwaNotifBlockedHint')}</p>}
-          <div className="flex items-center justify-between gap-2 min-h-12 py-2">
+          {notificationPermission==='denied' && <p className="py-2 text-xs text-amber-900">{t('prof.pwaNotifBlockedHint')}</p>}
+          <div className="flex flex-wrap items-center justify-between gap-2 min-h-12 py-2">
             <span className="font-semibold">{t('prof.newJobSound')}</span>
-            <button type="button" role="switch" aria-label={t('prof.newJobSound')} aria-checked={bookingSound} onClick={()=>setBookingSound(!bookingSound)} className="min-h-12 flex items-center gap-2"><span className="text-sm font-medium">{bookingSound?t('prof.remindersOn'):t('prof.soundOff')}</span><span className={'w-11 h-6 rounded-full p-0.5 '+(bookingSound?'bg-[#087C65]':'bg-slate-400')}><span className={'block size-5 rounded-full bg-white shadow-sm transition-transform '+(bookingSound?'translate-x-5':'')}/></span></button>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                icon="volume_up"
+                onClick={async () => {
+                  const res = await playNativeTestAlert();
+                  if (!res?.played) {
+                    vibrateNotification();
+                  }
+                  toast.info(lang === 'hi' ? 'अलर्ट आवाज़ और वाइब्रेशन टेस्ट किया गया।' : lang === 'en' ? 'Sound & vibration alert tested.' : 'Alert aawaz aur vibration test kiya gaya.');
+                }}
+              >
+                {lang === 'hi' ? 'टेस्ट' : lang === 'en' ? 'Test' : 'Test karein'}
+              </Button>
+              <button type="button" role="switch" aria-label={t('prof.newJobSound')} aria-checked={bookingSound} onClick={()=>setBookingSound(!bookingSound)} className="min-h-11 flex items-center gap-2"><span className="text-xs font-medium">{bookingSound?t('prof.remindersOn'):t('prof.soundOff')}</span><span className={'w-11 h-6 rounded-full p-0.5 '+(bookingSound?'bg-[#087C65]':'bg-slate-400')}><span className={'block size-5 rounded-full bg-white shadow-sm transition-transform '+(bookingSound?'translate-x-5':'')}/></span></button>
+            </div>
           </div>
           <AttendanceAssistantPanel />
           <details className="py-2 text-sm"><summary className="min-h-12 flex items-center cursor-pointer font-medium">{t('prof.locationHelp')}</summary><p className="text-slate-600 text-sm mb-2">{t('prof.locationHelpText')}</p><div className="flex flex-wrap items-center gap-2 mb-2"><StatusBadge tone={tracking.isOnDuty ? (tracking.status === 'tracking' ? 'success' : tracking.status === 'permission_denied' ? 'danger' : 'warning') : 'neutral'} label={t(tracking.statusLabelKey || `track.status.${tracking.status}`)} />{tracking.queuedCount > 0 && <StatusBadge tone="info" label={`${tracking.queuedCount}`} />}</div>{tracking.overflowWarning && <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2 mb-2">{t('track.overflowWarning', { count: tracking.droppedCount })}</p>}<p className="text-sm mb-2">{t('prof.lastLocation')}: {tracking.lastSentAt?formatStaffDateDisplay(tracking.lastSentAt,lang,{compact:true}):t('prof.notRecorded')}</p><Button size="sm" variant="secondary" icon="my_location" onClick={()=>tracking.sendHeartbeatNow()}>{t('prof.shareLocation')}</Button></details>

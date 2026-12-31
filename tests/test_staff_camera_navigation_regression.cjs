@@ -250,7 +250,7 @@ async function main() {
         name: 'DCC evidence capture + submit',
         path: '/staff/jobs?tab=dcc',
         open: (p) => p.locator('main button').filter({ hasText: /photo_camera/i }).first().tap(),
-        submitLabel: /Confirm & Save|Save on Phone|Save/i,
+        submitLabel: /Confirm & Save|Save on Phone|Kaam submit karein|Save/i,
         expectEndpoint: '/workforce/me/dcc-completions',
       },
       {
@@ -258,30 +258,30 @@ async function main() {
         path: '/staff/jobs?tab=special',
         specialStatus: 'enrolled',
         solarInProgress: false,
-        open: (p) => p.getByRole('button', { name: /Start Job|Start Service|Start/i }).first().tap(),
-        submitLabel: /Start Job Now|Start/i,
+        open: (p) => p.getByRole('button', { name: /Start Job|Start Service|Start|Kaam shuru/i }).first().tap(),
+        submitLabel: /Start Job Now|Start|Kaam shuru/i,
         expectEndpoint: '/bookings/special-jobs/job-cw-start/start',
       },
       {
         name: 'Car Wash AFTER photo + complete',
         path: '/staff/jobs?tab=special',
         specialStatus: 'in_progress',
-        open: (p) => p.getByRole('button', { name: /Complete After Wash|Complete/i }).first().tap(),
-        submitLabel: /Complete Job|Complete/i,
+        open: (p) => p.getByRole('button', { name: /Complete After Wash|Complete|Kaam complete/i }).first().tap(),
+        submitLabel: /Complete Job|Complete|Kaam complete|Kaam submit/i,
         expectEndpoint: '/bookings/special-jobs/job-cw-done/complete',
       },
       {
         name: 'Solar cleaning photo + complete',
         path: '/staff/jobs?tab=solar',
-        open: (p) => p.getByRole('button', { name: /Complete Visit/i }).first().tap(),
-        submitLabel: /Confirm Complete|Complete/i,
+        open: (p) => p.getByRole('button', { name: /Complete Visit|Complete|Kaam complete/i }).first().tap(),
+        submitLabel: /Confirm Complete|Complete|Kaam complete|Kaam submit/i,
         expectEndpoint: '/workforce/me/solar-visits/solar-e2e-1/complete',
       },
       {
         name: 'Attendance selfie capture + checkin',
         path: '/staff/attendance',
-        open: (p) => p.getByRole('button', { name: /Start duty/i }).first().tap(),
-        submitLabel: /Confirm check-in|Save check-in|Submit/i,
+        open: (p) => p.getByRole('button', { name: /Start duty|Haziri/i }).first().tap(),
+        submitLabel: /Confirm check-in|Save check-in|Submit|Kaam submit/i,
         expectEndpoint: '/workforce/me/attendance/checkin',
       },
     ];
@@ -446,22 +446,29 @@ async function main() {
       const page = await ctx.newPage();
       await page.addInitScript(() => {
         const listeners = [];
-        window.__triggerAndroidBack = () => listeners.forEach((fn) => fn({ canGoBack: true }));
+        window.__backListeners = listeners;
+        window.__triggerAndroidBack = () => listeners.slice().forEach((fn) => fn({ canGoBack: true }));
         window.Capacitor = {
           isNativePlatform: () => true,
+          isPluginAvailable: () => false,
           getPlatform: () => 'android',
           Plugins: {
             App: {
               addListener: (evt, fn) => {
                 if (evt === 'backButton') listeners.push(fn);
-                return Promise.resolve({ remove: () => {} });
+                return Promise.resolve({
+                  remove: () => {
+                    const idx = listeners.indexOf(fn);
+                    if (idx !== -1) listeners.splice(idx, 1);
+                  },
+                });
               },
             },
           },
         };
       });
       await createMockApi(page);
-      await page.goto(baseUrl + '/jobs?tab=dcc', { waitUntil: 'domcontentloaded' });
+      await page.goto(baseUrl + '/staff/jobs?tab=dcc', { waitUntil: 'domcontentloaded' });
       const urlBefore = page.url();
       await openCameraAndInspect(page, (p) => p.locator('main button').filter({ hasText: /photo_camera/i }).first().tap());
 
@@ -476,6 +483,7 @@ async function main() {
       assert.equal(await page.getByTestId('cwp-camera-dialog').count(), 1, 'Camera must stay open on reminder');
 
       // Fire Android hardware back -> closes ONLY camera
+      await page.waitForFunction(() => (window.__backListeners || []).length > 0, { timeout: 3000 });
       await page.evaluate(() => window.__triggerAndroidBack());
       await page.waitForSelector('[data-testid="cwp-camera-dialog"]', { state: 'detached', timeout: 3000 });
       assert.equal(page.url(), urlBefore, 'Android back must NOT leave /jobs');

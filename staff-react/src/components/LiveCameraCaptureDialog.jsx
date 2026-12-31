@@ -4,6 +4,7 @@ import { captureFreshGps } from '../lib/geolocation';
 import { restStaffRequest } from '../lib/apiClient';
 import { registerCameraOverlay } from '../lib/modalGuard';
 import { useI18n } from '../lib/i18n';
+import { isNativeAlertsAvailable, openDeviceAppSettings, openDeviceLocationSettings, requestNativeLocationPermission } from '../lib/staffAlerts';
 
 /**
  * Computes a 64-bit perceptual difference hash (dHash) as a 16-char hex string
@@ -234,8 +235,8 @@ export function LiveCameraCaptureDialog({
           return isHiRef.current ? 'GPS सिग्नल धीमा — पुनः कोशिश करें या आगे बढ़ें' : 'GPS timed out — retry or continue';
         }
         return res.permissionStatus === 'denied'
-          ? (isHiRef.current ? 'लोकेशन परमिशन बंद है' : 'Location permission denied')
-          : (prevMsg && markRefreshing ? prevMsg : (isHiRef.current ? 'GPS उपलब्ध नहीं है' : 'GPS unavailable'));
+          ? (isHiRef.current ? 'लोकेशन की परमिशन बंद है।' : 'Location ki permission band hai.')
+          : (prevMsg && markRefreshing ? prevMsg : (isHiRef.current ? 'GPS सिग्नल नहीं मिला' : 'Location abhi nahi mili'));
       });
     }
     return res;
@@ -716,39 +717,66 @@ export function LiveCameraCaptureDialog({
           {gpsMessage || (isHi ? 'GPS जांच रहे हैं...' : 'Checking GPS...')}
         </span>
 
-        {cameraState === 'captured' && gpsState === 'error' && (
+        {gpsState === 'error' && (
           <button
             type="button"
-            onClick={() => requestFreshGpsFix({ timeoutMs: 6000, markRefreshing: true })}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/15 active:bg-white/25 border border-white/30 text-white touch-manipulation cursor-pointer"
+            onClick={async () => {
+              if (isNativeAlertsAvailable()) {
+                await requestNativeLocationPermission();
+              }
+              requestFreshGpsFix({ timeoutMs: 8000, markRefreshing: true });
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/15 active:bg-white/25 border border-white/30 text-white touch-manipulation cursor-pointer"
           >
             <span className="material-symbols-outlined text-[13px]" aria-hidden="true">refresh</span>
-            {isHi ? 'GPS पुनः लें' : 'Retry GPS'}
+            {isHi ? 'दोबारा लोकेशन लें' : lang === 'en' ? 'Retry location' : 'Dobara location lein'}
+          </button>
+        )}
+
+        {gpsState === 'error' && isNativeAlertsAvailable() && (
+          <button
+            type="button"
+            onClick={() => openDeviceLocationSettings()}
+            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/25 active:bg-amber-500/40 border border-amber-300/50 text-amber-100 touch-manipulation cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[13px]" aria-hidden="true">location_on</span>
+            {isHi ? 'GPS चालू करें' : lang === 'en' ? 'Turn on GPS' : 'GPS chalu karein'}
+          </button>
+        )}
+
+        {gpsState === 'error' && isNativeAlertsAvailable() && (
+          <button
+            type="button"
+            onClick={() => openDeviceAppSettings()}
+            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-500/25 active:bg-sky-500/40 border border-sky-300/50 text-sky-100 touch-manipulation cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[13px]" aria-hidden="true">settings</span>
+            {isHi ? 'सेटिंग्स खोलें' : lang === 'en' ? 'Open settings' : 'Settings kholein'}
           </button>
         )}
 
         {sessionState === 'ready' && (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/50 text-sky-200">
-            <span className="material-symbols-outlined text-[13px]" aria-hidden="true">verified_user</span>
-            {isHi ? 'सेशन सुरक्षित' : 'Session Ready'}
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200">
+            <span className="material-symbols-outlined text-[13px]" aria-hidden="true">photo_camera</span>
+            {isHi ? 'कैमरा फोटो के लिए तैयार है' : lang === 'en' ? 'Camera ready' : 'Camera photo lene ke liye taiyar hai'}
           </span>
         )}
         {sessionState === 'requesting' && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/30 text-sky-200">
             <span className="material-symbols-outlined text-[13px] animate-spin" aria-hidden="true">progress_activity</span>
-            {isHi ? 'सेशन जाँच रहे...' : 'Authorizing...'}
+            {isHi ? 'कैमरा तैयार हो रहा है...' : lang === 'en' ? 'Preparing camera...' : 'Camera taiyar ho raha hai...'}
           </span>
         )}
         {sessionState === 'offline' && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200">
             <span className="material-symbols-outlined text-[13px]" aria-hidden="true">cloud_off</span>
-            {isHi ? 'ऑफलाइन कैप्चर (सत्यापन बाकी)' : 'Offline Capture'}
+            {isHi ? 'इंटरनेट नहीं — फ़ोन में सेव होगा' : lang === 'en' ? 'Offline — will save on phone' : 'Internet nahi — phone mein save hoga'}
           </span>
         )}
         {sessionState === 'error' && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/50 text-rose-200">
             <span className="material-symbols-outlined text-[13px]" aria-hidden="true">error</span>
-            {isHi ? 'सेशन त्रुटि' : 'Session Error'}
+            {isHi ? 'कनेक्शन दिक्कत — दोबारा कोशिश करें' : lang === 'en' ? 'Connection issue — retry' : 'Camera connect nahi hua — dobara try karein'}
           </span>
         )}
       </div>

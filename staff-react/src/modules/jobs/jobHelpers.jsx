@@ -1,4 +1,5 @@
 import React from 'react';
+import { cleanStaffLocationText, localizeLocationType } from '../../lib/staffPresentation';
 
 export const NON_DCC_CAPABILITIES = new Set([
   'car_washing',
@@ -67,45 +68,52 @@ export function safeTelHref(rawPhone) {
   return clean.length >= 7 ? `tel:${clean}` : '';
 }
 
-export function renderStaffAddressBlock(job, t) {
+/**
+ * @param {any} job
+ * @param {any} t
+ * @param {'en' | 'hi' | 'hinglish'} [lang]
+ */
+export function renderStaffAddressBlock(job, t, lang = 'hinglish') {
   const hasStructured = Boolean(job.houseUnitDetails || job.locality);
-  const header = [job.locationLabel || 'Home', job.addressTypeLabel].filter(Boolean).join(' · ');
-  const areaLine = [job.buildingSociety, job.streetRoad, job.locality].filter(Boolean).join(', ');
-  if (!hasStructured && !job.address && !job.parkingDetails && !job.gateEntryInstructions) {
+  const typeLabel = localizeLocationType(job.locationLabel || '', lang);
+  const subTypeLabel = localizeLocationType(job.addressTypeLabel || '', lang);
+  const cleanHeaderParts = [typeLabel, subTypeLabel && subTypeLabel !== typeLabel ? subTypeLabel : ''].filter(Boolean);
+  const header = cleanHeaderParts.join(' · ');
+  const cleanHouse = cleanStaffLocationText(job.houseUnitDetails, lang);
+  const cleanAddress = cleanStaffLocationText(job.address, lang);
+  const areaLine = [job.buildingSociety, job.streetRoad, job.locality].map((p) => cleanStaffLocationText(p, lang)).filter(Boolean).join(', ');
+  if (!hasStructured && !cleanAddress && !job.parkingDetails && !job.gateEntryInstructions) {
     return null;
   }
+  const locPrefix = header || (lang === 'hi' ? 'पता' : lang === 'en' ? 'Location' : 'Location');
   return (
-    <div className="mt-2 space-y-1 text-xs">
+    <div className="mt-1.5 space-y-1 text-xs">
       {hasStructured ? (
-        <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-2.5 py-2 space-y-0.5">
-          {header && (
-            <div className="text-[11px] font-semibold text-slate-700">{header}</div>
-          )}
-          {job.houseUnitDetails && (
-            <div className="font-medium text-slate-900 break-words">{job.houseUnitDetails}</div>
-          )}
-          {areaLine && (
-            <div className="text-slate-600 break-words">{areaLine}</div>
-          )}
+        <div className="text-slate-700 leading-snug break-words">
+          <span className="material-symbols-outlined text-[14px] text-slate-500 align-middle mr-1" aria-hidden="true">location_on</span>
+          {header && <span className="font-semibold text-slate-800">{header}: </span>}
+          <span className="font-medium text-slate-900">{cleanHouse}</span>
+          {areaLine && <span className="text-slate-600">{cleanHouse ? `, ${areaLine}` : areaLine}</span>}
           {job.landmark && (
-            <div className="text-[11px] text-slate-500 break-words">{t('today.landmark')}: {job.landmark}</div>
+            <span className="text-slate-500"> · {t('today.landmark')}: {cleanStaffLocationText(job.landmark, lang)}</span>
           )}
         </div>
       ) : (
-        job.address && (
-          <div className="text-xs text-slate-600 break-words">
-            {header && <span className="font-semibold text-slate-700">{header}: </span>}
-            {job.address}
+        cleanAddress && (
+          <div className="text-xs text-slate-700 leading-snug break-words">
+            <span className="material-symbols-outlined text-[14px] text-slate-500 align-middle mr-1" aria-hidden="true">location_on</span>
+            <span className="font-semibold text-slate-800">{locPrefix}: </span>
+            {cleanAddress}
           </div>
         )
       )}
       {job.gateEntryInstructions && (
-        <p className="text-xs text-amber-900 bg-amber-50/80 px-2.5 py-1.5 rounded-xl border border-amber-200/70 break-words">
+        <p className="text-xs text-amber-900 bg-amber-50/80 px-2.5 py-1 rounded-lg border border-amber-200/70 break-words">
           <strong>{t('today.entry')}:</strong> {job.gateEntryInstructions}
         </p>
       )}
       {job.parkingDetails && (
-        <p className="text-xs text-slate-700 bg-sky-50/70 px-2.5 py-1.5 rounded-xl border border-sky-100 break-words">
+        <p className="text-xs text-slate-700 bg-sky-50/70 px-2.5 py-1 rounded-lg border border-sky-100 break-words">
           <strong>{t('today.parking')}:</strong> {job.parkingDetails}
         </p>
       )}

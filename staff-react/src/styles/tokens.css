@@ -90,34 +90,66 @@ html, body {
 
 /* Compact login header when IME/keyboard is open or viewport height is limited */
 html[data-ime-open="true"] .cwp-login-header {
-  padding-top: 0.5rem;
-  padding-bottom: 0.75rem;
+  padding-top: 0.375rem;
+  padding-bottom: 0.5rem;
 }
 html[data-ime-open="true"] .cwp-login-header .cwp-login-brand {
-  margin-top: 0.25rem;
+  margin-top: 0.125rem;
 }
 html[data-ime-open="true"] .cwp-login-header .cwp-login-logo {
-  width: 2.25rem;
-  height: 2.25rem;
+  width: 2rem;
+  height: 2rem;
 }
-html[data-ime-open="true"] .cwp-login-subtitle {
+html[data-ime-open="true"] .cwp-login-subtitle,
+html[data-ime-open="true"] .cwp-login-help,
+html[data-ime-open="true"] .cwp-login-download {
   display: none;
 }
 html[data-ime-open="true"] .cwp-login-footer {
   display: none;
 }
+html[data-ime-open="true"] .cwp-login-form-wrap {
+  padding-top: 0.75rem;
+  padding-bottom: 0.75rem;
+}
 @media (max-height: 540px) {
   .cwp-login-header {
     padding-top: 0.5rem;
-    padding-bottom: 0.75rem;
+    padding-bottom: 0.625rem;
   }
   .cwp-login-header .cwp-login-logo {
-    width: 2.25rem;
-    height: 2.25rem;
+    width: 2rem;
+    height: 2rem;
   }
   .cwp-login-subtitle {
-    margin-bottom: 0.75rem;
+    margin-bottom: 0.625rem;
   }
+}
+
+/* Staff-first dark mode consistency */
+[data-resolved-theme="dark"] .cwp-staff-shell {
+  color: var(--cwp-text-dark);
+}
+[data-resolved-theme="dark"] .cwp-staff-shell section.bg-white,
+[data-resolved-theme="dark"] .cwp-staff-shell .bg-white {
+  background-color: var(--cwp-surface-dark) !important;
+  border-color: var(--cwp-border-dark) !important;
+  color: var(--cwp-text-dark) !important;
+}
+[data-resolved-theme="dark"] .cwp-staff-shell .bg-slate-50 {
+  background-color: var(--cwp-section-dark) !important;
+  border-color: var(--cwp-border-dark) !important;
+}
+[data-resolved-theme="dark"] .cwp-staff-shell .text-slate-900 {
+  color: #F1F5F9 !important;
+}
+[data-resolved-theme="dark"] .cwp-staff-shell .text-slate-800,
+[data-resolved-theme="dark"] .cwp-staff-shell .text-slate-700 {
+  color: #CBD5E1 !important;
+}
+[data-resolved-theme="dark"] .cwp-staff-shell .text-slate-600,
+[data-resolved-theme="dark"] .cwp-staff-shell .text-slate-500 {
+  color: #94A3B8 !important;
 }
 
 .material-symbols-outlined {
