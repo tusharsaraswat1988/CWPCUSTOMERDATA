@@ -10,6 +10,7 @@
   <link rel="preload" as="font" type="font/woff2" href="/fonts/manrope-latin-var.woff2" crossorigin>
   <link rel="stylesheet" href="/css/m3-tokens.css">
   <link rel="stylesheet" href="/css/book.css?v=3.1.0">
+  <link rel="stylesheet" href="/css/book-pricing.css?v=1">
 </head>
 <body>
   <a href="#enquiryMain" class="skip-link">Skip to enquiry form</a>
@@ -71,6 +72,11 @@
             </div>
             <p id="errServiceChoice" class="enq-field-error" role="alert" hidden></p>
           </fieldset>
+
+          <div class="book-price-actions" aria-label="Optional pricing information">
+            <button type="button" data-book-pricing="rates" aria-haspopup="dialog">Plans &amp; rates</button>
+            <button type="button" data-book-pricing="solar" aria-haspopup="dialog">Solar calculator</button>
+          </div>
 
           <!-- Conditional Inline Controls (No decorative sub-card boxes) -->
           <div class="enq-group enq-cond-group" id="carFieldsSection" hidden>
@@ -458,6 +464,38 @@
   <!-- Informational Toast Region (Coming Soon) -->
   <div id="enqToastRegion" class="enq-toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
+  <dialog id="bookPricingDialog" class="book-pricing" aria-labelledby="bookPricingTitle">
+    <div class="book-pricing-head"><h2 id="bookPricingTitle">Plans &amp; rates</h2><button type="button" id="bookPricingClose" aria-label="Close pricing">Close</button></div>
+    <section id="bookCarRates">
+      <h3>Car wash</h3>
+      <table><thead><tr><th scope="col">Service</th><th scope="col">5 seater</th><th scope="col">5+ seater</th></tr></thead><tbody>
+      <tr><th scope="row">Full wash</th><td>₹600</td><td>₹700</td></tr>
+      <tr><th scope="row">4 washes / 6 months</th><td>₹1,800</td><td>₹2,100</td></tr></tbody></table>
+      <h3>Daily car cleaning · monthly</h3>
+      <p>26 days of exterior chemical cleaning; full washes included as shown.</p>
+      <table><thead><tr><th scope="col">Plan</th><th scope="col">5 seater</th><th scope="col">5+ seater</th></tr></thead><tbody>
+      <tr><th scope="row">Daily clean only</th><td colspan="2">₹1,200</td></tr>
+      <tr><th scope="row">+ 1 full wash</th><td>₹1,500</td><td>₹1,700</td></tr>
+      <tr><th scope="row">+ 2 full washes</th><td>₹2,000</td><td>₹2,200</td></tr></tbody></table>
+      <p>Online payment: GST extra. 100% advance three days before service starts.</p>
+      <h3>Solar cleaning</h3><p>₹60/panel (1–30); ₹50/panel (31–100). Minimum base visit ₹800. Above 100 panels: custom quotation. Six-month AMC: 2 visits, 7.5% off; annual AMC: 4 visits, 15% off. GST extra.</p>
+      <button type="button" data-book-pricing="solar">Calculate solar package</button>
+    </section>
+    <section id="bookSolarRates" hidden>
+      <p>Compare estimated total package prices before GST.</p>
+      <label for="bookSolarMode">Calculate by</label>
+      <select id="bookSolarMode" class="enq-input"><option value="panels">Panel count</option><option value="kw">Capacity (kW)</option></select>
+      <div class="book-price-grid">
+        <div id="bookCalcPanelWrap"><label for="bookCalcPanels">Panels</label><input class="enq-input" id="bookCalcPanels" type="number" min="1" max="100000" step="1" inputmode="numeric"></div>
+        <div id="bookCalcKwWrap" hidden><label for="bookCalcKw">Capacity (kW)</label><input class="enq-input" id="bookCalcKw" type="number" min="0.1" max="100000" step="any" inputmode="decimal"></div>
+        <div id="bookCalcWattWrap" hidden><label for="bookCalcWatt">Panel wattage</label><select class="enq-input" id="bookCalcWatt"><option>330</option><option>400</option><option>450</option><option>500</option><option>540</option><option selected>550</option><option>580</option><option>600</option></select></div>
+      </div>
+      <div id="bookCalcResult" aria-live="polite"></div>
+      <p>Indicative pricing only; actual panel count and package terms are confirmed before booking. GST extra.</p>
+      <button type="button" data-book-pricing="rates">View all rates</button>
+    </section>
+  </dialog>
+  <script src="/js/book-pricing.js?v=1" defer></script>
   <script src="/js/book.js?v=3.1.0" defer></script>
 </body>
 </html>
