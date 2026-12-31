@@ -109,6 +109,52 @@ async function run() {
     assert.strictEqual(parsedShort.isShortened, true);
     assert.strictEqual(parsedShort.latitude, null);
 
+    // Verify !3d...!4d... (exact pin) takes precedence over @lat,lng (viewport center)
+    const parsedExactPin = addressFoundationService.parseGoogleMapsUrl(
+      'https://www.google.com/maps/place/Test/@25.3206733,82.9945361,20.33z/data=!8m2!3d25.3206777!4d82.9945168'
+    );
+    assert.strictEqual(parsedExactPin.latitude, 25.3206777);
+    assert.strictEqual(parsedExactPin.longitude, 82.9945168);
+
+    // Verify SSRF protection rejects non-Google hosts
+    const blockedHost = await callCrm({
+      method: 'GET',
+      subPath: '/locations/resolve-maps-url?url=' + encodeURIComponent('https://example.com/map'),
+      actor: superadminActor,
+    });
+    assert.strictEqual(blockedHost.statusCode, 400, 'Disallowed host must be rejected with 400');
+
+    // Verify live short-link resolution via CRM endpoint
+    const resolvedShort = await callCrm({
+      method: 'GET',
+      subPath: '/locations/resolve-maps-url?url=' + encodeURIComponent('https://maps.app.goo.gl/m5XjVHXv6SfLEXZp6'),
+      actor: superadminActor,
+    });
+    assert.strictEqual(resolvedShort.statusCode, 200);
+    assert.strictEqual(resolvedShort.body.resolved, true, `Expected short URL resolution to succeed, got ${JSON.stringify(resolvedShort.body)}`);
+    assert.strictEqual(resolvedShort.body.latitude, 25.3206777);
+    assert.strictEqual(resolvedShort.body.longitude, 82.9945168);
+    assert.ok(resolvedShort.body.canonicalUrl.includes('25.3206777,82.9945168'));
+
+    // Verify unauthenticated resolve-maps-url is rejected
+    const unauthResolve = await callCrm({
+      method: 'GET',
+      subPath: '/locations/resolve-maps-url?url=' + encodeURIComponent('https://maps.app.goo.gl/m5XjVHXv6SfLEXZp6'),
+      actor: null,
+    });
+    assert.strictEqual(unauthResolve.statusCode, 401);
+
+    // Verify redirect leaving trusted Google domains is blocked
+    const ssrfRedirect = await addressFoundationService.resolveGoogleMapsUrl('https://maps.app.goo.gl/testssrf', {
+      fetchImpl: async () => ({
+        status: 302,
+        headers: { get: (k) => (k.toLowerCase() === 'location' ? 'http://169.254.169.254/latest/meta-data/' : null) },
+        text: async () => '',
+      }),
+    });
+    assert.strictEqual(ssrfRedirect.resolved, false);
+    assert.ok(ssrfRedirect.error.includes('trusted Google Maps'));
+
     const badUrl = addressFoundationService.validateStructuredAddress({
       label: 'Home', addressType: 'house', houseUnitDetails: 'H-1', locality: 'Lanka', googleMapsUrl: 'not-a-url',
     });

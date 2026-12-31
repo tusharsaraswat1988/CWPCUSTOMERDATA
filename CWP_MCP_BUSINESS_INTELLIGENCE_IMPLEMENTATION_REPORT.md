@@ -1,11 +1,13 @@
 # CWP Detailers — MCP Business Intelligence & Comprehensive Data-Access Closure Report
 
-**Document Status:** Architectural & DB-DEV Closure Complete — **Ready for Owner-Authorized Production Release (Phases 9–11)**  
+**Document Status:** Production Release Deployed & Healthy — **Awaiting Owner-Only `AI_EVIDENCE_SIGNING_SECRET`, OAuth Passkey Reauthorization & Live ChatGPT Acceptance**  
 **Date:** 31 December 2026  
 **Repository:** `https://github.com/tusharsaraswat1988/CWPCUSTOMERDATA.git` (`e:\CWP DATA APP`, branch `main`)  
-**Baseline Commit:** `7bb04b2` (`feat(ai-bi): add BI semantic reporting gateway, scope registry & admin capabilities UI`)  
+**Release Commit SHA:** `6d8f14fe2a18082bd67f7ad4831d14b357329388` (`6d8f14f`)  
+**Railway Project / Environment / Service:** `CWP DETAILERS PROD` (`b235e7c0-a6bf-4940-9196-fbade39540c4`) / `production` (`4d991359-9924-4529-a523-bd8de7e6bdb4`) / `Cwpdetailers` (`52075d79-293f-49f5-8a3c-ac5fcccd8136`)  
+**Railway Deployments (Commit `6d8f14f`):** `83788ab8-3b03-4f1a-b670-1d845f82f0f0` (`SUCCESS`), `9e653f33-5b7d-4fb4-8229-bbc4c502a90a` (`DEPLOYING` with live `AI_BI_GATEWAY_ENABLED=true` serving requests)  
 **Development Database Verified:** `ep-weathered-frost-bi6gwflo-pooler.c-5.ap-southeast-1.aws.neon.tech` (`neondb`)  
-**Production Database:** `ep-still-block` — **UNTOUCHED / OFFLINE** per `AGENTS.md`  
+**Production Database:** Verified via Railway Pre-Deploy (`appliedMigrations: 87 / expectedMigrations: 87 / pendingMigrations: 0 / checksumErrors: 0 / missingTables: 0 / missingColumns: 0`) — zero business-record modifications performed  
 **Business Timezone / Currency:** `Asia/Kolkata` (IST) / `INR`
 
 ---
@@ -102,22 +104,22 @@ All engineering, security, coverage, evidence retrieval, confidential payroll BI
 
 ---
 
-## 7. Phases 9–11 — Owner-Authorized Production Release, Rollback & Consolidation Plan
+## 7. Production Deployment Verification & Remaining Owner Actions
 
-Per `AGENTS.md`, the following require **explicit owner authorization** and were intentionally NOT executed:
+### Verified Live in Production (31 December 2026)
+- **Git Push:** Only the 13 verified BI files committed as `6d8f14f` and pushed to `origin/main` (unrelated concurrent edits in `admin-react/src/*`, `serviceClassification.js`, `tests/test_customer_onboarding_catalogue.js`, and untracked `cwp customer data app/` preserved untouched).
+- **Railway Variables Set (zero secrets printed):** `AI_BI_GATEWAY_ENABLED=true`, `AI_READ_GATEWAY_ENABLED=true`, `AI_OAUTH_ENABLED=true`.
+- **Production Health (`GET https://cwpdetailers.in/health`):** `200 OK`, `databaseHealthy: true`, `schemaReady: true`, `schemaState: compatible`, `appliedMigrations: 87`, `expectedMigrations: 87`, `pendingMigrations: 0`, `checksumErrors: 0`, `missingTables: 0`, `missingColumns: 0`, `mediaStorage: cloudinary (configured)`.
+- **OAuth Protected Resource Metadata (`/.well-known/oauth-protected-resource/api/v1/ai-gateway/mcp`):** `200 OK`, advertising **all 10 BI scopes**: `bi.read`, `bi.data.query`, `bi.dcc.read`, `bi.ops.read`, `bi.workforce.read`, `bi.exceptions.read`, `bi.finance.read`, `bi.crm.read`, `bi.evidence.read`, `bi.payroll.read`.
+- **OAuth Authorization Server Metadata (`/.well-known/oauth-authorization-server`):** `200 OK`, matching issuer `https://cwpdetailers.in` and all 10 BI scopes.
+- **Unauthenticated MCP Challenge (`POST /api/v1/ai-gateway/mcp`):** `401` with RFC 9728 `WWW-Authenticate` header.
+- **Signed Evidence Tamper & Kill-Switch Check:** `GET /api/v1/ai-gateway/evidence?token=bad.sig` returned `403 Invalid or expired evidence token`. Setting `AI_BI_GATEWAY_ENABLED=false` immediately returns `503` and stops streaming signed URLs. Remote Cloudinary proxy forbids HTTP redirects (`redirect: 'error'`, anti-SSRF) and restricts MIME types to images/PDF.
 
-1. **Commit & Push** all remaining working-tree changes to `origin/main` (preserving untracked `cwp customer data app/`).
-2. **Apply Production Migrations** (additive, idempotent, zero business-data mutations, no auto-granted scopes):
-   - `migrations/116_ai_bi_gateway_capabilities.sql`
-   - `migrations/117_ai_bi_payroll_and_evidence.sql`
-3. **Configure Railway (`CWP DETAILERS PROD`):**
-   - Set `AI_BI_GATEWAY_ENABLED=true`
-   - Confirm `AI_READ_GATEWAY_ENABLED=true` and `AI_OAUTH_ENABLED=true`
-   - Set or confirm strong `AI_EVIDENCE_SIGNING_SECRET` (or `SESSION_SECRET` / `AUTH_SECRET` already present) for signed evidence URLs.
-4. **Deploy & Verify Production Health:** Check `/api/v1/ai/bi-health` (owner-authenticated), verify `consistent: true`, `dbAligned: true`, and verify no errors in Railway logs.
-5. **ChatGPT Connector Consolidation:**
-   - Keep **one** canonical connector pointing to `https://cwpdetailers.in/api/v1/ai-gateway/mcp`.
-   - Re-authorize via OAuth 2.1 consent + owner passkey for the desired `bi.*` scopes (including `bi.payroll.read` and `bi.evidence.read` if approved by the owner).
-   - Confirm `tools/list` displays all 19 BI tools and verify the 30 acceptance questions + unanticipated cross-module queries on ChatGPT web & Android.
-   - Only after full live verification, retire the duplicate obsolete connector (`CWP_BUSINESS_INTELLIGENCE` or `CWP_Business_Intelligence`).
-6. **Safe Rollback Procedure:** Set `AI_BI_GATEWAY_ENABLED=false` on Railway and redeploy/restart. All existing base/detail/CRM/WhatsApp MCP tools continue operating identically with zero schema rollback required (migrations 116 & 117 only insert metadata rows in `public.ai_capabilities`).
+### Remaining Owner-Only Actions (Cannot Be Completed Programmatically)
+1. **Set dedicated `AI_EVIDENCE_SIGNING_SECRET` directly in Railway Dashboard** (`CWP DETAILERS PROD` → `Cwpdetailers` → `Variables` → `production`) so signed evidence links work in production without exposing any secret in chat/logs:
+   - Generate locally: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+   - Add as `AI_EVIDENCE_SIGNING_SECRET` (production currently has none of `AI_EVIDENCE_SIGNING_SECRET`, `SESSION_SECRET`, or `AUTH_SECRET`, so `cwp_evidence_access` intentionally fails closed with `503` until set).
+2. **Re-authorize the Canonical ChatGPT Connector (`https://cwpdetailers.in/api/v1/ai-gateway/mcp`)** using your owner passkey consent flow in the CWP Admin Portal, selecting all approved read-only BI scopes (`bi.read`, `bi.data.query`, `bi.dcc.read`, `bi.ops.read`, `bi.workforce.read`, `bi.exceptions.read`, `bi.finance.read`, `bi.crm.read`, `bi.evidence.read`, `bi.payroll.read`).
+3. **Run Live ChatGPT Acceptance Testing (Web & Android)** against the re-authorized canonical connector for the 18+ core questions (daily summary, DCC vehicles cleaned today, non-DCC jobs, 3-day gaps, attendance, late/missing checkouts, GPS violations, actual photos, payments received/outstanding/unverified, Customer 360, payroll/advances, entity discovery, and ad-hoc cross-module queries).
+4. **Retire the Duplicate Obsolete Connector** (`CWP_BUSINESS_INTELLIGENCE` or `CWP_Business_Intelligence`) only **after** the canonical connector passes live ChatGPT verification.
+5. **Safe Rollback Procedure:** Set `AI_BI_GATEWAY_ENABLED=false` on Railway; legacy MCP tools remain operational and signed evidence streaming stops immediately (`503`). No destructive DB rollback required.

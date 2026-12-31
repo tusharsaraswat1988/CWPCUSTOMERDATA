@@ -78,10 +78,10 @@ export function parseGoogleMapsUrlClient(rawUrl) {
     return { empty: false, validUrl: true, isShortened: true, latitude: null, longitude: null };
   }
   const patterns = [
-    /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
-    /[?&](?:q|ll|query|destination|center)=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
     /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
-    /\/search\/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
+    /[?&](?:q|ll|query|destination|center|saddr|daddr)=(-?\d+(?:\.\d+)?)(?:%2C|[,\s]+)\+?(-?\d+(?:\.\d+)?)/i,
+    /\/(?:place|search)\/(-?\d+(?:\.\d+)?)(?:%2C|[,\s]+)\+?(-?\d+(?:\.\d+)?)/i,
+    /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
   ];
   for (const re of patterns) {
     const m = s.match(re);

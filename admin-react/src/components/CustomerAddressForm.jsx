@@ -239,8 +239,13 @@ export function CustomerAddressForm({
   const [mapConfig, setMapConfig] = useState({ googleMapsEnabled: false, googleMapsApiKey: null });
   const [pickerOpen, setPickerOpen] = useState(false);
   const [urlNotice, setUrlNotice] = useState('');
+  const [resolvingUrl, setResolvingUrl] = useState(false);
   const [mismatchCoords, setMismatchCoords] = useState(null);
   const fetchTimerRef = useRef(null);
+  const resolveTimerRef = useRef(null);
+  const resolveSeqRef = useRef(0);
+  const latestValueRef = useRef(value);
+  latestValueRef.current = value;
 
   const typeMeta = getAddressTypeMeta(value.addressType || 'house');
 
@@ -270,40 +275,86 @@ export function CustomerAddressForm({
     });
   };
 
+  useEffect(() => {
+    return () => {
+      if (resolveTimerRef.current) clearTimeout(resolveTimerRef.current);
+      resolveSeqRef.current += 1;
+    };
+  }, []);
+
+  const applyParsedCoords = (rawUrl, lat, lng) => {
+    const current = latestValueRef.current;
+    const hasExisting = isValidCoordinatePair(Number(current.latitude), Number(current.longitude))
+      && current.latitude !== null && current.longitude !== null && current.latitude !== '' && current.longitude !== '';
+    if (
+      hasExisting &&
+      current.locationSource !== 'maps_url' &&
+      (Math.abs(Number(current.latitude) - lat) > 0.002 ||
+        Math.abs(Number(current.longitude) - lng) > 0.002)
+    ) {
+      setMismatchCoords({ latitude: lat, longitude: lng });
+      onChange({ ...current, googleMapsUrl: rawUrl });
+      return;
+    }
+
+    onChange({
+      ...current,
+      googleMapsUrl: rawUrl,
+      latitude: lat,
+      longitude: lng,
+      locationSource: 'maps_url',
+      locationVerifiedAt: new Date().toISOString(),
+      needsPinReview: false,
+    });
+  };
+
+  const resolveShortenedMapsUrl = (rawUrl) => {
+    if (resolveTimerRef.current) clearTimeout(resolveTimerRef.current);
+    const seq = ++resolveSeqRef.current;
+    setResolvingUrl(true);
+    setUrlNotice('');
+    setMismatchCoords(null);
+
+    resolveTimerRef.current = setTimeout(async () => {
+      try {
+        const res = await restRequest(`/api/v1/crm/locations/resolve-maps-url?url=${encodeURIComponent(rawUrl.trim())}`);
+        if (seq !== resolveSeqRef.current) return;
+        if (res?.resolved && isValidCoordinatePair(Number(res.latitude), Number(res.longitude))) {
+          applyParsedCoords(rawUrl, Number(res.latitude), Number(res.longitude));
+          setUrlNotice('');
+        } else {
+          setUrlNotice(
+            res?.error
+              ? `${res.error} Please click "Select Exact Location" to confirm the pin manually.`
+              : 'Shortened Google Maps URLs could not be parsed automatically. Please click "Select Exact Location" to confirm the pin manually.'
+          );
+        }
+      } catch {
+        if (seq !== resolveSeqRef.current) return;
+        setUrlNotice('Could not resolve this shortened Google Maps link automatically. Please click "Select Exact Location" to confirm the pin manually.');
+      } finally {
+        if (seq === resolveSeqRef.current) setResolvingUrl(false);
+      }
+    }, 250);
+  };
+
   const handleMapsUrlChange = (rawUrl) => {
+    if (resolveTimerRef.current) clearTimeout(resolveTimerRef.current);
+    resolveSeqRef.current += 1;
+    setResolvingUrl(false);
+
     const parsed = parseGoogleMapsUrlClient(rawUrl);
     setUrlNotice('');
     setMismatchCoords(null);
 
     if (parsed.isShortened) {
-      setUrlNotice('Shortened Google Maps URLs cannot be parsed automatically. Please click "Select Exact Location" to confirm the pin manually.');
       onChange({ ...value, googleMapsUrl: rawUrl });
+      resolveShortenedMapsUrl(rawUrl);
       return;
     }
 
     if (parsed.validUrl && parsed.latitude !== null && parsed.longitude !== null) {
-      const hasExisting = isValidCoordinatePair(Number(value.latitude), Number(value.longitude))
-        && value.latitude !== null && value.longitude !== null && value.latitude !== '' && value.longitude !== '';
-      if (
-        hasExisting &&
-        value.locationSource !== 'maps_url' &&
-        (Math.abs(Number(value.latitude) - parsed.latitude) > 0.002 ||
-          Math.abs(Number(value.longitude) - parsed.longitude) > 0.002)
-      ) {
-        setMismatchCoords({ latitude: parsed.latitude, longitude: parsed.longitude });
-        onChange({ ...value, googleMapsUrl: rawUrl });
-        return;
-      }
-
-      onChange({
-        ...value,
-        googleMapsUrl: rawUrl,
-        latitude: parsed.latitude,
-        longitude: parsed.longitude,
-        locationSource: 'maps_url',
-        locationVerifiedAt: new Date().toISOString(),
-        needsPinReview: false,
-      });
+      applyParsedCoords(rawUrl, parsed.latitude, parsed.longitude);
       return;
     }
 
@@ -532,7 +583,14 @@ export function CustomerAddressForm({
           disabled={disabled}
         />
 
-        {urlNotice && (
+        {resolvingUrl && (
+          <div role="status" className="rounded-lg bg-indigo-50 border border-indigo-200 px-3 py-2 text-xs text-indigo-800 flex items-center gap-2">
+            <AppIcon name="progress_activity" size={15} className="animate-spin shrink-0" />
+            <span>Resolving shortened Google Maps link&hellip;</span>
+          </div>
+        )}
+
+        {urlNotice && !resolvingUrl && (
           <div role="status" className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
             {urlNotice}
           </div>
@@ -602,6 +660,9 @@ export function CustomerAddressForm({
         mapConfig={mapConfig}
         onCancel={() => setPickerOpen(false)}
         onConfirm={({ latitude, longitude, googleMapsUrl, locationSource }) => {
+          if (resolveTimerRef.current) clearTimeout(resolveTimerRef.current);
+          resolveSeqRef.current += 1;
+          setResolvingUrl(false);
           setPickerOpen(false);
           setUrlNotice('');
           setMismatchCoords(null);

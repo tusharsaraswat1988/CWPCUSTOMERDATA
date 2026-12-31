@@ -61,6 +61,23 @@ const SHORTENED_MAPS_HOSTS = new Set([
   'share.google',
 ]);
 
+const ALLOWED_MAPS_RESOLVE_HOSTS = new Set([
+  ...SHORTENED_MAPS_HOSTS,
+  'maps.google.com',
+  'maps.google.co.in',
+  'www.google.com',
+  'google.com',
+  'www.google.co.in',
+  'google.co.in',
+]);
+
+const MAPS_COORD_PATTERNS = [
+  /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
+  /[?&](?:q|ll|query|destination|center|saddr|daddr)=(-?\d+(?:\.\d+)?)(?:%2C|[,\s]+)\+?(-?\d+(?:\.\d+)?)/i,
+  /\/(?:place|search)\/(-?\d+(?:\.\d+)?)(?:%2C|[,\s]+)\+?(-?\d+(?:\.\d+)?)/i,
+  /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
+];
+
 function isValidCoordinatePair(lat, lng) {
   return (
     typeof lat === 'number' &&
@@ -72,6 +89,25 @@ function isValidCoordinatePair(lat, lng) {
     lng >= -180 &&
     lng <= 180
   );
+}
+
+function extractCoordsFromText(rawText) {
+  const s = String(rawText || '');
+  if (!s) return null;
+  for (const re of MAPS_COORD_PATTERNS) {
+    const m = s.match(re);
+    if (m) {
+      const lat = Number(m[1]);
+      const lng = Number(m[2]);
+      if (isValidCoordinatePair(lat, lng)) {
+        return {
+          latitude: Number(lat.toFixed(7)),
+          longitude: Number(lng.toFixed(7)),
+        };
+      }
+    }
+  }
+  return null;
 }
 
 function parseGoogleMapsUrl(rawUrl) {
@@ -94,21 +130,9 @@ function parseGoogleMapsUrl(rawUrl) {
     return { empty: false, validUrl: true, isShortened: true, latitude: null, longitude: null };
   }
 
-  const patterns = [
-    /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
-    /[?&](?:q|ll|query|destination|center)=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
-    /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
-    /\/search\/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
-  ];
-  for (const re of patterns) {
-    const m = s.match(re);
-    if (m) {
-      const lat = Number(m[1]);
-      const lng = Number(m[2]);
-      if (isValidCoordinatePair(lat, lng)) {
-        return { empty: false, validUrl: true, isShortened: false, latitude: Number(lat.toFixed(7)), longitude: Number(lng.toFixed(7)) };
-      }
-    }
+  const coords = extractCoordsFromText(s);
+  if (coords) {
+    return { empty: false, validUrl: true, isShortened: false, latitude: coords.latitude, longitude: coords.longitude };
   }
   return { empty: false, validUrl: true, isShortened: false, latitude: null, longitude: null };
 }
@@ -118,6 +142,161 @@ function buildCanonicalMapsUrl(lat, lng) {
   const nLng = Number(lng);
   if (!isValidCoordinatePair(nLat, nLng)) return null;
   return `https://www.google.com/maps/search/?api=1&query=${nLat.toFixed(7)},${nLng.toFixed(7)}`;
+}
+
+function isAllowedMapsResolveUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch {
+    return { ok: false, error: 'Invalid Google Maps URL format.' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Google Maps URL must use http:// or https://.' };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!ALLOWED_MAPS_RESOLVE_HOSTS.has(host)) {
+    return { ok: false, error: 'Only Google Maps URLs can be resolved.' };
+  }
+  return { ok: true, parsed, host };
+}
+
+async function resolveGoogleMapsUrl(rawUrl, { fetchImpl = global.fetch, timeoutMs = 8000, maxRedirects = 5 } = {}) {
+  const direct = parseGoogleMapsUrl(rawUrl);
+  if (direct.empty) {
+    return { resolved: false, validUrl: true, isShortened: false, latitude: null, longitude: null, error: 'Google Maps URL is empty.' };
+  }
+  if (!direct.validUrl) {
+    return { resolved: false, validUrl: false, isShortened: false, latitude: null, longitude: null, error: direct.error };
+  }
+  if (direct.latitude !== null && direct.longitude !== null) {
+    return {
+      resolved: true,
+      validUrl: true,
+      isShortened: false,
+      latitude: direct.latitude,
+      longitude: direct.longitude,
+      resolvedUrl: String(rawUrl).trim(),
+      canonicalUrl: buildCanonicalMapsUrl(direct.latitude, direct.longitude),
+    };
+  }
+
+  const check = isAllowedMapsResolveUrl(rawUrl);
+  if (!check.ok) {
+    return { resolved: false, validUrl: false, isShortened: false, latitude: null, longitude: null, error: check.error };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let currentUrl = check.parsed.toString();
+
+  try {
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      const hopCheck = isAllowedMapsResolveUrl(currentUrl);
+      if (!hopCheck.ok) {
+        return {
+          resolved: false,
+          validUrl: true,
+          isShortened: direct.isShortened,
+          latitude: null,
+          longitude: null,
+          error: 'Redirect left trusted Google Maps domains.',
+        };
+      }
+
+      const resp = await fetchImpl(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CWP-Admin/1.0)' },
+      });
+
+      const locationHeader = resp.headers && typeof resp.headers.get === 'function'
+        ? resp.headers.get('location')
+        : null;
+
+      if (resp.status >= 300 && resp.status < 400 && locationHeader) {
+        const nextUrl = new URL(locationHeader, currentUrl).toString();
+        const coordsFromHop = extractCoordsFromText(nextUrl);
+        if (coordsFromHop) {
+          return {
+            resolved: true,
+            validUrl: true,
+            isShortened: direct.isShortened,
+            latitude: coordsFromHop.latitude,
+            longitude: coordsFromHop.longitude,
+            resolvedUrl: nextUrl,
+            canonicalUrl: buildCanonicalMapsUrl(coordsFromHop.latitude, coordsFromHop.longitude),
+          };
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      const finalUrl = resp.url || currentUrl;
+      const coordsFromFinal = extractCoordsFromText(finalUrl);
+      if (coordsFromFinal) {
+        return {
+          resolved: true,
+          validUrl: true,
+          isShortened: direct.isShortened,
+          latitude: coordsFromFinal.latitude,
+          longitude: coordsFromFinal.longitude,
+          resolvedUrl: finalUrl,
+          canonicalUrl: buildCanonicalMapsUrl(coordsFromFinal.latitude, coordsFromFinal.longitude),
+        };
+      }
+
+      const html = typeof resp.text === 'function' ? await resp.text() : '';
+      const htmlSnippet = html.slice(0, 524288);
+      const htmlMatch =
+        extractCoordsFromText(htmlSnippet) ||
+        (() => {
+          const metaMatch = htmlSnippet.match(/center=(-?\d+\.\d+)(?:%2C|,)(-?\d+\.\d+)/i);
+          if (!metaMatch) return null;
+          const lat = Number(metaMatch[1]);
+          const lng = Number(metaMatch[2]);
+          if (!isValidCoordinatePair(lat, lng)) return null;
+          return { latitude: Number(lat.toFixed(7)), longitude: Number(lng.toFixed(7)) };
+        })();
+
+      if (htmlMatch) {
+        return {
+          resolved: true,
+          validUrl: true,
+          isShortened: direct.isShortened,
+          latitude: htmlMatch.latitude,
+          longitude: htmlMatch.longitude,
+          resolvedUrl: finalUrl,
+          canonicalUrl: buildCanonicalMapsUrl(htmlMatch.latitude, htmlMatch.longitude),
+        };
+      }
+
+      break;
+    }
+
+    return {
+      resolved: false,
+      validUrl: true,
+      isShortened: direct.isShortened,
+      latitude: null,
+      longitude: null,
+      error: 'Could not extract coordinates from this Google Maps link.',
+    };
+  } catch (err) {
+    return {
+      resolved: false,
+      validUrl: true,
+      isShortened: direct.isShortened,
+      latitude: null,
+      longitude: null,
+      error: err && err.name === 'AbortError'
+        ? 'Timed out while resolving the Google Maps link.'
+        : 'Unable to resolve this shortened Google Maps link right now.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const ADDRESS_TYPE_ALIASES = Object.freeze({
@@ -420,7 +599,9 @@ module.exports = {
   VALID_LOCATION_SOURCES,
   isValidCoordinatePair,
   parseGoogleMapsUrl,
+  resolveGoogleMapsUrl,
   buildCanonicalMapsUrl,
+  ALLOWED_MAPS_RESOLVE_HOSTS,
   normalizeAddressType,
   getAddressTypeLabel,
   composeAddressText,

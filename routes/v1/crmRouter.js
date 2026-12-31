@@ -561,6 +561,20 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     }
   }
 
+  // GET /api/v1/crm/locations/resolve-maps-url?url=...
+  if (method === 'GET' && subPath === '/locations/resolve-maps-url') {
+    orgScopeService.assertPermission(scope, 'crm.customers.read');
+    const rawUrl = String(urlObj.searchParams.get('url') || '').trim();
+    if (!rawUrl) {
+      return sendError(res, 'Google Maps URL is required.', 400, 'INVALID_URL');
+    }
+    const result = await addressFoundationService.resolveGoogleMapsUrl(rawUrl);
+    if (!result.validUrl) {
+      return sendError(res, result.error || 'Invalid Google Maps URL.', 400, 'INVALID_URL');
+    }
+    return sendSuccess(res, result);
+  }
+
   // GET /api/v1/crm/customers/:id/locations
   const custLocListMatch = subPath.match(/^\/customers\/([^/]+)\/locations$/);
   if (method === 'GET' && custLocListMatch) {
