@@ -37,6 +37,8 @@
       detectedCity: null,
       gpsRequest: 0,
       gpsBusy: false,
+      operation: 0,
+      busy: false,
     },
   };
 
@@ -450,20 +452,23 @@
     return new Promise((resolve, reject) => {
       const existing = document.querySelector('script[data-cwp-book-gmaps="true"]');
       if (existing) {
-        existing.addEventListener('load', () => resolve(window.google.maps), { once: true });
-        existing.addEventListener('error', () => reject(new Error('Map load failed')), { once: true });
+        const timeout = setTimeout(() => reject(new Error('Map load timed out')), 15000);
+        existing.addEventListener('load', () => { clearTimeout(timeout); if (window.google?.maps) resolve(window.google.maps); else reject(new Error('Maps SDK missing')); }, { once: true });
+        existing.addEventListener('error', () => { clearTimeout(timeout); reject(new Error('Map load failed')); }, { once: true });
         return;
       }
       const script = document.createElement('script');
+      const timeout = setTimeout(() => { script.remove(); reject(new Error('Maps SDK timed out')); }, 15000);
       script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&v=weekly`;
       script.async = true;
       script.defer = true;
       script.dataset.cwpBookGmaps = 'true';
       script.onload = () => {
+        clearTimeout(timeout);
         if (window.google && window.google.maps) resolve(window.google.maps);
         else { script.remove(); reject(new Error('Maps SDK missing')); }
       };
-      script.onerror = () => { script.remove(); reject(new Error('Maps SDK failed to load')); };
+      script.onerror = () => { clearTimeout(timeout); script.remove(); reject(new Error('Maps SDK failed to load')); };
       document.head.appendChild(script);
     });
   }
@@ -583,7 +588,7 @@
   }
 
   function confirmPendingPin() {
-    if (state.map.gpsBusy) return;
+    if (state.map.gpsBusy || state.map.busy) return;
     if (!$('enqCityMismatchBox').hidden) {
       updateMapFeedback('Please choose which city to keep before confirming the location.');
       return;
@@ -614,6 +619,8 @@
 
   function removeConfirmedPin() {
     cancelGpsRequest();
+    state.map.operation += 1;
+    state.map.busy = false;
     state.map.confirmedPin = null;
     state.map.pendingPin = null;
     state.map.detectedCity = null;
@@ -658,11 +665,17 @@
         btn.className = 'enq-map-result-btn';
         btn.textContent = r.formattedAddress;
         btn.addEventListener('click', async () => {
+          if (state.map.busy) return;
+          const operation = ++state.map.operation;
+          state.map.busy = true;
           box.hidden = true;
           cancelGpsRequest();
           updateMapFeedback('');
-          await ensureMapInitialized(r.latitude, r.longitude);
-          await setPendingPin(r.latitude, r.longitude, null, 'search_select');
+          try {
+            await ensureMapInitialized(r.latitude, r.longitude);
+            if (operation !== state.map.operation) return;
+            await setPendingPin(r.latitude, r.longitude, null, 'search_select');
+          } finally { if (operation === state.map.operation) state.map.busy = false; }
         });
         box.appendChild(btn);
       });
@@ -701,7 +714,7 @@
   }
 
   function requestCurrentGps() {
-    if (state.map.gpsBusy) return;
+    if (state.map.gpsBusy || state.map.busy) return;
     clearGpsHelp();
     if (!navigator.geolocation || window.isSecureContext === false) {
       updateMapFeedback('Location is unavailable in this browser. Open this page in a secure browser, or choose a pin or enter your address manually.');
@@ -836,6 +849,8 @@
       closeListbox('enqCityListbox', 'enqCityInput');
       closeListbox('enqLocalityListbox', 'enqLocalityInput');
       cancelGpsRequest();
+      state.map.operation += 1;
+      state.map.busy = false;
     }
     document.querySelectorAll('[data-enq-step]').forEach(el => {
       el.hidden = Number(el.dataset.enqStep) !== state.step;
@@ -1066,7 +1081,7 @@
       return;
     }
     if (!validateForm()) return;
-    if (state.map.gpsBusy || (!$('enqMapPanel').hidden && state.map.pendingPin)) {
+    if (state.map.gpsBusy || state.map.busy || (!$('enqMapPanel').hidden && state.map.pendingPin)) {
       showBannerError('Please confirm or skip your map location before submitting.');
       return;
     }
@@ -1286,9 +1301,13 @@
 
     // Map controls
     $('enqOpenMapBtn')?.addEventListener('click', async () => {
-      if (state.map.gpsBusy) return;
+      if (state.map.gpsBusy || state.map.busy) return;
+      const operation = ++state.map.operation;
+      state.map.busy = true;
       const pin = state.map.confirmedPin;
       const available = await ensureMapInitialized(pin?.latitude ?? state.selectedCity?.lat, pin?.longitude ?? state.selectedCity?.lng);
+      if (operation !== state.map.operation) return;
+      state.map.busy = false;
       state.map.pendingPin = pin ? { ...pin } : null;
       state.map.detectedCity = null;
       $('enqCityMismatchBox').hidden = true;
@@ -1301,6 +1320,8 @@
     $('enqConfirmPinBtn')?.addEventListener('click', confirmPendingPin);
     $('enqSkipMapBtn')?.addEventListener('click', () => {
       cancelGpsRequest();
+      state.map.operation += 1;
+      state.map.busy = false;
       state.map.pendingPin = null;
       state.map.detectedCity = null;
       $('enqCityMismatchBox').hidden = true;
