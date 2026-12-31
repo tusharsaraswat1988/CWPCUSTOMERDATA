@@ -6,11 +6,10 @@
   <meta name="theme-color" content="#0b1929">
   <!-- SEO_HEAD_PLACEHOLDER -->
   <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="preload" as="font" type="font/woff2" href="/fonts/inter-latin-var.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="/fonts/manrope-latin-var.woff2" crossorigin>
   <link rel="stylesheet" href="/css/m3-tokens.css">
-  <link rel="stylesheet" href="/css/book.css?v=2.0.0">
+  <link rel="stylesheet" href="/css/book.css?v=2.1.0">
 </head>
 <body>
   <a href="#enquiryMain" class="skip-link">Skip to enquiry form</a>
@@ -46,11 +45,17 @@
 
         <div class="enq-hero-media" aria-hidden="true">
           <figure class="enq-hero-figure">
-            <img src="/images/book/car-care.jpg" alt="" class="enq-hero-img" width="480" height="270" decoding="async">
+            <picture>
+              <source type="image/webp" srcset="/images/book/car-care-480.webp 480w, /images/book/car-care-960.webp 960w" sizes="(min-width: 960px) 220px, 1px">
+              <img src="/images/book/car-care.jpg" alt="" class="enq-hero-img" width="480" height="270" loading="lazy" decoding="async">
+            </picture>
             <figcaption>Car Care</figcaption>
           </figure>
           <figure class="enq-hero-figure">
-            <img src="/images/book/solar-care.jpg" alt="" class="enq-hero-img" width="480" height="270" decoding="async">
+            <picture>
+              <source type="image/webp" srcset="/images/book/solar-care-480.webp 480w, /images/book/solar-care-960.webp 960w" sizes="(min-width: 960px) 220px, 1px">
+              <img src="/images/book/solar-care.jpg" alt="" class="enq-hero-img" width="480" height="270" loading="lazy" decoding="async">
+            </picture>
             <figcaption>Solar Care</figcaption>
           </figure>
         </div>
@@ -138,7 +143,10 @@
                 <label class="enq-service-card" data-service="car">
                   <input type="radio" name="serviceChoice" value="car" class="enq-sr-only" required>
                   <span class="enq-service-media" aria-hidden="true">
-                    <img src="/images/book/car-care.jpg" alt="" class="enq-service-img" width="320" height="180" loading="eager" decoding="async">
+                    <picture>
+                      <source type="image/webp" srcset="/images/book/car-care-480.webp 480w, /images/book/car-care-960.webp 960w" sizes="(min-width: 620px) 240px, 96px">
+                      <img src="/images/book/car-care.jpg" alt="" class="enq-service-img" width="320" height="180" loading="eager" fetchpriority="high" decoding="async">
+                    </picture>
                   </span>
                   <span class="enq-service-copy">
                     <span class="enq-service-title">Car Care</span>
@@ -150,7 +158,10 @@
                 <label class="enq-service-card" data-service="solar">
                   <input type="radio" name="serviceChoice" value="solar" class="enq-sr-only" required>
                   <span class="enq-service-media" aria-hidden="true">
-                    <img src="/images/book/solar-care.jpg" alt="" class="enq-service-img" width="320" height="180" loading="eager" decoding="async">
+                    <picture>
+                      <source type="image/webp" srcset="/images/book/solar-care-480.webp 480w, /images/book/solar-care-960.webp 960w" sizes="(min-width: 620px) 240px, 96px">
+                      <img src="/images/book/solar-care.jpg" alt="" class="enq-service-img" width="320" height="180" loading="eager" decoding="async">
+                    </picture>
                   </span>
                   <span class="enq-service-copy">
                     <span class="enq-service-title">Solar Care</span>
@@ -162,7 +173,10 @@
                 <label class="enq-service-card" data-service="both">
                   <input type="radio" name="serviceChoice" value="both" class="enq-sr-only" required>
                   <span class="enq-service-media" aria-hidden="true">
-                    <img src="/images/book/both-care.jpg" alt="" class="enq-service-img" width="320" height="180" loading="eager" decoding="async">
+                    <picture>
+                      <source type="image/webp" srcset="/images/book/both-care-480.webp 480w, /images/book/both-care-960.webp 960w" sizes="(min-width: 620px) 240px, 96px">
+                      <img src="/images/book/both-care.jpg" alt="" class="enq-service-img" width="320" height="180" loading="eager" decoding="async">
+                    </picture>
                   </span>
                   <span class="enq-service-copy">
                     <span class="enq-service-title-row">
@@ -297,10 +311,10 @@
                       aria-describedby="errPhone"
                       name="phone"
                       class="enq-input enq-phone-input"
-                      inputmode="numeric"
-                      autocomplete="tel-national"
+                      inputmode="tel"
+                      autocomplete="tel"
                       enterkeyhint="next"
-                      maxlength="14"
+                      maxlength="20"
                       placeholder="98765 43210"
                       required
                     >
@@ -637,6 +651,6 @@
   <!-- Informational Toast Region (Coming Soon) -->
   <div id="enqToastRegion" class="enq-toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/js/book.js?v=2.0.0" defer></script>
+  <script src="/js/book.js?v=2.1.0" defer></script>
 </body>
 </html>

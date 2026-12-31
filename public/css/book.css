@@ -1,5 +1,24 @@
 /* ==========================================================================
-   CWP Public Service Enquiry Page (/book) — v2.0 Design System
+   Local Self-Hosted Variable WOFF2 Fonts (Zero External Font Latency)
+   ========================================================================== */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('/fonts/inter-latin-var.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-weight: 600 800;
+  font-display: swap;
+  src: url('/fonts/manrope-latin-var.woff2') format('woff2');
+}
+
+/* ==========================================================================
+   CWP Public Service Enquiry Page (/book) — v2.1 Design System
    Mobile-first, 2-step progressive flow, cohesive brand imagery, zero clutter.
    ========================================================================== */
 
@@ -589,7 +608,7 @@ img {
   min-width: 0;
 }
 
-.enq-section:last-of-type,
+.enq-section:not(.enq-subcard):last-of-type,
 .enq-section-last {
   border-bottom: 0;
   margin-bottom: 8px;
@@ -740,6 +759,18 @@ img {
   overflow: hidden;
   background: #e2e8f0;
   flex-shrink: 0;
+}
+
+.enq-service-media picture {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.enq-hero-figure picture {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .enq-service-img {
@@ -1694,7 +1725,7 @@ button:disabled {
 .enq-footer-links a {
   display: inline-flex;
   align-items: center;
-  min-height: 36px;
+  min-height: 44px;
   color: var(--enq-subtle);
   text-decoration: none;
 }
