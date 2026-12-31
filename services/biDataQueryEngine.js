@@ -2,6 +2,7 @@
 
 const { getEntityDef, ALL_OPS } = require('./biSemanticRegistry');
 const { resolvePeriod, istTimestampBounds, buildReportEnvelope, toFiniteNumber } = require('./biDateUtils');
+const { buildSignedUrl } = require('./biEvidenceAccessService');
 
 const MAX_LIMIT = 200;
 const EXPORT_MAX_LIMIT = 500;
@@ -24,10 +25,12 @@ function queryError(message, code = 'INVALID_QUERY', statusCode = 400) {
 }
 
 function parseRelationField(fieldName, entityDef, authorizedScopes) {
-  const dot = String(fieldName || '').indexOf('.');
-  if (dot <= 0) return null;
-  const relName = fieldName.slice(0, dot);
-  const subName = fieldName.slice(dot + 1);
+  const parts = String(fieldName || '').split('.');
+  if (parts.length > 2) {
+    throw queryError(`Nested relationship depth > 1 is not permitted ('${fieldName}')`, 'INVALID_QUERY', 400);
+  }
+  const [relName, subName] = parts;
+  if (!relName || !subName) return null;
   const rel = entityDef.relations && Object.hasOwn(entityDef.relations, relName)
     ? entityDef.relations[relName]
     : null;
@@ -220,12 +223,23 @@ async function executeUniversalQuery(client, {
     );
   }
 
-  const params = [businessUnitId];
-  const where = [entityDef.scopeWhere.replace(/\$BU/g, '$1'), ...(entityDef.defaultWhere || [])];
+  const params = [];
+  const usesBu = entityDef.scopeWhere.includes('$BU');
+  const scopeExpr = usesBu
+    ? (() => { params.push(businessUnitId); return entityDef.scopeWhere.replace(/\$BU/g, `$${params.length}`); })()
+    : entityDef.scopeWhere;
+  const where = [scopeExpr, ...(entityDef.defaultWhere || [])];
   const joinedRels = new Set();
 
   // Optional `include` relationships (scope-verified!)
-  const includes = Array.isArray(query.include) ? query.include : [];
+  // For `detail` and `relate` with no explicit include, auto-attach all authorized relations.
+  let includes = Array.isArray(query.include) ? [...query.include] : [];
+  if (includes.length === 0 && (operation === 'detail' || operation === 'relate') && entityDef.relations) {
+    includes = Object.entries(entityDef.relations)
+      .filter(([, rel]) => authorizedScopes.has(rel.requiredScope))
+      .map(([name]) => name)
+      .slice(0, MAX_INCLUDES);
+  }
   if (includes.length > MAX_INCLUDES) throw queryError(`Maximum ${MAX_INCLUDES} included relationships allowed`);
   const includedSelects = [];
   for (const relName of includes) {
@@ -238,6 +252,20 @@ async function executeUniversalQuery(client, {
     for (const [subKey, expr] of Object.entries(rel.select)) {
       includedSelects.push({ expr, alias: `${relName}.${subKey}` });
     }
+  }
+
+  // Meaningful preconditions per operation (avoid silent no-op aliases)
+  if ((operation === 'get' || operation === 'detail') && query.id === undefined) {
+    throw queryError(`Operation '${operation}' requires an explicit 'id' parameter`);
+  }
+  if (operation === 'filter' && (!Array.isArray(query.filters) || query.filters.length === 0) && !query.period && !query.from && !query.to) {
+    throw queryError(`Operation 'filter' requires at least one filter or date window`);
+  }
+  if (operation === 'sort' && (!Array.isArray(query.sort) || query.sort.length === 0)) {
+    throw queryError(`Operation 'sort' requires at least one sort specification`);
+  }
+  if (operation === 'evidence' && !authorizedScopes.has('bi.evidence.read')) {
+    throw queryError(`Insufficient scope 'bi.evidence.read' for evidence retrieval`, 'INSUFFICIENT_SCOPE', 403);
   }
 
   // Optional `id` shortcut for get / detail
@@ -336,12 +364,22 @@ async function executeUniversalQuery(client, {
     const normalizedRows = res.rows.map((row) => Object.fromEntries(
       Object.entries(row).map(([k, v]) => [k, typeof v === 'string' && /^-?\d+\.\d+$/.test(v) ? toFiniteNumber(v, v) : v])
     ));
+    let insights = null;
+    if (operation === 'analyze' && normalizedRows.length > 0) {
+      const metricKey = String(aggDefs[0]?.as || `${String(aggDefs[0]?.fn || 'count').toLowerCase()}_${aggDefs[0]?.field || 'rows'}`).replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 60);
+      const grandTotal = normalizedRows.reduce((acc, r) => acc + toFiniteNumber(r[metricKey], 0), 0);
+      for (const r of normalizedRows) {
+        r.sharePercent = grandTotal > 0 ? Math.round((toFiniteNumber(r[metricKey], 0) / grandTotal) * 1000) / 10 : null;
+      }
+      insights = { metric: metricKey, grandTotal, topGroup: normalizedRows[0] || null, bottomGroup: normalizedRows[normalizedRows.length - 1] || null };
+    }
     return buildReportEnvelope({
       reportType: `query.${entityDef.entity}.${operation}`,
       reportingPeriod,
       summary: {
         entity: entityDef.entity,
         groupCount: normalizedRows.length,
+        ...(insights ? { analysis: insights } : {}),
         ...(groupExprs.length === 0 && normalizedRows[0] ? normalizedRows[0] : {})
       },
       breakdowns: groupExprs.length > 0 ? { groupedBy: groupBy, groups: normalizedRows } : {},
@@ -428,6 +466,30 @@ async function executeUniversalQuery(client, {
   const dataRes = await client.query(dataSql, params);
   const hasMore = paging.offset + dataRes.rows.length < totalCount;
 
+  // Attach short-lived signed evidence access references when operation === 'evidence'
+  let rows = dataRes.rows;
+  if (operation === 'evidence') {
+    const kindMap = {
+      dcc_daily_jobs: (r) => r.has_photo ? [{ kind: 'dcc_photo', id: r.id }] : [],
+      staff_attendance_logs: (r) => [
+        ...(r.has_checkin_photo ? [{ kind: 'attendance_checkin', id: r.id }] : []),
+        ...(r.has_checkout_photo ? [{ kind: 'attendance_checkout', id: r.id }] : [])
+      ],
+      service_evidence_records: (r) => r.id ? [{ kind: 'evidence_record', id: r.id }] : [],
+      billing_documents: (r) => r.id ? [{ kind: 'billing_document', id: r.id }] : []
+    };
+    const resolver = kindMap[entityDef.entity];
+    if (resolver) {
+      rows = rows.map((row) => ({
+        ...row,
+        signedEvidence: resolver(row).map((item) => ({
+          kind: item.kind,
+          ...buildSignedUrl({ businessUnitId, kind: item.kind, recordId: item.id, index: 0 })
+        }))
+      }));
+    }
+  }
+
   return buildReportEnvelope({
     reportType: `query.${entityDef.entity}.${operation}`,
     reportingPeriod,
@@ -435,10 +497,11 @@ async function executeUniversalQuery(client, {
       entity: entityDef.entity,
       module: entityDef.module,
       totalMatchingRecords: totalCount,
-      returnedRecords: dataRes.rows.length,
-      truncated: hasMore
+      returnedRecords: rows.length,
+      truncated: hasMore,
+      ...(operation === 'get' || operation === 'detail' ? { found: rows.length > 0, autoIncludedRelations: includes } : {})
     },
-    records: dataRes.rows,
+    records: rows,
     pagination: {
       limit: paging.limit,
       offset: paging.offset,

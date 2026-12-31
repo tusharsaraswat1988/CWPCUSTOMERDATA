@@ -1104,6 +1104,9 @@ async function handleHttpRequest(req, res) {
   if (pathname === '/api/v1/ai-gateway/mcp') {
     return require('./routes/v1/aiMcpGateway').handleMcp(req, res, require('./db'));
   }
+  if (pathname === '/api/v1/ai-gateway/evidence') {
+    return require('./services/biEvidenceAccessService').handleSignedEvidenceRequest(req, res, require('./db'), parsedUrl);
+  }
 
   // Fail-Closed Exact-Origin CORS Enforcement (ALLOWED_ORIGINS)
   const corsCheck = securityPolicyService.applyCorsHeaders(req, res);

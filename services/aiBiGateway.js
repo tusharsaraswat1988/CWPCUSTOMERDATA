@@ -321,6 +321,33 @@ function biToolDefinitions() {
       annotations: READ_ONLY_ANNOTATIONS
     },
     {
+      name: 'cwp_evidence_access',
+      description: 'Retrieve short-lived (10-minute), expiring, signed read-only access URLs and verification metadata for actual supporting evidence: DCC photos, service job before/after photos, attendance check-in/out photos, immutable service evidence records, and rendered invoices/payment receipts. Never exposes permanent public bucket URLs or storage credentials.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['dcc_photo', 'service_job_before', 'service_job_after', 'attendance_checkin', 'attendance_checkout', 'evidence_record', 'billing_document'] },
+          recordId: { type: 'string', minLength: 1, maxLength: 80 }
+        },
+        required: ['kind', 'recordId'],
+        additionalProperties: false
+      },
+      annotations: READ_ONLY_ANNOTATIONS
+    },
+    {
+      name: 'cwp_payroll_report',
+      description: 'Owner-only confidential payroll, staff advances, recovery schedules, and active compensation rules (requires bi.payroll.read). Strictly excludes Aadhaar, PAN, KYC documents, bank account numbers, and passbooks.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          ...periodProps,
+          staffId: { type: 'string', format: 'uuid' }
+        },
+        additionalProperties: false
+      },
+      annotations: READ_ONLY_ANNOTATIONS
+    },
+    {
       name: 'cwp_report_capabilities',
       description: 'Inspect the canonical CWP BI reporting capabilities, MCP tools, authorized scopes, semantic entities, and registry/DB drift status.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -537,6 +564,10 @@ async function executeBiTool(db, { token, requestId = null, toolName, args = {} 
           return reports.customer360Report(roClient, ctx);
         case 'cwp_crm_report':
           return reports.crmReport(roClient, ctx);
+        case 'cwp_evidence_access':
+          return reports.evidenceAccessReport(roClient, ctx);
+        case 'cwp_payroll_report':
+          return reports.payrollReport(roClient, ctx);
         case 'cwp_report_capabilities':
           return reports.reportCapabilities(roClient, ctx);
         case 'cwp_report_health':

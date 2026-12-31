@@ -429,7 +429,8 @@ async function missedServicesReport(client, { businessUnitId, args = {}, now = n
       AND COALESCE(ct.status, 'active') = 'active'
       AND NOT EXISTS (
         SELECT 1 FROM public.operational_closures oc
-        WHERE oc.is_active = TRUE
+        WHERE oc.status = 'active'
+          AND COALESCE(oc.is_special_working_day, FALSE) = FALSE
           AND (oc.business_unit_id IS NULL OR oc.business_unit_id = $1)
           AND dj.job_date BETWEEN oc.start_date AND oc.end_date
       )
@@ -508,8 +509,8 @@ async function missedServicesReport(client, { businessUnitId, args = {}, now = n
     recent_streak AS (
       SELECT
         vehicle_id,
-        MAX(customer_id) AS customer_id,
-        MAX(contract_id) AS contract_id,
+        MAX(customer_id::text)::uuid AS customer_id,
+        MAX(contract_id::text)::uuid AS contract_id,
         COUNT(*) FILTER (WHERE rn <= $3::int AND status IN ('missed', 'car_not_available'))::int AS missed_in_last_n,
         COUNT(*) FILTER (WHERE rn <= $3::int)::int AS evaluated_cycles,
         ARRAY_AGG(job_date ORDER BY job_date DESC) FILTER (WHERE rn <= $3::int) AS cycle_dates,
@@ -1452,21 +1453,19 @@ async function customer360Report(client, { businessUnitId, args = {}, now = new 
     });
   }
 
-  const [addresses, vehicles, solarSites, contracts, bookings, entitlements, dccHistory, serviceHistory, payments, invoices, credits, refunds, exceptions] = await Promise.all([
-    client.query(`SELECT id, label, location_name, address_type, address_text, locality, building_society, landmark, city_name, state_name, latitude, longitude, parking_details, is_primary, is_active FROM public.service_locations WHERE customer_id = $1::uuid AND deleted_at IS NULL ORDER BY is_primary DESC, created_at ASC LIMIT 20`, [customerId]),
-    client.query(`SELECT id, registration_no, car_make, car_model, brand_or_model, car_color, vehicle_type, seater_type, is_active FROM public.vehicles WHERE customer_id = $1::uuid AND deleted_at IS NULL ORDER BY is_active DESC, created_at DESC LIMIT 30`, [customerId]),
-    client.query(`SELECT id, site_label, panel_count, kw_load, is_active FROM public.solar_installations WHERE customer_id = $1::uuid AND deleted_at IS NULL LIMIT 20`, [customerId]),
-    client.query(`SELECT ct.id, ct.contract_number, ct.contract_type, ct.status, ct.start_date, ct.end_date, ct.service_frequency, ct.panel_count_snapshot, st.name AS assigned_staff_name FROM public.contracts ct LEFT JOIN public.staff st ON st.id = ct.assigned_staff_id WHERE ct.customer_id = $1::uuid AND ct.business_unit_id = $2::uuid ORDER BY ct.start_date DESC LIMIT 30`, [customerId, businessUnitId]),
-    client.query(`SELECT b.id, b.status, b.booking_status, b.payment_status, b.start_date, b.end_date, b.total_amount, b.paid_amount, b.due_amount, b.total_count, b.remaining_count, s.name AS service_name, pk.name AS package_name FROM public.bookings b LEFT JOIN public.services s ON s.id = b.service_id LEFT JOIN public.packages pk ON pk.id = b.package_id WHERE b.customer_id = $1::uuid AND b.business_unit_id = $2::uuid ORDER BY b.created_at DESC LIMIT 30`, [customerId, businessUnitId]),
-    client.query(`SELECT id, entitlement_kind, status, purchased_qty, reserved_qty, consumed_qty, expired_qty, remaining_qty, valid_from, valid_to FROM public.entitlement_accounts WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid ORDER BY valid_to DESC NULLS LAST LIMIT 30`, [customerId, businessUnitId]),
-    client.query(`SELECT dj.id, dj.job_date, dj.status, dj.completed_at, v.registration_no, COALESCE(sx.name, sa.name) AS staff_name, dj.gps_verified, dj.gps_distance_meters, (dj.photo_url IS NOT NULL) AS has_photo FROM public.dcc_daily_jobs dj LEFT JOIN public.vehicles v ON v.id = dj.vehicle_id LEFT JOIN public.staff sa ON sa.id = dj.assigned_staff_id LEFT JOIN public.staff sx ON sx.id = dj.actual_staff_id WHERE dj.customer_id = $1::uuid ORDER BY dj.job_date DESC LIMIT 60`, [customerId]),
-    client.query(`SELECT sj.id, sj.scheduled_date, sj.status, COALESCE(sj.service_category, sj.service_category_id, sj.service_type) AS service_category, sj.service_name_snapshot, sj.completed_at, st.name AS staff_name, sj.service_price, sj.payment_status FROM public.service_jobs sj LEFT JOIN public.staff st ON st.id = sj.assigned_staff_id WHERE sj.customer_id = $1::uuid AND sj.deleted_at IS NULL ORDER BY sj.scheduled_date DESC LIMIT 40`, [customerId]),
-    client.query(`SELECT id, receipt_number, effective_payment_date, amount, payment_mode, verification_status, allocated_amount, unallocated_balance, refunded_amount, reference_no FROM public.v_payments_effective WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid ORDER BY effective_payment_date DESC, recorded_at DESC LIMIT 40`, [customerId, businessUnitId]),
-    client.query(`SELECT id, document_number, doc_type, document_status, settlement_status, issue_date, due_date, total_amount, discount_amount, allocated_amount, credited_amount, outstanding_balance FROM public.billing_documents WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid ORDER BY issue_date DESC LIMIT 40`, [customerId, businessUnitId]),
-    client.query(`SELECT id, excess_credit_generated, credit_applied_to_other_docs, credit_refunded_amount, remaining_unapplied_credit FROM public.customer_credit_balances WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid`, [customerId, businessUnitId]),
-    client.query(`SELECT id, refund_number, amount, status, refund_mode, reason, created_at FROM public.refund_requests WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid ORDER BY created_at DESC LIMIT 20`, [customerId, businessUnitId]),
-    client.query(`SELECT id, target_type, evidence_type, verification_status, geofence_result, gps_distance_meters, duplicate_of_evidence_id, server_received_at FROM public.service_evidence_records WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid AND (geofence_result IN ('outside','out_of_range') OR duplicate_of_evidence_id IS NOT NULL OR verification_status IN ('flagged','rejected')) ORDER BY server_received_at DESC LIMIT 20`, [customerId, businessUnitId])
-  ]);
+  const addresses = await client.query(`SELECT id, label, location_name, address_type, address_text, locality, building_society, landmark, city_name, state_name, latitude, longitude, parking_details, is_primary, is_active FROM public.service_locations WHERE customer_id = $1::uuid AND deleted_at IS NULL ORDER BY is_primary DESC, created_at ASC LIMIT 20`, [customerId]);
+  const vehicles = await client.query(`SELECT id, registration_no, car_make, car_model, brand_or_model, car_color, vehicle_type, seater_type, is_active FROM public.vehicles WHERE customer_id = $1::uuid AND deleted_at IS NULL ORDER BY is_active DESC, created_at DESC LIMIT 30`, [customerId]);
+  const solarSites = await client.query(`SELECT id, site_label, panel_count, kw_load, is_active FROM public.solar_installations WHERE customer_id = $1::uuid AND deleted_at IS NULL LIMIT 20`, [customerId]);
+  const contracts = await client.query(`SELECT ct.id, ct.contract_number, ct.contract_type, ct.status, ct.start_date, ct.end_date, ct.service_frequency, ct.panel_count_snapshot, st.name AS assigned_staff_name FROM public.contracts ct LEFT JOIN public.staff st ON st.id = ct.assigned_staff_id WHERE ct.customer_id = $1::uuid AND ct.business_unit_id = $2::uuid ORDER BY ct.start_date DESC LIMIT 30`, [customerId, businessUnitId]);
+  const bookings = await client.query(`SELECT b.id, b.status, b.booking_status, b.payment_status, b.start_date, b.end_date, b.total_amount, b.paid_amount, b.due_amount, b.total_count, b.remaining_count, s.name AS service_name, pk.name AS package_name FROM public.bookings b LEFT JOIN public.services s ON s.id = b.service_id LEFT JOIN public.packages pk ON pk.id = b.package_id WHERE b.customer_id = $1::uuid AND b.business_unit_id = $2::uuid ORDER BY b.created_at DESC LIMIT 30`, [customerId, businessUnitId]);
+  const entitlements = await client.query(`SELECT id, entitlement_kind, status, purchased_qty, reserved_qty, consumed_qty, expired_qty, remaining_qty, valid_from, valid_to FROM public.entitlement_accounts WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid ORDER BY valid_to DESC NULLS LAST LIMIT 30`, [customerId, businessUnitId]);
+  const dccHistory = await client.query(`SELECT dj.id, dj.job_date, dj.status, dj.completed_at, v.registration_no, COALESCE(sx.name, sa.name) AS staff_name, dj.gps_verified, dj.gps_distance_meters, (dj.photo_url IS NOT NULL) AS has_photo FROM public.dcc_daily_jobs dj LEFT JOIN public.vehicles v ON v.id = dj.vehicle_id LEFT JOIN public.staff sa ON sa.id = dj.assigned_staff_id LEFT JOIN public.staff sx ON sx.id = dj.actual_staff_id WHERE dj.customer_id = $1::uuid ORDER BY dj.job_date DESC LIMIT 60`, [customerId]);
+  const serviceHistory = await client.query(`SELECT sj.id, sj.scheduled_date, sj.status, COALESCE(sj.service_category, sj.service_category_id, sj.service_type) AS service_category, sj.service_name_snapshot, sj.completed_at, st.name AS staff_name, sj.service_price, sj.payment_status FROM public.service_jobs sj LEFT JOIN public.staff st ON st.id = sj.assigned_staff_id WHERE sj.customer_id = $1::uuid AND sj.deleted_at IS NULL ORDER BY sj.scheduled_date DESC LIMIT 40`, [customerId]);
+  const payments = await client.query(`SELECT id, receipt_number, effective_payment_date, amount, payment_mode, verification_status, allocated_amount, unallocated_balance, refunded_amount, reference_no FROM public.v_payments_effective WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid ORDER BY effective_payment_date DESC, recorded_at DESC LIMIT 40`, [customerId, businessUnitId]);
+  const invoices = await client.query(`SELECT id, document_number, doc_type, document_status, settlement_status, issue_date, due_date, total_amount, discount_amount, allocated_amount, credited_amount, outstanding_balance FROM public.billing_documents WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid ORDER BY issue_date DESC LIMIT 40`, [customerId, businessUnitId]);
+  const credits = await client.query(`SELECT id, excess_credit_generated, credit_applied_to_other_docs, credit_refunded_amount, remaining_unapplied_credit FROM public.customer_credit_balances WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid`, [customerId, businessUnitId]);
+  const refunds = await client.query(`SELECT id, refund_number, amount, status, refund_mode, reason, created_at FROM public.refund_requests WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid ORDER BY created_at DESC LIMIT 20`, [customerId, businessUnitId]);
+  const exceptions = await client.query(`SELECT id, target_type, evidence_type, verification_status, geofence_result, gps_distance_meters, duplicate_of_evidence_id, server_received_at FROM public.service_evidence_records WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid AND (geofence_result IN ('outside','out_of_range') OR duplicate_of_evidence_id IS NOT NULL OR verification_status IN ('flagged','rejected')) ORDER BY server_received_at DESC LIMIT 20`, [customerId, businessUnitId]);
 
   const totalPaidVerified = roundMoney(payments.rows.filter((p) => p.verification_status === 'confirmed').reduce((s, p) => s + toFiniteNumber(p.amount), 0));
   const totalOutstandingInvoices = roundMoney(invoices.rows.filter((i) => ['tax_invoice', 'standard_service_bill'].includes(i.doc_type) && i.document_status === 'issued').reduce((s, i) => s + toFiniteNumber(i.outstanding_balance), 0));
@@ -1516,8 +1515,7 @@ async function crmReport(client, { businessUnitId, args = {}, now = new Date(), 
   const renewalDays = Math.max(1, Math.min(365, Number(args.renewalDays || 30) || 30));
   const renewalEnd = addDaysIst(today, renewalDays);
 
-  const [leadsInPeriod, leadsPipelineAll, newCustomers, enquiries, expiringContracts] = await Promise.all([
-    client.query(`
+  const leadsInPeriod = await client.query(`
       SELECT
         COUNT(*)::int AS new_leads,
         COUNT(*) FILTER (WHERE quotation_discussed = TRUE)::int AS quoted_leads,
@@ -1525,8 +1523,8 @@ async function crmReport(client, { businessUnitId, args = {}, now = new Date(), 
       FROM public.customers
       WHERE business_unit_id = $1 AND deleted_at IS NULL AND is_lead = TRUE
         AND created_at >= $2::timestamptz AND created_at < $3::timestamptz
-    `, [businessUnitId, bounds.startAt, bounds.endExclusiveAt]),
-    client.query(`
+    `, [businessUnitId, bounds.startAt, bounds.endExclusiveAt]);
+  const leadsPipelineAll = await client.query(`
       SELECT
         COALESCE(lead_stage, 'unspecified') AS lead_stage,
         COALESCE(lead_source, 'unspecified') AS lead_source,
@@ -1535,23 +1533,23 @@ async function crmReport(client, { businessUnitId, args = {}, now = new Date(), 
       WHERE business_unit_id = $1 AND deleted_at IS NULL AND is_lead = TRUE
       GROUP BY 1, 2
       ORDER BY 3 DESC
-    `, [businessUnitId]),
-    client.query(`
+    `, [businessUnitId]);
+  const newCustomers = await client.query(`
       SELECT
         COUNT(*)::int AS new_customers,
         COUNT(*) FILTER (WHERE converted_from_lead_at IS NOT NULL)::int AS converted_from_lead
       FROM public.customers
       WHERE business_unit_id = $1 AND deleted_at IS NULL AND COALESCE(is_lead, FALSE) = FALSE
         AND created_at >= $2::timestamptz AND created_at < $3::timestamptz
-    `, [businessUnitId, bounds.startAt, bounds.endExclusiveAt]),
-    client.query(`
+    `, [businessUnitId, bounds.startAt, bounds.endExclusiveAt]);
+  const enquiries = await client.query(`
       SELECT COUNT(*)::int AS enquiry_count
       FROM public.public_enquiry_submissions pe
       LEFT JOIN public.customers c ON c.id = pe.customer_id
       WHERE (c.business_unit_id = $1 OR pe.customer_id IS NULL)
         AND pe.created_at >= $2::timestamptz AND pe.created_at < $3::timestamptz
-    `, [businessUnitId, bounds.startAt, bounds.endExclusiveAt]),
-    client.query(`
+    `, [businessUnitId, bounds.startAt, bounds.endExclusiveAt]);
+  const expiringContracts = await client.query(`
       SELECT ct.id, ct.contract_number, ct.contract_type, ct.status, ct.end_date, c.customer_code, c.name AS customer_name
       FROM public.contracts ct
       JOIN public.customers c ON c.id = ct.customer_id
@@ -1559,8 +1557,7 @@ async function crmReport(client, { businessUnitId, args = {}, now = new Date(), 
         AND ct.end_date BETWEEN $2::date AND $3::date
       ORDER BY ct.end_date ASC
       LIMIT 100
-    `, [businessUnitId, today, renewalEnd])
-  ]);
+    `, [businessUnitId, today, renewalEnd]);
 
   const byStage = {};
   const bySource = {};
@@ -1728,6 +1725,91 @@ function nowSafe(v) {
   return Number.isFinite(d.getTime()) ? d : new Date();
 }
 
+// ── 13b. Owner-Only Payroll, Advances & Compensation (bi.payroll.read) ─
+async function payrollReport(client, { businessUnitId, args = {}, now = new Date(), traceId = null }) {
+  const period = resolvePeriod({ period: args.period, from: args.from, to: args.to }, now, 'this_month');
+  const staffId = optUuid(args.staffId, 'staffId');
+
+  const isAllTime = period.period === 'all_time' && args.from === undefined && args.to === undefined;
+  const runsParams = isAllTime ? [businessUnitId] : [businessUnitId, period.from, period.to];
+  const runsRes = await client.query(`
+    SELECT
+      id, period_code, period_type, start_date, end_date, status,
+      total_gross, total_deductions, total_net_payable, total_settled,
+      calculated_at, approved_at, finalized_at, reversed_at, reversal_reason
+    FROM public.payroll_runs
+    WHERE business_unit_id = $1
+      ${isAllTime ? '' : 'AND start_date <= $3::date AND end_date >= $2::date'}
+    ORDER BY start_date DESC
+    LIMIT 100
+  `, runsParams);
+
+  const advParams = [businessUnitId];
+  let advWhere = 'sa.business_unit_id = $1';
+  if (staffId) { advParams.push(staffId); advWhere += ` AND sa.staff_id = $${advParams.length}::uuid`; }
+  const advancesRes = await client.query(`
+    SELECT
+      sa.id, sa.staff_id, s.staff_code, s.name AS staff_name,
+      sa.amount, sa.remaining_balance, sa.recovery_per_period,
+      sa.issued_date, sa.status, sa.source_type, sa.source_note
+    FROM public.staff_advances sa
+    LEFT JOIN public.staff s ON s.id = sa.staff_id
+    WHERE ${advWhere}
+    ORDER BY sa.issued_date DESC
+    LIMIT 100
+  `, advParams);
+
+  const compRes = await client.query(`
+    SELECT
+      scc.id, scc.staff_id, s.staff_code, s.name AS staff_name,
+      scc.designation_code, scc.rule_name, scc.model_type,
+      scc.base_amount, scc.per_unit_rate, scc.unit_type,
+      scc.overtime_hourly_rate, scc.effective_from, scc.effective_to, scc.is_active
+    FROM public.staff_compensation_configs scc
+    LEFT JOIN public.staff s ON s.id = scc.staff_id
+    WHERE scc.business_unit_id = $1 AND scc.is_active = TRUE
+      ${staffId ? 'AND scc.staff_id = $2::uuid' : ''}
+    ORDER BY s.name ASC NULLS LAST, scc.rule_name ASC
+    LIMIT 100
+  `, staffId ? [businessUnitId, staffId] : [businessUnitId]);
+
+  const totals = runsRes.rows.reduce((acc, r) => {
+    acc.totalGross += toFiniteNumber(r.total_gross);
+    acc.totalDeductions += toFiniteNumber(r.total_deductions);
+    acc.totalNetPayable += toFiniteNumber(r.total_net_payable);
+    acc.totalSettled += toFiniteNumber(r.total_settled);
+    return acc;
+  }, { totalGross: 0, totalDeductions: 0, totalNetPayable: 0, totalSettled: 0 });
+
+  return buildReportEnvelope({
+    reportType: 'payroll_report',
+    reportingPeriod: period,
+    summary: {
+      payrollRunCount: runsRes.rows.length,
+      totalGross: roundMoney(totals.totalGross),
+      totalDeductions: roundMoney(totals.totalDeductions),
+      totalNetPayable: roundMoney(totals.totalNetPayable),
+      totalSettled: roundMoney(totals.totalSettled),
+      unsettledPayable: roundMoney(totals.totalNetPayable - totals.totalSettled),
+      activeAdvanceCount: advancesRes.rows.filter((a) => a.status === 'active' || toFiniteNumber(a.remaining_balance) > 0).length,
+      totalAdvanceRemaining: roundMoney(advancesRes.rows.reduce((s, a) => s + toFiniteNumber(a.remaining_balance), 0)),
+      activeCompensationConfigs: compRes.rows.length,
+      note: 'Owner-only confidential payroll data (bi.payroll.read). Bank account numbers, KYC numbers, and passbooks are strictly excluded.'
+    },
+    breakdowns: {
+      advances: advancesRes.rows,
+      compensationConfigs: compRes.rows
+    },
+    records: runsRes.rows,
+    traceId
+  });
+}
+
+// ── 13c. Secure Signed Evidence Retrieval (bi.evidence.read) ──────────
+async function evidenceAccessReport(client, { businessUnitId, args = {}, env = process.env, traceId = null }) {
+  return require('./biEvidenceAccessService').resolveEvidenceAccess(client, { businessUnitId, args, env, traceId });
+}
+
 // ── 14. Universal Structured Reporting Dispatcher ─────────────────────
 const DOMAIN_DISPATCH = Object.freeze({
   daily_business_summary: { scope: 'bi.read', fn: dailyBusinessSummary },
@@ -1750,6 +1832,9 @@ const DOMAIN_DISPATCH = Object.freeze({
   customer_360: { scope: 'bi.crm.read', fn: customer360Report },
   crm: { scope: 'bi.crm.read', fn: crmReport },
   crm_report: { scope: 'bi.crm.read', fn: crmReport },
+  payroll: { scope: 'bi.payroll.read', fn: payrollReport },
+  payroll_report: { scope: 'bi.payroll.read', fn: payrollReport },
+  evidence_access: { scope: 'bi.evidence.read', fn: evidenceAccessReport },
   capabilities: { scope: 'bi.read', fn: reportCapabilities },
   health: { scope: 'bi.read', fn: reportHealth }
 });
@@ -1789,6 +1874,8 @@ module.exports = {
   customerSearchReport,
   customer360Report,
   crmReport,
+  payrollReport,
+  evidenceAccessReport,
   dailyBusinessSummary,
   reportCapabilities,
   reportHealth,

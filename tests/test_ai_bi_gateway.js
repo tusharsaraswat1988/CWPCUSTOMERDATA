@@ -27,8 +27,8 @@ async function runUnitAndSecurityTests() {
   const biEnv = { AI_READ_GATEWAY_ENABLED: 'true', AI_BI_GATEWAY_ENABLED: 'true', AI_OAUTH_ENABLED: 'true', AI_OWNER_ORIGIN: 'https://cwpdetailers.in', AI_OAUTH_ISSUER: 'https://cwpdetailers.in' };
   const drift = checkRegistryDrift({ env: biEnv });
   assert.equal(drift.consistent, true, 'BI registry should have zero code errors');
-  assert.equal(drift.biScopeCount, 9);
-  assert.equal(drift.biToolCount, 17);
+  assert.equal(drift.biScopeCount, 10);
+  assert.equal(drift.biToolCount, 19);
   const discScopes = scopesForEnv(biEnv);
   for (const s of BI_SCOPES) assert.ok(discScopes.includes(s), `OAuth discovery must advertise ${s}`);
   const discRes = { setHeader() {}, writeHead(s) { this.status = s; }, end(b) { this.body = JSON.parse(b); } };
@@ -134,7 +134,7 @@ async function runUnitAndSecurityTests() {
 
   // 6. MCP gateway tool discovery, annotations, versioning, and scope gating
   const tools = allTools(biEnv);
-  assert.equal(tools.length, 8 + 17 + 1, '8 base + 17 BI + 1 profile = 26 tools');
+  assert.equal(tools.length, 8 + 19 + 1, '8 base + 19 BI + 1 profile = 28 tools');
   for (const name of Object.keys(BI_TOOL_SCOPES)) {
     const t = tools.find((x) => x.name === name);
     assert.ok(t, `Missing MCP tool ${name}`);
@@ -166,7 +166,7 @@ async function runUnitAndSecurityTests() {
   const deniedFin = await callMcp('tools/call', { name: 'cwp_financial_summary', arguments: {} }, ['bi.read']);
   assert.equal(deniedFin.status, 403);
   assert.match(deniedFin.headers['www-authenticate'] || '', /insufficient_scope/);
-  console.log('PASS 6: MCP gateway exposes all 17 read-only BI tools with OAuth scopes & structuredContent');
+  console.log('PASS 6: MCP gateway exposes all 19 read-only BI tools with OAuth scopes & structuredContent');
 
   // 7. Envelope contract guarantees
   const envFail = buildReportEnvelope({ reportType: 'test', dataQuality: { unavailableDomains: [{ domain: 'finance', reason: 'missing scope' }] } });
@@ -244,12 +244,14 @@ async function runLiveDbDevTests() {
       // Unanticipated flexible query: filter vehicles by active + relate customer
       qVehicles: await executeUniversalQuery(client, { businessUnitId: buId, scopes: allScopes, query: { entity: 'vehicles', operation: 'list', include: ['customer'], filters: [{ field: 'is_active', operator: 'eq', value: true }], pagination: { limit: 5 } } }),
       // Query ALL entities smoke test (count operation) — ensures zero broken table/column names!
-      entitySmoke: await Promise.all(
-        Object.keys(ENTITIES).map(async (ent) => {
+      entitySmoke: await (async () => {
+        const out = [];
+        for (const ent of Object.keys(ENTITIES)) {
           const r = await executeUniversalQuery(client, { businessUnitId: buId, scopes: allScopes, query: { entity: ent, operation: 'count' } });
-          return { entity: ent, count: r.summary.count };
-        })
-      )
+          out.push({ entity: ent, count: r.summary.count });
+        }
+        return out;
+      })()
     };
   });
 

@@ -34,7 +34,7 @@ const f = (col, type = 'string', opts = {}) => Object.freeze({
   description: opts.description || ''
 });
 
-const ENTITIES = Object.freeze({
+const BASE_ENTITIES = Object.freeze({
   // ── 1. CRM & Customers ──────────────────────────────────────────────
   customers: {
     entity: 'customers',
@@ -1348,6 +1348,10 @@ const ENTITIES = Object.freeze({
     }
   }
 });
+
+const { EXTRA_ENTITIES } = require('./biSemanticExtraEntities');
+
+const ENTITIES = Object.freeze({ ...BASE_ENTITIES, ...EXTRA_ENTITIES });
 
 /**
  * Returns the discoverable semantic catalogue filtered/annotated with the

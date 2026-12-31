@@ -43,7 +43,8 @@ const BI_SCOPES = Object.freeze([
   'bi.exceptions.read',
   'bi.finance.read',
   'bi.crm.read',
-  'bi.evidence.read'
+  'bi.evidence.read',
+  'bi.payroll.read'
 ]);
 
 const PROPOSAL_SCOPES = Object.freeze(['crm.customers.create', 'crm.leads.create']);
@@ -92,9 +93,14 @@ const BI_SCOPE_METADATA = Object.freeze({
     department: 'CRM'
   },
   'bi.evidence.read': {
-    title: 'Authorized evidence metadata & references',
-    description: 'Read-only access to service evidence records, hashes, capture metadata, and verification statuses (no permanent public bucket URLs or raw secrets).',
+    title: 'Authorized evidence metadata & signed retrieval',
+    description: 'Read-only access to service evidence metadata, hashes, GPS captures, verification status, and short-lived expiring signed retrieval links for photos, attendance images, and billing documents (no permanent public URLs or storage secrets).',
     department: 'Operations & Security'
+  },
+  'bi.payroll.read': {
+    title: 'Owner-only payroll, advances & compensation intelligence',
+    description: 'Confidential owner-only read access to payroll runs, payroll items, work attributions, staff advances, recoveries, compensation configs, and salary settlements (KYC numbers, bank account numbers, and passbooks strictly excluded).',
+    department: 'Payroll & Compensation'
   }
 });
 
@@ -120,6 +126,8 @@ const BI_TOOL_SCOPES = Object.freeze({
   cwp_customer_360: Object.freeze(['bi.crm.read']),
   cwp_customer_search: Object.freeze(['bi.crm.read']),
   cwp_crm_report: Object.freeze(['bi.crm.read']),
+  cwp_evidence_access: Object.freeze(['bi.evidence.read']),
+  cwp_payroll_report: Object.freeze(['bi.payroll.read']),
   cwp_report_capabilities: Object.freeze(['bi.read']),
   cwp_report_health: Object.freeze(['bi.read'])
 });
