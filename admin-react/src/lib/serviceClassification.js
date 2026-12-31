@@ -235,6 +235,57 @@ function toPositiveNum(val) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+export const DEFAULT_SOLAR_PANEL_WATTS = 540;
+
+/**
+ * Estimates solar panel count from system capacity (kW) using the most common
+ * modern Indian rooftop panel wattage (540W default). Always rounds up.
+ */
+export function estimatePanelsFromKw(kwLoad, watts = DEFAULT_SOLAR_PANEL_WATTS) {
+  const kw = Number(kwLoad);
+  const w = Number(watts);
+  if (!Number.isFinite(kw) || kw <= 0 || !Number.isFinite(w) || w <= 0) return null;
+  return Math.max(1, Math.ceil((kw * 1000) / w));
+}
+
+/**
+ * Resolves effective solar panel count: prefers explicit positive integer
+ * panelCount/panel_count; falls back to auto-estimate from kwLoad/kw_load at 540W.
+ */
+export function resolveSolarPanelInfo(solar, watts = DEFAULT_SOLAR_PANEL_WATTS) {
+  if (!solar) {
+    return { panelCount: null, isEstimated: false, kwLoad: null, watts };
+  }
+  const explicitRaw = solar.panelCount ?? solar.panel_count;
+  const explicit = explicitRaw !== '' && explicitRaw !== null && explicitRaw !== undefined
+    ? Number(explicitRaw)
+    : NaN;
+  const kwRaw = solar.kwLoad ?? solar.kw_load;
+  const kw = kwRaw !== '' && kwRaw !== null && kwRaw !== undefined ? Number(kwRaw) : NaN;
+  const validKw = Number.isFinite(kw) && kw > 0 ? kw : null;
+
+  if (Number.isInteger(explicit) && explicit > 0) {
+    return { panelCount: explicit, isEstimated: false, kwLoad: validKw, watts };
+  }
+  if (validKw !== null) {
+    return {
+      panelCount: estimatePanelsFromKw(validKw, watts),
+      isEstimated: true,
+      kwLoad: validKw,
+      watts,
+    };
+  }
+  return { panelCount: null, isEstimated: false, kwLoad: null, watts };
+}
+
+export function formatSolarPanelsLabel(solar, watts = DEFAULT_SOLAR_PANEL_WATTS) {
+  const info = resolveSolarPanelInfo(solar, watts);
+  if (info.panelCount) {
+    return info.isEstimated ? `~${info.panelCount} panels est.` : `${info.panelCount} panels`;
+  }
+  return 'panel count pending';
+}
+
 export function formatInr(amount) {
   const num = Number(amount);
   if (!Number.isFinite(num) || num <= 0) return null;
@@ -263,7 +314,8 @@ export function resolveItemPricing(
   const isSolar = kind === 'service' ? domainInfo.domain === SERVICE_DOMAINS.SOLAR : domainInfo.hasSolar && !domainInfo.requiresVehicle;
 
   if (isSolar) {
-    const panels = parseInt(solar?.panelCount ?? solar?.panel_count, 10);
+    const solarInfo = resolveSolarPanelInfo(solar);
+    const panels = solarInfo.panelCount;
     const activeTiers = (solarTiers || [])
       .filter((t) => t.is_active !== false)
       .slice()
@@ -281,10 +333,13 @@ export function resolveItemPricing(
       const floor = toPositiveNum(isAmc ? matched?.min_billing_amc : matched?.min_billing_onetime) || 0;
       if (rate !== null) {
         const perVisit = Math.max(panels * rate, floor);
+        const panelText = solarInfo.isEstimated ? `~${panels} panels est.` : `${panels} panels`;
         return {
           status: 'resolved',
           amount: perVisit,
-          label: `${formatInr(perVisit)} / visit (${panels} panels)`,
+          isEstimated: solarInfo.isEstimated,
+          panelCount: panels,
+          label: `${formatInr(perVisit)} / visit (${panelText})`,
         };
       }
     }
@@ -300,7 +355,7 @@ export function resolveItemPricing(
         return {
           status: 'needs_asset',
           amount: null,
-          label: solar ? 'Enter panel count for estimate' : `From ${formatInr(minRate)}/panel · Add solar site`,
+          label: solar ? 'Enter panel count or kW for estimate' : `From ${formatInr(minRate)}/panel · Add solar site`,
         };
       }
     }

@@ -9,6 +9,7 @@ import {
   formatIstDateTime,
 } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
+import { formatSolarPanelsLabel } from '../lib/serviceClassification';
 import { useAuth } from '../lib/authContext';
 import {
   buildDrillDownHref,
@@ -631,7 +632,7 @@ export default function ContractsPage() {
                       </div>
                       <p className="text-xs text-slate-500">
                         {b.asset_type === 'solar'
-                          ? `Solar (${b.panel_count || '?'} panels)`
+                          ? `Solar (${formatSolarPanelsLabel(b)})`
                           : b.registration_no || 'Vehicle'}
                       </p>
                     </div>

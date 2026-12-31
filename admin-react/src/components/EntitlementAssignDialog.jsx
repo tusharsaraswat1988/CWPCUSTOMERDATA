@@ -3,6 +3,7 @@ import { Button, DatePicker, Dialog, Input, Select, Textarea, useToast } from '.
 import { restRequest } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { staffMatchesCategory } from '../lib/staffFilters';
+import { formatSolarPanelsLabel } from '../lib/serviceClassification';
 
 const ONE_TIME_KINDS = new Set(['wash_credit', 'detailing_visit', 'addon_credit', 'custom']);
 
@@ -327,7 +328,7 @@ export function EntitlementAssignDialog({
             <option value="">Use package default / none</option>
             {solars.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.panel_count ? `${s.panel_count} panels` : 'Solar Site'}{s.kw_load ? ` · ${s.kw_load} kW` : ''}
+                {formatSolarPanelsLabel(s)}{s.kw_load ? ` · ${s.kw_load} kW` : ''}
               </option>
             ))}
           </Select>

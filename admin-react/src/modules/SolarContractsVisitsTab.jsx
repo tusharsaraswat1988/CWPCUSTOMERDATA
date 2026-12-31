@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, ConfirmDialog, Dialog, StatusBadge, statusToneFor, useToast } from '../components/ui';
 import { formatCurrency, restRequest } from '../lib/apiClient';
+import { formatSolarPanelsLabel, resolveSolarPanelInfo } from '../lib/serviceClassification';
 
 function formatPricingModelLabel(model) {
   if (model === 'discount_from_onetime') return 'Standard One-Time − AMC Discount';
@@ -852,14 +853,14 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
                   setNewSvr((f) => ({
                     ...f,
                     solarInstallationId: id,
-                    requestedPanelCount: match?.panel_count ? String(match.panel_count) : f.requestedPanelCount,
+                    requestedPanelCount: resolveSolarPanelInfo(match).panelCount ? String(resolveSolarPanelInfo(match).panelCount) : f.requestedPanelCount,
                   }));
                 }}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
               >
                 <option value="">Select solar site…</option>
                 {customerSites.map((s) => (
-                  <option key={s.id} value={s.id}>{s.site_label || s.location_label || 'Site'} ({s.panel_count} panels)</option>
+                  <option key={s.id} value={s.id}>{s.site_label || s.location_label || 'Site'} ({formatSolarPanelsLabel(s)})</option>
                 ))}
               </select>
             </div>

@@ -6,11 +6,14 @@ import { restRequest, formatCurrency, extractIstDate, formatIstDate } from '../l
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
 import { isStaffActive, staffMatchesCategory } from '../lib/staffFilters';
 import {
+  DEFAULT_SOLAR_PANEL_WATTS,
+  formatSolarPanelsLabel,
   isPackageEligible,
   isServiceEligible,
   classifyPackage,
   classifyService,
   resolveItemPricing,
+  resolveSolarPanelInfo,
   DOMAIN_LABELS,
 } from '../lib/serviceClassification';
 import { useAuth } from '../lib/authContext';
@@ -990,7 +993,7 @@ export function NewBookingModal({
                       { value: '', label: solars.length ? 'Select solar site…' : 'No solar sites — add below' },
                       ...solars.map((s) => ({
                         value: s.id,
-                        label: `${s.site_label || 'Solar'} · ${s.panel_count} panels${s.kw_load ? ` (${s.kw_load} kW)` : ''}`,
+                        label: `${s.site_label || 'Solar'} · ${formatSolarPanelsLabel(s)}${s.kw_load ? ` (${s.kw_load} kW)` : ''}`,
                       })),
                     ]}
                     onChange={(e) => {
@@ -1008,35 +1011,73 @@ export function NewBookingModal({
                       + Add Solar Installation
                     </button>
                   ) : (
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-2">
-                      <div className="grid grid-cols-3 gap-2">
-                        <Input label="Label" value={newSolarSiteForm.siteLabel} onChange={(e) => setNewSolarSiteForm((s) => ({ ...s, siteLabel: e.target.value }))} />
-                        <Input label="Panels *" type="number" min="1" value={newSolarSiteForm.panelCount} onChange={(e) => setNewSolarSiteForm((s) => ({ ...s, panelCount: e.target.value }))} />
-                        <Input label="kW" type="number" step="0.1" value={newSolarSiteForm.kwLoad} onChange={(e) => setNewSolarSiteForm((s) => ({ ...s, kwLoad: e.target.value }))} />
-                      </div>
-                      <div className="flex gap-2">
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="primary"
-                          loading={addSolarSiteMutation.isPending}
-                          onClick={() => {
-                            const pc = Number(newSolarSiteForm.panelCount);
-                            if (!Number.isInteger(pc) || pc <= 0) return toast.error('Panel count must be a positive integer.');
-                            addSolarSiteMutation.mutate({
-                              customerId: form.customerId,
-                              locationId: form.locationId || addresses[0]?.id || undefined,
-                              siteLabel: newSolarSiteForm.siteLabel.trim() || 'Solar Rooftop',
-                              panelCount: pc,
-                              kwLoad: newSolarSiteForm.kwLoad ? Number(newSolarSiteForm.kwLoad) : undefined,
-                            });
-                          }}
-                        >
-                          Save Site
-                        </Button>
-                        <Button type="button" size="xs" variant="ghost" onClick={() => setAddingSolarSite(false)}>Cancel</Button>
-                      </div>
-                    </div>
+                    (() => {
+                      const pInfo = resolveSolarPanelInfo(newSolarSiteForm);
+                      return (
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-2">
+                          <div className="grid grid-cols-3 gap-2">
+                            <Input label="Label" value={newSolarSiteForm.siteLabel} onChange={(e) => setNewSolarSiteForm((s) => ({ ...s, siteLabel: e.target.value }))} />
+                            <Input
+                              label="Panels"
+                              type="number"
+                              min="1"
+                              placeholder={pInfo.isEstimated ? `~${pInfo.panelCount} (est.)` : 'e.g. 12'}
+                              value={newSolarSiteForm.panelCount}
+                              onChange={(e) => setNewSolarSiteForm((s) => ({ ...s, panelCount: e.target.value }))}
+                            />
+                            <Input
+                              label="kW"
+                              type="number"
+                              step="0.1"
+                              min="0.1"
+                              placeholder="e.g. 5.5"
+                              value={newSolarSiteForm.kwLoad}
+                              onChange={(e) => setNewSolarSiteForm((s) => ({ ...s, kwLoad: e.target.value }))}
+                            />
+                          </div>
+                          {pInfo.isEstimated && pInfo.panelCount && (
+                            <p className="text-[11px] text-amber-800">
+                              Auto-estimated: <strong>~{pInfo.panelCount} panels</strong> from {pInfo.kwLoad} kW (@ {DEFAULT_SOLAR_PANEL_WATTS}W avg) — verify on-site.
+                            </p>
+                          )}
+                          <div className="flex gap-2">
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="primary"
+                              loading={addSolarSiteMutation.isPending}
+                              onClick={() => {
+                                const rawPanels = String(newSolarSiteForm.panelCount ?? '').trim();
+                                if (rawPanels !== '' && (!Number.isInteger(Number(rawPanels)) || Number(rawPanels) <= 0)) {
+                                  return toast.error('Panel count must be a positive integer.');
+                                }
+                                const rawKw = String(newSolarSiteForm.kwLoad ?? '').trim();
+                                if (rawKw !== '' && (!Number.isFinite(Number(rawKw)) || Number(rawKw) <= 0)) {
+                                  return toast.error('Capacity (kW) must be greater than 0.');
+                                }
+                                if (!pInfo.panelCount) {
+                                  return toast.error('Enter Panel Count or Capacity (kW) to estimate panels.');
+                                }
+                                const notes = pInfo.isEstimated && pInfo.kwLoad
+                                  ? `Est. ~${pInfo.panelCount} panels from ${pInfo.kwLoad} kW (@ ${DEFAULT_SOLAR_PANEL_WATTS}W) — verify on-site`
+                                  : undefined;
+                                addSolarSiteMutation.mutate({
+                                  customerId: form.customerId,
+                                  locationId: form.locationId || addresses[0]?.id || undefined,
+                                  siteLabel: newSolarSiteForm.siteLabel.trim() || 'Solar Rooftop',
+                                  panelCount: pInfo.panelCount,
+                                  kwLoad: pInfo.kwLoad || undefined,
+                                  ...(notes ? { notes } : {}),
+                                });
+                              }}
+                            >
+                              Save Site
+                            </Button>
+                            <Button type="button" size="xs" variant="ghost" onClick={() => setAddingSolarSite(false)}>Cancel</Button>
+                          </div>
+                        </div>
+                      );
+                    })()
                   )}
                 </div>
               )}
@@ -1198,7 +1239,7 @@ export function NewBookingModal({
                     { value: '', label: activeSolarContracts.length ? 'Select active AMC…' : 'No active Solar AMC contracts' },
                     ...activeSolarContracts.map((c) => ({
                       value: c.id,
-                      label: `${c.contract_number} · ${c.panel_count_snapshot || '?'} panels (ends ${extractIstDate(c.end_date)})`,
+                      label: `${c.contract_number} · ${c.panel_count_snapshot ? `${c.panel_count_snapshot} panels` : 'panel count pending'} (ends ${extractIstDate(c.end_date)})`,
                     })),
                   ]}
                   onChange={(e) => setForm((f) => ({ ...f, solarContractId: e.target.value }))}

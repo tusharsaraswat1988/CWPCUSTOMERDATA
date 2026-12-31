@@ -28,6 +28,11 @@ import {
 } from '../lib/customerDisplay';
 import { CustomerGstPanel } from '../components/CustomerGstPanel';
 import {
+  DEFAULT_SOLAR_PANEL_WATTS,
+  formatSolarPanelsLabel,
+  resolveSolarPanelInfo,
+} from '../lib/serviceClassification';
+import {
   EntitlementAssignDialog,
   getEntitlementKindMeta,
   getTodayIstYmd,
@@ -497,15 +502,38 @@ export function CustomerDetailPanel({
   });
   const handleSaveSolar = async (e) => {
     e.preventDefault();
-    const panels = parseInt(solarModal.panelCount, 10);
     if (!solarModal.locationId) {
       setSolarModal((p) => ({ ...p, error: 'Select a service location.' }));
       return;
     }
-    if (!Number.isInteger(panels) || panels <= 0) {
-      setSolarModal((p) => ({ ...p, error: 'Panel count must be a positive whole number.' }));
+    const rawPanels = String(solarModal.panelCount ?? '').trim();
+    if (rawPanels !== '') {
+      const parsedPanels = Number(rawPanels);
+      if (!Number.isInteger(parsedPanels) || parsedPanels <= 0) {
+        setSolarModal((p) => ({ ...p, error: 'Panel count must be a positive whole number.' }));
+        return;
+      }
+    }
+    const rawKw = String(solarModal.kwLoad ?? '').trim();
+    if (rawKw !== '') {
+      const parsedKw = Number(rawKw);
+      if (!Number.isFinite(parsedKw) || parsedKw <= 0) {
+        setSolarModal((p) => ({ ...p, error: 'Capacity (kW) must be greater than 0.' }));
+        return;
+      }
+    }
+    const pInfo = resolveSolarPanelInfo({ panelCount: solarModal.panelCount, kwLoad: solarModal.kwLoad });
+    if (!pInfo.panelCount) {
+      setSolarModal((p) => ({ ...p, error: 'Enter Panel Count or Capacity (kW) to estimate panels.' }));
       return;
     }
+    const estMarker = pInfo.isEstimated && pInfo.kwLoad
+      ? `Est. ~${pInfo.panelCount} panels from ${pInfo.kwLoad} kW (@ ${DEFAULT_SOLAR_PANEL_WATTS}W) — verify on-site`
+      : '';
+    const baseNotes = solarModal.notes.trim();
+    const finalNotes = estMarker && !baseNotes.includes('verify on-site')
+      ? [baseNotes, estMarker].filter(Boolean).join(' · ')
+      : baseNotes;
     setSolarModal((p) => ({ ...p, saving: true, error: '' }));
     try {
       const res = await restRequest('/api/v1/crm/solar-installations', {
@@ -515,9 +543,9 @@ export function CustomerDetailPanel({
             id: solarModal.editing?.id || undefined,
             customerId,
             locationId: solarModal.locationId,
-            panelCount: panels,
-            kwLoad: solarModal.kwLoad !== '' ? Number(solarModal.kwLoad) : null,
-            notes: solarModal.notes.trim() || null,
+            panelCount: pInfo.panelCount,
+            kwLoad: pInfo.kwLoad,
+            notes: finalNotes || null,
           },
         },
       });
@@ -1033,7 +1061,7 @@ export function CustomerDetailPanel({
                           <div key={s.id} className="cwp-surface rounded-lg border border-amber-200/80 bg-amber-50/30 px-3 py-2.5 flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-xs font-bold text-slate-900">{s.panel_count} Panels</span>
+                                <span className="text-xs font-bold text-slate-900">{formatSolarPanelsLabel(s)}</span>
                                 {s.kw_load && <StatusBadge label={`${s.kw_load} kW`} tone="warning" />}
                                 <StatusBadge label={s.is_active === false ? 'Inactive' : 'Active'} tone={s.is_active === false ? 'danger' : 'success'} />
                               </div>
@@ -1411,30 +1439,43 @@ export function CustomerDetailPanel({
               ))}
             </select>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-700">Panel Count</label>
-              <input
-                type="number"
-                min="1"
-                required
-                value={solarModal.panelCount}
-                onChange={(e) => setSolarModal((p) => ({ ...p, panelCount: e.target.value }))}
-                className="w-full h-9 rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-700">Capacity (kW)</label>
-              <input
-                type="number"
-                step="0.1"
-                min="0.1"
-                value={solarModal.kwLoad}
-                onChange={(e) => setSolarModal((p) => ({ ...p, kwLoad: e.target.value }))}
-                className="w-full h-9 rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900"
-              />
-            </div>
-          </div>
+          {(() => {
+            const pInfo = resolveSolarPanelInfo({ panelCount: solarModal.panelCount, kwLoad: solarModal.kwLoad });
+            return (
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-700">Panel Count</label>
+                    <input
+                      type="number"
+                      min="1"
+                      placeholder={pInfo.isEstimated ? `~${pInfo.panelCount} (est.)` : 'e.g. 12'}
+                      value={solarModal.panelCount}
+                      onChange={(e) => setSolarModal((p) => ({ ...p, panelCount: e.target.value }))}
+                      className="w-full h-9 rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-700">Capacity (kW)</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0.1"
+                      placeholder="e.g. 5.5"
+                      value={solarModal.kwLoad}
+                      onChange={(e) => setSolarModal((p) => ({ ...p, kwLoad: e.target.value }))}
+                      className="w-full h-9 rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900"
+                    />
+                  </div>
+                </div>
+                {pInfo.isEstimated && pInfo.panelCount && (
+                  <p className="text-[11px] text-amber-800 rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1.5">
+                    Auto-estimated: <strong>~{pInfo.panelCount} panels</strong> from {pInfo.kwLoad} kW (@ {DEFAULT_SOLAR_PANEL_WATTS}W avg). Will be saved as an estimate pending on-site verification — enter exact count if known.
+                  </p>
+                )}
+              </div>
+            );
+          })()}
           <Textarea
             label="Site Access / Notes (optional)"
             rows={2}

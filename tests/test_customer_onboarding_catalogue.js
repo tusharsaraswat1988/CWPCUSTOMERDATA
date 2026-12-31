@@ -83,7 +83,25 @@ const { pathToFileURL } = require('url');
   const solarPrice20 = sc.resolveItemPricing(solarSvc, { kind: 'service', solar: { panelCount: '20' }, solarTiers });
   assert.strictEqual(solarPrice5.amount, 300, 'Minimum billing floor 300 should apply for 5 panels * 25 = 125');
   assert.strictEqual(solarPrice20.amount, 400, '20 panels * 20 = 400');
-  console.log('✅ PASS 2: Canonical 5-seater, 5+ seater, solar tier, and non-zero missing price resolution');
+
+  // Auto-estimate solar panel count from kW capacity (540W default) when panelCount is blank
+  assert.strictEqual(sc.DEFAULT_SOLAR_PANEL_WATTS, 540);
+  assert.strictEqual(sc.estimatePanelsFromKw(5), 10, '5 kW @ 540W = ceil(9.26) = 10 panels');
+  assert.strictEqual(sc.estimatePanelsFromKw(10), 19, '10 kW @ 540W = ceil(18.52) = 19 panels');
+  assert.strictEqual(sc.estimatePanelsFromKw(''), null);
+  assert.strictEqual(sc.estimatePanelsFromKw(0), null);
+  const estInfo = sc.resolveSolarPanelInfo({ panelCount: '', kwLoad: '5' });
+  assert.strictEqual(estInfo.panelCount, 10);
+  assert.strictEqual(estInfo.isEstimated, true);
+  assert.strictEqual(sc.formatSolarPanelsLabel({ panelCount: '', kwLoad: '5' }), '~10 panels est.');
+  assert.strictEqual(sc.formatSolarPanelsLabel({ panelCount: '12', kwLoad: '5' }), '12 panels');
+  assert.strictEqual(sc.formatSolarPanelsLabel({ panelCount: '', kwLoad: '' }), 'panel count pending');
+  const solarPriceEst10 = sc.resolveItemPricing(solarSvc, { kind: 'service', solar: { panelCount: '', kwLoad: '5' }, solarTiers });
+  assert.strictEqual(solarPriceEst10.status, 'resolved');
+  assert.strictEqual(solarPriceEst10.isEstimated, true);
+  assert.strictEqual(solarPriceEst10.amount, 300, '10 est. panels * 25 = 250 -> floor 300');
+  assert.strictEqual(solarPriceEst10.label.includes('~10 panels est.'), true);
+  console.log('✅ PASS 2: Canonical 5-seater, 5+ seater, solar tier, kW auto-estimate, and non-zero missing price resolution');
 
   // 3. Domain classification & operational rules (NO string matching on package name!)
   const carWashSubPkg = {

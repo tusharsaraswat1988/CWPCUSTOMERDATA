@@ -5,6 +5,7 @@ import { AppIcon, Button, ConfirmDialog, IssueCountIndicator, StatusBadge, statu
 import { invalidatePaymentQueries } from '../lib/paymentFormHelpers';
 import { restRequest, formatCurrency, extractIstDate } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
+import { formatSolarPanelsLabel } from '../lib/serviceClassification';
 import { getDomainStatusMeta } from '../lib/businessLanguage';
 import { useAuth } from '../lib/authContext';
 import { RecordCashPaymentDialog } from './RecordCashPaymentDialog';
@@ -390,7 +391,7 @@ export function CustomerContextPanel({
               return (
                 <div key={s.id} className="flex flex-wrap items-baseline justify-between gap-2 text-slate-700">
                   <span className="font-semibold text-slate-900">
-                    Solar: {s.panel_count} panels{s.kw_load ? ` (${s.kw_load} kW)` : ''}
+                    Solar: {formatSolarPanelsLabel(s)}{s.kw_load ? ` (${s.kw_load} kW)` : ''}
                   </span>
                   <span className="text-[11px] text-slate-500">
                     {[s.site_label, loc?.label].filter(Boolean).join(' · ') || 'Rooftop installation'}

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { restRequest, formatIstDate } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
+import { formatSolarPanelsLabel } from '../lib/serviceClassification';
 import { AppIcon, Button, IssueIndicator, StatusBadge, formatIssueCountLabel } from './ui';
 
 const getTodayIst = () => formatIstDate();
@@ -539,7 +540,7 @@ export function JobBookingAssignmentDialog({
                           className={`text-left rounded-xl border p-3 text-xs space-y-1 transition ${active ? 'border-amber-600 bg-amber-50/70 ring-1 ring-amber-600' : 'border-[var(--cwp-border,#e2e8f0)] hover:border-amber-300'}`}
                         >
                           <div className="font-semibold text-sm">{s.site_label || 'Solar Site'}</div>
-                          <div className="text-slate-500">{s.panel_count} panels{s.kw_load ? ` · ${s.kw_load} kW` : ''}</div>
+                          <div className="text-slate-500">{formatSolarPanelsLabel(s)}{s.kw_load ? ` · ${s.kw_load} kW` : ''}</div>
                           {ents.length > 0 ? ents.map((e) => (
                             <div key={e.consumable_id} className="text-[11px] text-emerald-700 font-medium">{e.package_name || e.service_name} — {e.available_qty} visits available</div>
                           )) : <div className="text-[11px] text-slate-500">No active AMC — eligible for paid solar service</div>}
@@ -752,7 +753,7 @@ export function JobBookingAssignmentDialog({
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">G. Readiness & Summary</h3>
             <dl className="space-y-2 text-xs">
               <div><dt className="text-slate-500">Customer</dt><dd className="font-medium">{context?.customer?.name || initialJob?.customer_name || '—'}</dd></div>
-              <div><dt className="text-slate-500">Asset</dt><dd className="font-medium">{isJobMode ? ([initialJob?.registration_no, initialJob?.car_model].filter(Boolean).join(' · ') || 'Job asset') : assetType === 'vehicle' ? (selectedVehicle ? `${selectedVehicle.brand_or_model || 'Vehicle'} — ${selectedVehicle.registration_no}` : '—') : (selectedSolar ? `${selectedSolar.site_label || 'Solar'} (${selectedSolar.panel_count} panels)` : '—')}</dd></div>
+              <div><dt className="text-slate-500">Asset</dt><dd className="font-medium">{isJobMode ? ([initialJob?.registration_no, initialJob?.car_model].filter(Boolean).join(' · ') || 'Job asset') : assetType === 'vehicle' ? (selectedVehicle ? `${selectedVehicle.brand_or_model || 'Vehicle'} — ${selectedVehicle.registration_no}` : '—') : (selectedSolar ? `${selectedSolar.site_label || 'Solar'} (${formatSolarPanelsLabel(selectedSolar)})` : '—')}</dd></div>
               <div><dt className="text-slate-500">Service</dt><dd className="font-medium">{selectedService?.name || initialJob?.service_name_snapshot || initialJob?.service_name || '—'}</dd></div>
               <div><dt className="text-slate-500">Location</dt><dd className="font-medium">{isJobMode ? (initialJob?.address_snapshot?.addressText || initialJob?.address_text || 'Booked address') : (selectedLocation ? `${selectedLocation.label || 'Address'} — ${selectedLocation.address_text || ''}` : '—')}</dd></div>
               <div><dt className="text-slate-500">Appointment</dt><dd className="font-medium">{formatIstDateDisplay(scheduledDate)}{scheduledTime ? ` · ${formatIstTime(scheduledTime, { includeSeconds: false })} IST` : ''}</dd></div>

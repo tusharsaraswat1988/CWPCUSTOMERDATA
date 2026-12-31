@@ -9,6 +9,7 @@ import {
   shiftIstDate,
 } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
+import { formatSolarPanelsLabel } from '../lib/serviceClassification';
 import { getDomainStatusMeta } from '../lib/businessLanguage';
 import { isStaffActive, staffMatchesCategory } from '../lib/staffFilters';
 import { useAuth } from '../lib/authContext';
@@ -754,7 +755,7 @@ export default function BookingsPage() {
       label: 'Asset',
       render: (b) => (
         <span className="text-xs font-medium text-slate-800 whitespace-nowrap">
-          {b.asset_type === 'solar' ? `Solar (${b.panel_count || '?'} panels)` : b.registration_no || 'Vehicle'}
+          {b.asset_type === 'solar' ? `Solar (${formatSolarPanelsLabel(b)})` : b.registration_no || 'Vehicle'}
         </span>
       ),
     },
@@ -881,7 +882,7 @@ export default function BookingsPage() {
       label: 'Vehicle / Asset',
       render: (b) => (
         <span className="text-xs font-medium text-slate-800 whitespace-nowrap">
-          {b.asset_type === 'solar' ? `Solar (${b.panel_count || '?'} panels)` : b.registration_no || 'Vehicle'}
+          {b.asset_type === 'solar' ? `Solar (${formatSolarPanelsLabel(b)})` : b.registration_no || 'Vehicle'}
         </span>
       ),
     },
@@ -1501,7 +1502,7 @@ export default function BookingsPage() {
           selectedBooking
             ? `${selectedBooking.customer_name || 'Customer'} · ${
                 selectedBooking.asset_type === 'solar'
-                  ? `Solar (${selectedBooking.panel_count || '?'} panels)`
+                  ? `Solar (${formatSolarPanelsLabel(selectedBooking)})`
                   : selectedBooking.registration_no || 'Vehicle'
               }`
             : ''

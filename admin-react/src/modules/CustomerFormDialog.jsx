@@ -15,14 +15,17 @@ import {
 } from '../lib/customerDisplay';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import {
+  DEFAULT_SOLAR_PANEL_WATTS,
   DOMAIN_LABELS,
   classifyPackage,
   classifyService,
   filterEligibleStaff,
+  formatSolarPanelsLabel,
   isPackageEligible,
   isServiceEligible,
   resolveItemPricing,
   resolveOperationalDomains,
+  resolveSolarPanelInfo,
 } from '../lib/serviceClassification';
 
 const SEATER_OPTIONS = [
@@ -547,6 +550,29 @@ export function CustomerFormDialog({
         return `Vehicle #${i + 1}: enter a registration number or mark "Plate Pending".`;
       }
     }
+    if (!isEdit) {
+      for (let i = 0; i < solars.length; i++) {
+        const s = solars[i];
+        const rawPanels = String(s.panelCount ?? '').trim();
+        if (rawPanels !== '') {
+          const parsedPanels = Number(rawPanels);
+          if (!Number.isInteger(parsedPanels) || parsedPanels <= 0) {
+            return `Solar Site #${i + 1}: Panel Count must be a positive whole number.`;
+          }
+        }
+        const rawKw = String(s.kwLoad ?? '').trim();
+        if (rawKw !== '') {
+          const parsedKw = Number(rawKw);
+          if (!Number.isFinite(parsedKw) || parsedKw <= 0) {
+            return `Solar Site #${i + 1}: Capacity (kW) must be greater than 0.`;
+          }
+        }
+        const pInfo = resolveSolarPanelInfo(s);
+        if (!pInfo.panelCount) {
+          return `Solar Site #${i + 1}: enter Panel Count or Capacity (kW) to estimate panels.`;
+        }
+      }
+    }
     return '';
   };
 
@@ -659,7 +685,15 @@ export function CustomerFormDialog({
     const resolveCreatedSolarId = (key) => {
       const assoc = getAssociatedSolar(key);
       if (!assoc || createdSolars.length === 0) return createdSolars[0]?.id || '';
-      const match = createdSolars.find((cs) => Number(cs.panel_count) === Number(assoc.panelCount));
+      const assocLabel = String(assoc.siteLabel || '').trim().toLowerCase();
+      const assocPanels = resolveSolarPanelInfo(assoc).panelCount;
+      const match =
+        (assocLabel
+          ? createdSolars.find((cs) => String(cs.site_label || '').trim().toLowerCase() === assocLabel)
+          : null) ||
+        (assocPanels
+          ? createdSolars.find((cs) => Number(cs.panel_count) === Number(assocPanels))
+          : null);
       return match?.id || createdSolars[0]?.id || '';
     };
 
@@ -868,8 +902,13 @@ export function CustomerFormDialog({
 
         if (primaryLocId && solars.length > 0) {
           for (const s of solars) {
-            const panels = parseInt(s.panelCount, 10);
-            if (!Number.isInteger(panels) || panels <= 0) continue;
+            const pInfo = resolveSolarPanelInfo(s);
+            if (!pInfo.panelCount) continue;
+            const noteParts = [];
+            if (s.notes.trim()) noteParts.push(s.notes.trim());
+            if (pInfo.isEstimated && pInfo.kwLoad) {
+              noteParts.push(`Est. ~${pInfo.panelCount} panels from ${pInfo.kwLoad} kW (@ ${DEFAULT_SOLAR_PANEL_WATTS}W) — verify on-site`);
+            }
             const sRes = await getV1('/api/v1/crm/solar-installations', {
               method: 'POST',
               body: {
@@ -877,9 +916,9 @@ export function CustomerFormDialog({
                   customerId: newCustomerId,
                   locationId: primaryLocId,
                   siteLabel: s.siteLabel?.trim() || undefined,
-                  panelCount: panels,
-                  kwLoad: s.kwLoad ? Number(s.kwLoad) : null,
-                  notes: s.notes.trim() || null,
+                  panelCount: pInfo.panelCount,
+                  kwLoad: pInfo.kwLoad,
+                  notes: noteParts.join(' · ') || null,
                 },
               },
             }).catch(() => null);
@@ -1372,63 +1411,73 @@ export function CustomerFormDialog({
                     Add Solar Asset
                   </Button>
                 </div>
-                {solars.map((s, idx) => (
-                  <div key={idx} className="rounded-lg border border-amber-200 bg-amber-50/30 p-3 grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
-                    <Input
-                      label="Site Label (optional)"
-                      placeholder="e.g. Rooftop Main"
-                      value={s.siteLabel}
-                      onChange={(e) => {
-                        markDirty();
-                        setSolars((prev) => prev.map((it, i) => (i === idx ? { ...it, siteLabel: e.target.value } : it)));
-                      }}
-                    />
-                    <Input
-                      label="Panel Count"
-                      type="number"
-                      min="1"
-                      placeholder="e.g. 12"
-                      value={s.panelCount}
-                      onChange={(e) => {
-                        markDirty();
-                        setSolars((prev) => prev.map((it, i) => (i === idx ? { ...it, panelCount: e.target.value } : it)));
-                      }}
-                    />
-                    <Input
-                      label="Capacity (kW)"
-                      type="number"
-                      step="0.1"
-                      min="0.1"
-                      placeholder="e.g. 5.5"
-                      value={s.kwLoad}
-                      onChange={(e) => {
-                        markDirty();
-                        setSolars((prev) => prev.map((it, i) => (i === idx ? { ...it, kwLoad: e.target.value } : it)));
-                      }}
-                    />
-                    <div className="flex items-end gap-2">
-                      <Input
-                        label="Notes"
-                        value={s.notes}
-                        onChange={(e) => {
-                          markDirty();
-                          setSolars((prev) => prev.map((it, i) => (i === idx ? { ...it, notes: e.target.value } : it)));
-                        }}
-                      />
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        icon="delete"
-                        aria-label={`Remove solar site ${idx + 1}`}
-                        onClick={() => {
-                          markDirty();
-                          setSolars((prev) => prev.filter((_, i) => i !== idx));
-                        }}
-                      />
+                {solars.map((s, idx) => {
+                  const pInfo = resolveSolarPanelInfo(s);
+                  return (
+                    <div key={idx} className="rounded-lg border border-amber-200 bg-amber-50/30 p-3 space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
+                        <Input
+                          label="Site Label (optional)"
+                          placeholder="e.g. Rooftop Main"
+                          value={s.siteLabel}
+                          onChange={(e) => {
+                            markDirty();
+                            setSolars((prev) => prev.map((it, i) => (i === idx ? { ...it, siteLabel: e.target.value } : it)));
+                          }}
+                        />
+                        <Input
+                          label="Panel Count"
+                          type="number"
+                          min="1"
+                          placeholder={pInfo.isEstimated ? `~${pInfo.panelCount} (est.)` : 'e.g. 12'}
+                          value={s.panelCount}
+                          onChange={(e) => {
+                            markDirty();
+                            setSolars((prev) => prev.map((it, i) => (i === idx ? { ...it, panelCount: e.target.value } : it)));
+                          }}
+                        />
+                        <Input
+                          label="Capacity (kW)"
+                          type="number"
+                          step="0.1"
+                          min="0.1"
+                          placeholder="e.g. 5.5"
+                          value={s.kwLoad}
+                          onChange={(e) => {
+                            markDirty();
+                            setSolars((prev) => prev.map((it, i) => (i === idx ? { ...it, kwLoad: e.target.value } : it)));
+                          }}
+                        />
+                        <div className="flex items-end gap-2">
+                          <Input
+                            label="Notes"
+                            value={s.notes}
+                            onChange={(e) => {
+                              markDirty();
+                              setSolars((prev) => prev.map((it, i) => (i === idx ? { ...it, notes: e.target.value } : it)));
+                            }}
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            icon="delete"
+                            aria-label={`Remove solar site ${idx + 1}`}
+                            onClick={() => {
+                              markDirty();
+                              setSolars((prev) => prev.filter((_, i) => i !== idx));
+                            }}
+                          />
+                        </div>
+                      </div>
+                      {pInfo.isEstimated && pInfo.panelCount && (
+                        <p className="text-[11px] text-amber-800">
+                          Auto-estimated: <strong>~{pInfo.panelCount} panels</strong> from {pInfo.kwLoad} kW (@ {DEFAULT_SOLAR_PANEL_WATTS}W avg). Will be saved as an estimate pending on-site verification — enter exact count if known.
+                        </p>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1578,7 +1627,7 @@ export function CustomerFormDialog({
                                     >
                                       {solars.map((s, idx) => (
                                         <option key={idx} value={idx}>
-                                          {s.siteLabel || `Solar Site #${idx + 1}`} ({s.panelCount || '?'} panels)
+                                          {s.siteLabel || `Solar Site #${idx + 1}`} ({formatSolarPanelsLabel(s)})
                                         </option>
                                       ))}
                                     </Select>
@@ -1687,7 +1736,7 @@ export function CustomerFormDialog({
                                     >
                                       {solars.map((s, idx) => (
                                         <option key={idx} value={idx}>
-                                          {s.siteLabel || `Solar Site #${idx + 1}`} ({s.panelCount || '?'} panels)
+                                          {s.siteLabel || `Solar Site #${idx + 1}`} ({formatSolarPanelsLabel(s)})
                                         </option>
                                       ))}
                                     </Select>
@@ -1963,7 +2012,7 @@ export function CustomerFormDialog({
                       </div>
                     ) : (
                       <div className="rounded-md bg-white border border-amber-200/80 px-2.5 py-2 text-[11px] text-slate-700">
-                        Registered Solar Site(s): {solars.map((s, idx) => `${s.siteLabel || `Site #${idx + 1}`}: ${s.panelCount || '?'} panels${s.kwLoad ? ` (${s.kwLoad} kW)` : ''}`).join(' · ')}
+                        Registered Solar Site(s): {solars.map((s, idx) => `${s.siteLabel || `Site #${idx + 1}`}: ${formatSolarPanelsLabel(s)}${s.kwLoad ? ` (${s.kwLoad} kW)` : ''}`).join(' · ')}
                       </div>
                     )}
 
@@ -2051,7 +2100,7 @@ export function CustomerFormDialog({
                   ))}
                   {solars.map((s, idx) => (
                     <div key={idx} className="flex items-center justify-between text-slate-800">
-                      <span>Solar #{idx + 1}{s.siteLabel ? ` (${s.siteLabel})` : ''}: {s.panelCount || '?'} panels</span>
+                      <span>Solar #{idx + 1}{s.siteLabel ? ` (${s.siteLabel})` : ''}: {formatSolarPanelsLabel(s)}</span>
                       {s.kwLoad ? <StatusBadge label={`${s.kwLoad} kW`} tone="warning" /> : null}
                     </div>
                   ))}

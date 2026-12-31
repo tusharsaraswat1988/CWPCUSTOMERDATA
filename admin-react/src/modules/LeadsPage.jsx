@@ -4,6 +4,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { restRequest } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 import { CustomerSearchSelector } from '../components/CustomerSearchSelector';
+import {
+  DEFAULT_SOLAR_PANEL_WATTS,
+  formatSolarPanelsLabel,
+  resolveSolarPanelInfo,
+} from '../lib/serviceClassification';
 import { CompactKpiStrip } from '../components/CompactKpiStrip';
 import {
   CustomerAddressForm,
@@ -313,12 +318,20 @@ export default function LeadsPage() {
       const wantsSolar = data.serviceCategory === 'solar_cleaning' || data.serviceCategory === 'both';
       const wantsCar = data.serviceCategory !== 'solar_cleaning';
       const explicitPanels = data.panelCount !== '' && data.panelCount != null ? Number(data.panelCount) : null;
-      const parsedPanelCount = wantsSolar
-        ? (Number.isInteger(explicitPanels) && explicitPanels > 0 ? explicitPanels : parseSolarPanelCount(data.vehicle))
-        : null;
       const parsedKw = wantsSolar && data.kwLoad !== '' && data.kwLoad != null && Number(data.kwLoad) > 0
         ? Number(data.kwLoad)
         : null;
+      const parsedSolarInfo = wantsSolar
+        ? resolveSolarPanelInfo({
+            panelCount: Number.isInteger(explicitPanels) && explicitPanels > 0 ? explicitPanels : parseSolarPanelCount(data.vehicle),
+            kwLoad: parsedKw,
+          })
+        : { panelCount: null, isEstimated: false, kwLoad: null };
+      const parsedPanelCount = parsedSolarInfo.panelCount;
+      const baseNotes = data.notes.trim();
+      const leadNotes = parsedSolarInfo.isEstimated && parsedSolarInfo.kwLoad && !baseNotes.includes('verify on-site')
+        ? [baseNotes, `Est. ~${parsedSolarInfo.panelCount} panels from ${parsedSolarInfo.kwLoad} kW (@ ${DEFAULT_SOLAR_PANEL_WATTS}W) — verify on-site`].filter(Boolean).join(' · ')
+        : baseNotes;
       const includeStructuredAddr = Boolean(data.includeAddress && hasAddressDraftContent(data.addressDraft));
       const locationPayload = includeStructuredAddr ? draftToLocationPayload(data.addressDraft) : null;
       const leadData = {
@@ -340,7 +353,7 @@ export default function LeadsPage() {
         tag: 'lead',
         leadStatus: data.stage,
         stage: data.stage,
-        notes: data.notes.trim(),
+        notes: leadNotes,
         leadSource: data.leadSource || null,
         referrerCustomerId:
           data.leadSource === 'reference' && data.referenceMode === 'existing'
@@ -486,12 +499,20 @@ export default function LeadsPage() {
     if (Object.keys(errs).length > 0) return;
 
     const explicitPanels = convertForm.panelCount !== '' ? Number(convertForm.panelCount) : null;
-    const parsedPanelCount = wantsSolar
-      ? (Number.isInteger(explicitPanels) && explicitPanels > 0 ? explicitPanels : parseSolarPanelCount(convertForm.vehicle))
-      : null;
     const parsedKw = wantsSolar && convertForm.kwLoad !== '' && Number(convertForm.kwLoad) > 0
       ? Number(convertForm.kwLoad)
       : null;
+    const parsedSolarInfo = wantsSolar
+      ? resolveSolarPanelInfo({
+          panelCount: Number.isInteger(explicitPanels) && explicitPanels > 0 ? explicitPanels : parseSolarPanelCount(convertForm.vehicle),
+          kwLoad: parsedKw,
+        })
+      : { panelCount: null, isEstimated: false, kwLoad: null };
+    const parsedPanelCount = parsedSolarInfo.panelCount;
+    const baseConvertNotes = convertForm.notes.trim();
+    const convertNotes = parsedSolarInfo.isEstimated && parsedSolarInfo.kwLoad && !baseConvertNotes.includes('verify on-site')
+      ? [baseConvertNotes, `Est. ~${parsedSolarInfo.panelCount} panels from ${parsedSolarInfo.kwLoad} kW (@ ${DEFAULT_SOLAR_PANEL_WATTS}W) — verify on-site`].filter(Boolean).join(' · ')
+      : baseConvertNotes;
     const locationPayload = useStructuredAddr ? draftToLocationPayload(convertForm.addressDraft) : null;
     const payload = {
       name: convertForm.name.trim(),
@@ -508,7 +529,7 @@ export default function LeadsPage() {
       ...(locationPayload
         ? { locations: [locationPayload], addressText: locationPayload.addressText, address: locationPayload.addressText }
         : (convertTarget.address ? { addressText: convertTarget.address } : {})),
-      ...(convertForm.notes.trim() ? { notes: convertForm.notes.trim() } : {}),
+      ...(convertNotes ? { notes: convertNotes } : {}),
     };
 
     const idempotencyKey = `lead-conv-${convertTarget.id}-${cleanPhone}-${Date.now()}`;
@@ -630,7 +651,7 @@ export default function LeadsPage() {
           <div>
             <div className="text-xs font-semibold text-slate-800">{catLabel}</div>
             <div className="text-xs text-slate-500 truncate max-w-[200px]">
-              {r.vehicle || (r.panelCount ? `${r.panelCount} panels` : '') || r.address || '—'}
+              {r.vehicle || ((r.panelCount || r.panel_count || r.kwLoad || r.kw_load) ? formatSolarPanelsLabel(r) : '') || r.address || '—'}
             </div>
           </div>
         );
@@ -1135,28 +1156,36 @@ export default function LeadsPage() {
               />
             </>
           )}
-          {(formState.serviceCategory === 'solar_cleaning' || formState.serviceCategory === 'both') && (
-            <>
-              <Input
-                label="Number of Solar Panels"
-                type="number"
-                min="1"
-                step="1"
-                placeholder="e.g. 12"
-                value={formState.panelCount}
-                onChange={(e) => setFormState((s) => ({ ...s, panelCount: e.target.value }))}
-              />
-              <Input
-                label="Solar Capacity (kW)"
-                type="number"
-                min="0.1"
-                step="0.1"
-                placeholder="e.g. 5.5"
-                value={formState.kwLoad}
-                onChange={(e) => setFormState((s) => ({ ...s, kwLoad: e.target.value }))}
-              />
-            </>
-          )}
+          {(formState.serviceCategory === 'solar_cleaning' || formState.serviceCategory === 'both') && (() => {
+            const pInfo = resolveSolarPanelInfo(formState);
+            return (
+              <>
+                <Input
+                  label="Number of Solar Panels"
+                  type="number"
+                  min="1"
+                  step="1"
+                  placeholder={pInfo.isEstimated ? `~${pInfo.panelCount} (est.)` : 'e.g. 12'}
+                  value={formState.panelCount}
+                  onChange={(e) => setFormState((s) => ({ ...s, panelCount: e.target.value }))}
+                />
+                <Input
+                  label="Solar Capacity (kW)"
+                  type="number"
+                  min="0.1"
+                  step="0.1"
+                  placeholder="e.g. 5.5"
+                  value={formState.kwLoad}
+                  onChange={(e) => setFormState((s) => ({ ...s, kwLoad: e.target.value }))}
+                />
+                {pInfo.isEstimated && pInfo.panelCount && (
+                  <p className="sm:col-span-2 text-[11px] text-amber-800 rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1.5">
+                    Auto-estimated: <strong>~{pInfo.panelCount} panels</strong> from {pInfo.kwLoad} kW (@ {DEFAULT_SOLAR_PANEL_WATTS}W avg). Will be saved as an estimate pending on-site verification.
+                  </p>
+                )}
+              </>
+            );
+          })()}
           <Select
             label="Lead Source"
             value={formState.leadSource}
@@ -1419,30 +1448,38 @@ export default function LeadsPage() {
                     />
                   </>
                 )}
-                {(convertForm.serviceCategory === 'solar_cleaning' || convertForm.serviceCategory === 'both') && (
-                  <>
-                    <Input
-                      label="Number of Solar Panels"
-                      type="number"
-                      min="1"
-                      step="1"
-                      placeholder="e.g. 12"
-                      value={convertForm.panelCount}
-                      error={convertErrors.panelCount}
-                      onChange={(e) => setConvertForm((s) => ({ ...s, panelCount: e.target.value }))}
-                    />
-                    <Input
-                      label="Solar Capacity (kW)"
-                      type="number"
-                      min="0.1"
-                      step="0.1"
-                      placeholder="e.g. 5.5"
-                      value={convertForm.kwLoad}
-                      error={convertErrors.kwLoad}
-                      onChange={(e) => setConvertForm((s) => ({ ...s, kwLoad: e.target.value }))}
-                    />
-                  </>
-                )}
+                {(convertForm.serviceCategory === 'solar_cleaning' || convertForm.serviceCategory === 'both') && (() => {
+                  const pInfo = resolveSolarPanelInfo(convertForm);
+                  return (
+                    <>
+                      <Input
+                        label="Number of Solar Panels"
+                        type="number"
+                        min="1"
+                        step="1"
+                        placeholder={pInfo.isEstimated ? `~${pInfo.panelCount} (est.)` : 'e.g. 12'}
+                        value={convertForm.panelCount}
+                        error={convertErrors.panelCount}
+                        onChange={(e) => setConvertForm((s) => ({ ...s, panelCount: e.target.value }))}
+                      />
+                      <Input
+                        label="Solar Capacity (kW)"
+                        type="number"
+                        min="0.1"
+                        step="0.1"
+                        placeholder="e.g. 5.5"
+                        value={convertForm.kwLoad}
+                        error={convertErrors.kwLoad}
+                        onChange={(e) => setConvertForm((s) => ({ ...s, kwLoad: e.target.value }))}
+                      />
+                      {pInfo.isEstimated && pInfo.panelCount && (
+                        <p className="sm:col-span-2 text-[11px] text-amber-800 rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1.5">
+                          Auto-estimated: <strong>~{pInfo.panelCount} panels</strong> from {pInfo.kwLoad} kW (@ {DEFAULT_SOLAR_PANEL_WATTS}W avg). Will be saved as an estimate pending on-site verification.
+                        </p>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </fieldset>
 

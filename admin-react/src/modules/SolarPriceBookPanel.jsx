@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, ConfirmDialog, Dialog, StatusBadge, useToast } from '../components/ui';
 import { formatCurrency, restRequest } from '../lib/apiClient';
+import { formatSolarPanelsLabel, resolveSolarPanelInfo } from '../lib/serviceClassification';
 
 const PLAN_TYPE_DEFAULTS = {
   one_time: { validity_days: '30', visits_count: '1', schedule_interval: 'once', amc_discount_pct: '0' },
@@ -910,14 +911,15 @@ export default function SolarPriceBookPanel({
                     const id = e.target.value;
                     setQuoteSiteId(id);
                     const match = customerSites.find((s) => String(s.id) === String(id));
-                    if (match?.panel_count) setQuotePanels(String(match.panel_count));
+                    const matchPanels = resolveSolarPanelInfo(match).panelCount;
+                    if (matchPanels) setQuotePanels(String(matchPanels));
                   }}
                   className="w-52 px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
                 >
                   <option value="">Select solar site…</option>
                   {customerSites.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.site_label || s.location_label || 'Site'} ({s.panel_count} panels)
+                      {s.site_label || s.location_label || 'Site'} ({formatSolarPanelsLabel(s)})
                     </option>
                   ))}
                 </select>
