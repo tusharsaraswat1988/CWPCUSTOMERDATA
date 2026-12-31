@@ -1,40 +1,13 @@
 'use strict';
 
-const BASE_SCOPES = Object.freeze([
-  'crm.records.count',
-  'crm.leads.count',
-  'ops.bookings.count',
-  'ops.jobs.count',
-  'ops.staff.count',
-  'crm.customers.active.count',
-  'ops.bookings.active.count',
-  'ops.jobs.today.count'
-]);
-
-const EXTENDED_READ_SCOPES = Object.freeze([
-  'crm.customers.search',
-  'crm.customers.detail',
-  'crm.leads.pipeline',
-  'ops.jobs.today.summary'
-]);
-
-const PROPOSAL_SCOPES = Object.freeze(['crm.customers.create', 'crm.leads.create']);
-const MUTATION_SCOPES = Object.freeze(['crm.customers.update', 'crm.leads.update', 'crm.leads.convert']);
-
-function scopesForEnv(env = process.env) {
-  const scopes = [...BASE_SCOPES];
-  if (env.AI_DETAILED_READ_ENABLED === 'true') {
-    scopes.push(...EXTENDED_READ_SCOPES);
-  }
-  if (env.AI_CRM_PROPOSALS_ENABLED === 'true') {
-    scopes.push(...PROPOSAL_SCOPES);
-    if (env.AI_CRM_MUTATIONS_ENABLED === 'true') {
-      scopes.push(...MUTATION_SCOPES);
-    }
-  }
-  if (env.AI_COMMUNICATION_PROPOSALS_ENABLED === 'true') scopes.push('comm.whatsapp.dispatch');
-  return scopes;
-}
+const {
+  BASE_SCOPES,
+  EXTENDED_READ_SCOPES,
+  BI_SCOPES,
+  PROPOSAL_SCOPES,
+  MUTATION_SCOPES,
+  scopesForEnv
+} = require('./aiScopeRegistry');
 
 function configuration(env = process.env) {
   if (env.AI_OAUTH_ENABLED !== 'true') return null;
@@ -115,5 +88,5 @@ function handleAuthorizationServerMetadata(req, res, env = process.env) {
   }));
 }
 
-module.exports = { configuration, handleDiscovery, handleAuthorizationServerMetadata, scopesForEnv };
+module.exports = { configuration, handleDiscovery, handleAuthorizationServerMetadata, scopesForEnv, PROPOSAL_SCOPES };
 

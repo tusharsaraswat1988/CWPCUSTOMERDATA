@@ -42,6 +42,34 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
     }
   }
 
+  if (method === 'GET' && subPath === '/bi-health') {
+    try {
+      const { checkRegistryDrift, BI_SCOPES, BI_SCOPE_METADATA, BI_TOOL_SCOPES } = require('../../services/aiScopeRegistry');
+      const { ENTITIES } = require('../../services/biSemanticRegistry');
+      let dbCaps = null;
+      try {
+        const capRes = await db.query('SELECT capability_key, lifecycle, execution_enabled FROM public.ai_capabilities');
+        dbCaps = capRes.rows;
+      } catch { dbCaps = null; }
+      const drift = checkRegistryDrift({ dbCapabilities: dbCaps, env: process.env });
+      const modules = [...new Set(Object.values(ENTITIES).map((e) => e.module))].sort();
+      return sendSuccess(res, {
+        ...drift,
+        endpoint: '/api/v1/ai-gateway/mcp',
+        readOnlyEnforced: true,
+        arbitrarySqlAllowed: false,
+        timezone: 'Asia/Kolkata',
+        currency: 'INR',
+        entityCount: Object.keys(ENTITIES).length,
+        modules,
+        domains: BI_SCOPES.map((s) => ({ scope: s, ...BI_SCOPE_METADATA[s] })),
+        tools: Object.keys(BI_TOOL_SCOPES)
+      });
+    } catch {
+      return sendError(res, 'BI health diagnostics unavailable', 503, 'AI_BI_HEALTH_UNAVAILABLE');
+    }
+  }
+
   if (method === 'POST' && subPath === '/connections/chatgpt/test') {
     try {
       if (!authContext.token) throw Error('Owner session required');

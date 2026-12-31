@@ -1,7 +1,7 @@
 'use strict';
 const { randomBytes, createHash } = require('node:crypto');
 const { challengeHash, equalDigest } = require('./aiApprovalPolicy');
-const { scopesForEnv } = require('./aiOAuthDiscovery');
+const { scopesForEnv, PROPOSAL_SCOPES } = require('./aiOAuthDiscovery');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function config(env = process.env) {
@@ -15,6 +15,7 @@ function grantedScopes(env, body) {
   return scopesForEnv({
     ...env,
     AI_DETAILED_READ_ENABLED: env.AI_DETAILED_READ_ENABLED === 'true' && body.confirmDetailed === true ? 'true' : 'false',
+    AI_BI_GATEWAY_ENABLED: env.AI_BI_GATEWAY_ENABLED === 'true' && body.confirmBi === true ? 'true' : 'false',
     AI_CRM_PROPOSALS_ENABLED: env.AI_CRM_PROPOSALS_ENABLED === 'true' && body.confirmProposals === true ? 'true' : 'false',
     AI_CRM_MUTATIONS_ENABLED: env.AI_CRM_MUTATIONS_ENABLED === 'true' && body.confirmProposals === true && body.confirmMutations === true ? 'true' : 'false'
   });

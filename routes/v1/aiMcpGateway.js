@@ -7,6 +7,7 @@ const { normalizeInput } = require('../../services/aiCrmMutations');
 const { authenticateMcp } = require('../../services/aiMcpAuth');
 const protocol = require('./aiMcpProtocol');
 const comm = require('../../services/aiCommunicationActions');
+const aiBiGateway = require('../../services/aiBiGateway');
 
 const MUTATION_TOOLS = Object.freeze({
   prepare_customer_update: 'crm.customers.update',
@@ -105,6 +106,9 @@ function communicationTools() {
 function allTools(env) {
   const tools = [
     ...toolDefinitions(env).map(tool => protocol.decorateTool(tool, [capabilityForTool(tool.name)])),
+    ...(env.AI_BI_GATEWAY_ENABLED === 'true'
+      ? aiBiGateway.biToolDefinitions().map(tool => protocol.decorateTool(tool, [...aiBiGateway.BI_TOOL_SCOPES[tool.name]]))
+      : []),
     ...(env.AI_CRM_PROPOSALS_ENABLED === 'true' ? [
       ...proposalTools().map(tool => protocol.decorateTool(tool, [CRM_TOOLS[tool.name]])),
       ...(env.AI_CRM_MUTATIONS_ENABLED === 'true'
@@ -122,7 +126,7 @@ function allTools(env) {
   return tools;
 }
 
-async function handleMcp(req, res, db, env = process.env, run = executeRead, prepare = propose, getReceipt = receiptStatus, authenticate = authenticateMcp) {
+async function handleMcp(req, res, db, env = process.env, run = executeRead, prepare = propose, getReceipt = receiptStatus, authenticate = authenticateMcp, runBi = aiBiGateway.executeBiTool) {
   res.setHeader('Cache-Control', 'no-store');
   const log = protocol.requestLog(res, env);
   const send = (status, body, stage = 'transport') => {
@@ -193,7 +197,7 @@ async function handleMcp(req, res, db, env = process.env, run = executeRead, pre
     return result({
       protocolVersion: protocol.SUPPORTED_VERSIONS.includes(q.params.protocolVersion) ? q.params.protocolVersion : protocol.SUPPORTED_VERSIONS[0],
       capabilities: { tools: {} },
-      serverInfo: { name: 'cwp-business', version: '1.1.0' }
+      serverInfo: { name: 'cwp-business', version: env.AI_BI_GATEWAY_ENABLED === 'true' ? '2.0.0' : '1.1.0' }
     });
   }
   if (q.method === 'ping') return result({});
@@ -301,6 +305,25 @@ async function handleMcp(req, res, db, env = process.env, run = executeRead, pre
       return result({ content: [{ type: 'text', text: JSON.stringify(data) }], isError: false });
     } catch (err) {
       const msg = err?.code === 'DUPLICATE_CUSTOMER_PHONE' ? err.message : 'CRM proposal denied or unavailable. No customer record created.';
+      return domainFailure(msg);
+    }
+  }
+
+  if (aiBiGateway.isBiTool(q.params?.name)) {
+    if (env.AI_BI_GATEWAY_ENABLED !== 'true') return error(-32602, 'BI gateway tool unavailable');
+    const a = q.params.arguments ?? {};
+    if (!a || Object.getPrototypeOf(a) !== Object.prototype) return error(-32602, 'Invalid BI tool arguments');
+    try {
+      const data = await runBi(db, { token: match[1], requestId: randomUUID(), toolName: q.params.name, args: a }, env);
+      return result({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data, isError: false });
+    } catch (err) {
+      if (err?.statusCode === 403 && err?.code === 'INSUFFICIENT_SCOPE') {
+        const reqScopes = Array.isArray(err.requiredScopes) ? err.requiredScopes : required;
+        return authError('insufficient_scope', [...new Set([...principal.scopes, ...reqScopes])]);
+      }
+      if (err?.statusCode === 401) return authError();
+      const safeCodes = new Set(['INVALID_QUERY', 'UNKNOWN_ENTITY', 'RESTRICTED_FIELD', 'INVALID_PARAMETER', 'CAPABILITY_DISABLED', 'GATEWAY_LOCKED']);
+      const msg = safeCodes.has(err?.code) ? err.message : 'CWP business intelligence request denied or unavailable.';
       return domainFailure(msg);
     }
   }

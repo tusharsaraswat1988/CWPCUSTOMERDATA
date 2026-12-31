@@ -1,9 +1,11 @@
 'use strict';
 const { DEFINITIONS } = require('./aiReadGateway');
 const { KINDS } = require('./aiCrmMutations');
+const { BI_SCOPES, BI_SCOPE_METADATA, EXTENDED_READ_SCOPES } = require('./aiScopeRegistry');
 
 const CREATION = new Set(['crm.customers.create', 'crm.leads.create']);
-const DETAIL_SCOPES = new Set(['crm.customers.search', 'crm.customers.detail', 'crm.leads.pipeline', 'ops.jobs.today.summary']);
+const DETAIL_SCOPES = new Set(EXTENDED_READ_SCOPES);
+const BI_SCOPE_SET = new Set(BI_SCOPES);
 
 function permissionExplanation(state, key, row) {
   const perm = row?.permission_key || key;
@@ -30,7 +32,8 @@ function permissionExplanation(state, key, row) {
 }
 
 function classify(key, row, context, env) {
-  const read = Object.hasOwn(DEFINITIONS, key);
+  const isBi = BI_SCOPE_SET.has(key);
+  const read = Object.hasOwn(DEFINITIONS, key) || isBi;
   const detail = DETAIL_SCOPES.has(key);
   const mutation = Object.hasOwn(KINDS, key);
   const communication = key === 'comm.whatsapp.dispatch';
@@ -39,7 +42,8 @@ function classify(key, row, context, env) {
   const registered = !!row;
   const registryEnabled = registered && row.lifecycle === 'available' && row.execution_enabled === true;
   const configured = env.AI_READ_GATEWAY_ENABLED === 'true' && (
-    (read && (!detail || env.AI_DETAILED_READ_ENABLED === 'true')) ||
+    (isBi && env.AI_BI_GATEWAY_ENABLED === 'true') ||
+    (!isBi && read && (!detail || env.AI_DETAILED_READ_ENABLED === 'true')) ||
     (communication && env.AI_COMMUNICATION_PROPOSALS_ENABLED === 'true') ||
     (proposal && !communication && env.AI_CRM_PROPOSALS_ENABLED === 'true' && (!mutation || env.AI_CRM_MUTATIONS_ENABLED === 'true'))
   );
@@ -126,26 +130,27 @@ async function capabilityStatus(db, ownerId, env = process.env) {
   };
   const entries = new Map(registry.rows.map((r) => [r.capability_key, r]));
   const successes = new Map(success.rows.map((r) => [r.capability_key, r]));
-  const allKeys = new Set([...entries.keys(), ...Object.keys(DEFINITIONS), ...CREATION, ...Object.keys(KINDS),'comm.whatsapp.dispatch']);
+  const allKeys = new Set([...entries.keys(), ...Object.keys(DEFINITIONS), ...BI_SCOPES, ...CREATION, ...Object.keys(KINDS), 'comm.whatsapp.dispatch']);
 
   return {
     capabilities: [...allKeys].map((key) => {
       const row = entries.get(key);
       const history = successes.get(key);
       const classified = classify(key, row, ctx, env);
+      const biMeta = BI_SCOPE_METADATA[key];
       return {
         ...(row || {
           capability_key: key,
-          business_title: DEFINITIONS[key]?.label || key,
-          business_description: DEFINITIONS[key]?.description || '',
-          department: fallbackDepartment(key),
+          business_title: biMeta?.title || DEFINITIONS[key]?.label || key,
+          business_description: biMeta?.description || DEFINITIONS[key]?.description || '',
+          department: biMeta?.department || fallbackDepartment(key),
           permission_key: key,
           risk_level: classified.kind === 'read' ? 'low' : 'medium',
           lifecycle: 'not_registered'
         }),
         permission_key: row?.permission_key || key,
         risk_level: row?.risk_level || (classified.kind === 'read' ? 'low' : 'medium'),
-        department: row?.department || fallbackDepartment(key),
+        department: row?.department || biMeta?.department || fallbackDepartment(key),
         ...classified,
         last_success_at: history?.last_success_at || null,
         success_count: history?.success_count || 0
