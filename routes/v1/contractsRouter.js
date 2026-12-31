@@ -635,6 +635,8 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
       contractId,
       customVisitDates: body.customVisitDates || null,
       issueAdvanceInvoice: body.issueAdvanceInvoice !== false,
+      checkout: body.checkout || null,
+      scope,
       idempotencyKey: (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null,
       actor: actorName,
       assertScope: (c) => assertPgContractScope(c, scope)

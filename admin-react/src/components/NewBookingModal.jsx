@@ -18,6 +18,13 @@ import {
 } from '../lib/serviceClassification';
 import { useAuth } from '../lib/authContext';
 import { EmbeddedSlotPicker } from './EmbeddedSlotPicker';
+import {
+  BookingCheckoutSection,
+  buildCheckoutPayload,
+  createDefaultCheckoutState,
+  getCheckoutConfirmLabel,
+  validateCheckoutState,
+} from './BookingCheckoutSection';
 
 function sanitize(raw) {
   if (raw === null || raw === undefined) return '';
@@ -157,6 +164,8 @@ export function NewBookingModal({
   const [solarQuoteError, setSolarQuoteError] = useState('');
   const [addingSolarSite, setAddingSolarSite] = useState(false);
   const [newSolarSiteForm, setNewSolarSiteForm] = useState({ siteLabel: '', panelCount: '', kwLoad: '' });
+  const [checkoutState, setCheckoutState] = useState(() => createDefaultCheckoutState());
+  const [checkoutContext, setCheckoutContext] = useState(null);
 
   const [form, setForm] = useState({
     customerId: '',
@@ -204,6 +213,8 @@ export function NewBookingModal({
     setSolarQuotePreview(null);
     setSolarQuoteError('');
     setAddingSolarSite(false);
+    setCheckoutState(createDefaultCheckoutState());
+    setCheckoutContext(null);
     if (initialAssetType) {
       // preserve explicit prefill
     }
@@ -481,11 +492,20 @@ export function NewBookingModal({
 
   const packageBookingMutation = useMutation({
     mutationFn: (body) => restRequest('/api/v1/bookings/legacy-create', { method: 'POST', body }),
-    onSuccess: () => {
-      toast.success('Package booking created successfully.');
+    onSuccess: (res) => {
+      const s = res?.settlement;
+      const docPart = s?.billingDocument?.documentNumber ? ` · Bill ${s.billingDocument.documentNumber}` : '';
+      const payPart = s?.payment?.receiptNumber ? ` · Receipt ${s.payment.receiptNumber}` : '';
+      toast.success(`Package booking created successfully${docPart}${payPart}.`);
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['unassigned-dcc-vehicles'] });
-      onBooked?.();
+      queryClient.invalidateQueries({ queryKey: ['finance'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-finance-summary', form.customerId] });
+      queryClient.invalidateQueries({ queryKey: ['customer-profile', form.customerId] });
+      if (s?.warnings?.length) {
+        toast.info(s.warnings[0]);
+      }
+      onBooked?.(res);
       onClose?.();
     },
     onError: (err) => {
@@ -510,20 +530,29 @@ export function NewBookingModal({
           scheduledTime: params.scheduledTime || undefined,
           staffId: params.staffId || undefined,
           notes: params.notes || undefined,
+          checkout: params.checkout || undefined,
           idempotencyKey: submitIdempotencyKey || undefined,
         },
       });
     },
     onSuccess: (res) => {
       const ref = res?.booking?.booking_code || (res?.booking?.id ? `BK-${String(res.booking.id).slice(0, 8).toUpperCase()}` : '');
-      toast.success(ref ? `One-time service booked (${ref}).` : 'One-time service booked successfully.');
+      const s = res?.settlement;
+      const docPart = s?.billingDocument?.documentNumber ? ` · Bill ${s.billingDocument.documentNumber}` : '';
+      const payPart = s?.payment?.receiptNumber ? ` · Receipt ${s.payment.receiptNumber}` : '';
+      toast.success(ref ? `One-time service booked (${ref})${docPart}${payPart}.` : `One-time service booked${docPart}${payPart}.`);
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
       queryClient.invalidateQueries({ queryKey: ['unified-calendar-events'] });
       queryClient.invalidateQueries({ queryKey: ['embedded-slots'] });
       queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
+      queryClient.invalidateQueries({ queryKey: ['finance'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-finance-summary', form.customerId] });
       queryClient.invalidateQueries({ queryKey: ['customer-profile', form.customerId] });
-      onBooked?.();
+      if (s?.warnings?.length) {
+        toast.info(s.warnings[0]);
+      }
+      onBooked?.(res);
       onClose?.();
     },
     onError: (err) => {
@@ -573,20 +602,29 @@ export function NewBookingModal({
         method: 'POST',
         body: {
           issueAdvanceInvoice: true,
+          checkout: params.checkout || undefined,
           ...(customDatesList?.length ? { customVisitDates: customDatesList } : {}),
         },
       });
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
+      const s = res?.settlement;
+      const docPart = s?.billingDocument?.documentNumber ? ` · Bill ${s.billingDocument.documentNumber}` : '';
+      const payPart = s?.payment?.receiptNumber ? ` · Receipt ${s.payment.receiptNumber}` : '';
       toast.success(
         form.solarBookingMode === 'existing_amc'
           ? 'Visit scheduled against active Solar AMC contract.'
-          : 'Solar contract created, entitlements issued & visits scheduled.'
+          : `Solar contract created, entitlements issued & visits scheduled${docPart}${payPart}.`
       );
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['solarContracts'] });
       queryClient.invalidateQueries({ queryKey: ['solarVisits'] });
-      onBooked?.();
+      queryClient.invalidateQueries({ queryKey: ['finance'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-finance-summary', form.customerId] });
+      if (s?.warnings?.length) {
+        toast.info(s.warnings[0]);
+      }
+      onBooked?.(res);
       onClose?.();
     },
     onError: (err) => {
@@ -610,6 +648,18 @@ export function NewBookingModal({
     if (!form.customerId) return setError('Please select a customer.');
     if (!form.locationId) return setError('Please select a service location.');
 
+    const isChargeable = !(flow === 'package' && form.assetType === 'solar' && form.solarBookingMode === 'existing_amc');
+    const checkoutBase = flow === 'package' && form.assetType === 'solar'
+      ? Number(solarQuotePreview?.totalAmount || 0)
+      : Number((flow === 'package' ? packagePriceDisplay : servicePriceDisplay) || 0);
+    if (isChargeable && checkoutBase > 0) {
+      const checkoutErr = validateCheckoutState(checkoutState, checkoutBase, 0, checkoutContext);
+      if (checkoutErr) return setError(checkoutErr);
+    }
+    const checkoutPayload = isChargeable && checkoutBase > 0
+      ? buildCheckoutPayload(checkoutState, { skipAutoStatutory: true, docType: 'standard_service_bill' })
+      : undefined;
+
     if (flow === 'one_time') {
       if (!form.serviceId || !selectedService) return setError('Please select a service.');
       const cls = classifyService(selectedService);
@@ -626,6 +676,7 @@ export function NewBookingModal({
           scheduledTime: form.scheduledTime || null,
           staffId: form.assignedStaffId || null,
           notes: form.notes || undefined,
+          checkout: checkoutPayload,
         });
         return;
       }
@@ -643,6 +694,7 @@ export function NewBookingModal({
         scheduledTime: form.scheduledTime || null,
         staffId: form.assignedStaffId || null,
         notes: form.notes || undefined,
+        checkout: checkoutPayload,
       });
       return;
     }
@@ -671,6 +723,7 @@ export function NewBookingModal({
         frequency: form.solarFrequency || 'quarterly',
         customDates: form.solarCustomDates || '',
         startDate: form.startDate || formatIstDate(),
+        checkout: checkoutPayload,
       });
       return;
     }
@@ -690,6 +743,8 @@ export function NewBookingModal({
         assignedDccStaffId: packageHasDcc && form.assignedDccStaffId ? form.assignedDccStaffId : undefined,
         startDate: form.startDate || formatIstDate(),
         notes: form.notes || undefined,
+        checkout: checkoutPayload,
+        idempotencyKey: submitIdempotencyKey || undefined,
       });
       return;
     }
@@ -800,13 +855,15 @@ export function NewBookingModal({
                   variant="primary"
                   loading={isBusy}
                 >
-                  {flow === 'package' && form.assetType === 'solar'
-                    ? form.solarBookingMode === 'existing_amc'
-                      ? 'Schedule AMC Visit'
-                      : 'Confirm Solar Purchase'
-                    : flow === 'package'
-                      ? 'Create Package Booking'
-                      : 'Confirm One-Time Booking'}
+                  {flow === 'package' && form.assetType === 'solar' && form.solarBookingMode === 'existing_amc'
+                    ? 'Schedule AMC Visit'
+                    : getCheckoutConfirmLabel(
+                        checkoutState,
+                        flow === 'package' && form.assetType === 'solar'
+                          ? Number(solarQuotePreview?.totalAmount || 0)
+                          : Number((flow === 'package' ? packagePriceDisplay : servicePriceDisplay) || 0),
+                        0
+                      )}
                 </Button>
               )}
             </div>
@@ -1591,9 +1648,44 @@ export function NewBookingModal({
 
           </div>}
           {step === 2 && <div className="space-y-4">
-          <h3 className="font-semibold text-base text-slate-900">Review your booking</h3>
-          <dl className="rounded-lg border border-slate-200 divide-y divide-slate-200 bg-white">{reviewRows.filter(([,value]) => value != null && value !== '').map(([label,value]) => <div key={label} className="grid grid-cols-[minmax(100px,1fr)_2fr] gap-3 px-3 py-2.5"><dt className="text-xs text-slate-600">{label}</dt><dd className="text-sm font-medium text-slate-900 break-words">{value}</dd></div>)}</dl>
-          <p className="text-xs text-slate-600">{form.assetType === 'solar' && form.solarBookingMode === 'existing_amc' ? 'This schedules a visit against the selected AMC, not a new purchase.' : 'The server validates final pricing, availability and applicable service rules when you confirm.'}</p>
+          <h3 className="font-semibold text-base text-slate-900 dark:text-slate-100">Review &amp; Checkout</h3>
+          <dl className="rounded-lg border border-slate-200 dark:border-slate-700 divide-y divide-slate-200 dark:divide-slate-700 bg-white dark:bg-slate-900">{reviewRows.filter(([label, value]) => value != null && value !== '' && !['Estimated price', 'Payment status'].includes(label)).map(([label,value]) => <div key={label} className="grid grid-cols-[minmax(100px,1fr)_2fr] gap-3 px-3 py-2"><dt className="text-xs text-slate-600 dark:text-slate-400">{label}</dt><dd className="text-xs font-medium text-slate-900 dark:text-slate-100 break-words">{value}</dd></div>)}</dl>
+          {flow === 'package' && form.assetType === 'solar' && form.solarBookingMode === 'existing_amc' ? (
+            <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 px-3 py-2.5 text-xs text-sky-900 dark:text-sky-200 flex items-start gap-2">
+              <AppIcon name="verified" size={16} className="shrink-0 mt-0.5 text-sky-600" />
+              <div>
+                <p className="font-semibold">Covered by existing Solar AMC contract — no duplicate charge</p>
+                <p className="text-[11px] opacity-90">This schedules a visit against the selected active AMC entitlement without generating a duplicate bill or payment requirement.</p>
+              </div>
+            </div>
+          ) : (
+            <BookingCheckoutSection
+              value={checkoutState}
+              onChange={setCheckoutState}
+              customerId={form.customerId}
+              businessUnitId={profile?.business_unit_id || selectedCustomerSnapshot?.business_unit_id || ''}
+              serviceLabel={
+                flow === 'package' && form.assetType === 'solar'
+                  ? (selectedSolarOffering?.label || 'Solar AMC Plan')
+                  : flow === 'package'
+                    ? (selectedPackage?.name || 'Package')
+                    : (selectedService?.name || 'One-Time Service')
+              }
+              assetLabel={
+                effectiveAssetType === 'solar'
+                  ? (selectedSolar ? `${selectedSolar.site_label || 'Solar Site'} (${selectedSolar.panel_count} panels)` : '')
+                  : (selectedVehicle ? (selectedVehicle.registration_no || selectedVehicle.car_model || 'Vehicle') : '')
+              }
+              baseAmount={
+                flow === 'package' && form.assetType === 'solar'
+                  ? Number(solarQuotePreview?.totalAmount || 0)
+                  : Number((flow === 'package' ? packagePriceDisplay : servicePriceDisplay) || 0)
+              }
+              addonsTotal={0}
+              docType="standard_service_bill"
+              onContextLoaded={setCheckoutContext}
+            />
+          )}
           <Textarea
             label="Notes / Instructions (Optional)"
             rows={2}

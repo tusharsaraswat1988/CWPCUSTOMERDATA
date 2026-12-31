@@ -1,8 +1,15 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { restRequest, formatIstDate } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
-import { formatSolarPanelsLabel } from '../lib/serviceClassification';
+import { formatSolarPanelsLabel, resolveItemPricing } from '../lib/serviceClassification';
 import { AppIcon, Button, IssueIndicator, StatusBadge, formatIssueCountLabel } from './ui';
+import {
+  BookingCheckoutSection,
+  buildCheckoutPayload,
+  createDefaultCheckoutState,
+  getCheckoutConfirmLabel,
+  validateCheckoutState,
+} from './BookingCheckoutSection';
 
 const getTodayIst = () => formatIstDate();
 
@@ -86,6 +93,8 @@ export function JobBookingAssignmentDialog({
   const [staffId, setStaffId] = useState('');
   const [notes, setNotes] = useState('');
   const [reason, setReason] = useState('');
+  const [checkoutState, setCheckoutState] = useState(() => createDefaultCheckoutState());
+  const [checkoutContext, setCheckoutContext] = useState(null);
 
   const [serviceability, setServiceability] = useState(null);
   const [loadingSvcbl, setLoadingSvcbl] = useState(false);
@@ -375,6 +384,21 @@ export function JobBookingAssignmentDialog({
           body: { consumableId, scheduledDate, scheduledTime, staffId: staffId || null, notes: notes || null, idempotencyKey: idemKey },
         });
       } else {
+        const svcPriceMeta = selectedService
+          ? resolveItemPricing(selectedService, { kind: 'service', vehicle: selectedVehicle, solar: selectedSolar })
+          : null;
+        const baseAmt = svcPriceMeta?.status === 'resolved' ? Number(svcPriceMeta.amount || 0) : 0;
+        if (baseAmt > 0) {
+          const checkoutErr = validateCheckoutState(checkoutState, baseAmt, 0, checkoutContext);
+          if (checkoutErr) {
+            setSubmitError(checkoutErr);
+            setSubmitting(false);
+            return;
+          }
+        }
+        const checkoutPayload = baseAmt > 0
+          ? buildCheckoutPayload(checkoutState, { skipAutoStatutory: true, docType: 'standard_service_bill' })
+          : undefined;
         res = await restRequest('/api/v1/bookings/create-one-time', {
           method: 'POST',
           body: {
@@ -388,6 +412,7 @@ export function JobBookingAssignmentDialog({
             scheduledTime: scheduledTime || null,
             staffId: staffId || null,
             notes: notes || null,
+            checkout: checkoutPayload,
             idempotencyKey: idemKey,
           },
         });
@@ -733,6 +758,36 @@ export function JobBookingAssignmentDialog({
             )}
 
             {/* Notes / Reason */}
+            {mode === 'schedule_entitlement' && (
+              <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 px-3 py-2.5 text-xs text-sky-900 dark:text-sky-200 flex items-start gap-2">
+                <AppIcon name="verified" size={16} className="shrink-0 mt-0.5 text-sky-600" />
+                <div>
+                  <p className="font-semibold">Covered by existing package — no duplicate charge</p>
+                  <p className="text-[11px] opacity-90">This visit consumes an existing entitlement. No new bill or payment requirement will be created.</p>
+                </div>
+              </div>
+            )}
+            {mode === 'new_booking' && serviceId && customerId && (() => {
+              const svcPriceMeta = selectedService
+                ? resolveItemPricing(selectedService, { kind: 'service', vehicle: selectedVehicle, solar: selectedSolar })
+                : null;
+              const baseAmt = svcPriceMeta?.status === 'resolved' ? Number(svcPriceMeta.amount || 0) : 0;
+              if (baseAmt <= 0) return null;
+              return (
+                <BookingCheckoutSection
+                  value={checkoutState}
+                  onChange={setCheckoutState}
+                  customerId={customerId}
+                  businessUnitId={context?.customer?.business_unit_id || ''}
+                  serviceLabel={selectedService?.name || 'One-Time Service'}
+                  assetLabel={assetType === 'vehicle' ? (selectedVehicle?.registration_no || '') : (selectedSolar ? formatSolarPanelsLabel(selectedSolar) : '')}
+                  baseAmount={baseAmt}
+                  addonsTotal={0}
+                  docType="standard_service_bill"
+                  onContextLoaded={setCheckoutContext}
+                />
+              );
+            })()}
             <section className="space-y-2">
               {(mode === 'reassign_job' || mode === 'reschedule_job') ? (
                 <div>
@@ -809,7 +864,15 @@ export function JobBookingAssignmentDialog({
           <div className="flex items-center gap-2 ml-auto">
             <Button variant="secondary" onClick={onClose} disabled={submitting}>Cancel</Button>
             <Button variant="primary" onClick={handleSubmit} disabled={!canSubmit} loading={submitting}>
-              {submitting ? 'Processing...' : meta.cta}
+              {submitting
+                ? 'Processing...'
+                : mode === 'new_booking' && selectedService
+                  ? getCheckoutConfirmLabel(
+                      checkoutState,
+                      resolveItemPricing(selectedService, { kind: 'service', vehicle: selectedVehicle, solar: selectedSolar })?.amount || 0,
+                      0
+                    )
+                  : meta.cta}
             </Button>
           </div>
         </div>

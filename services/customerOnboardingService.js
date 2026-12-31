@@ -327,6 +327,9 @@ async function executeOnboardingItem({
 
     if (isOneTimeService) {
       const assignedStaffId = item.assignedStaffId || null;
+      const safeCheckout = item.checkout && typeof item.checkout === 'object'
+        ? { ...item.checkout, billing: { ...(item.checkout.billing || {}), skipAutoStatutory: true } }
+        : null;
       const out = await bookingLifecycle.createAtomicOneTimeBooking(
         {
           customerId: customer.id,
@@ -338,6 +341,7 @@ async function executeOnboardingItem({
           scheduledTime: scheduledTime || null,
           staffId: assignedStaffId || null,
           notes: opNotes,
+          checkout: safeCheckout,
           idempotencyKey,
         },
         { actor, scope, idempotencyKey }
@@ -358,8 +362,9 @@ async function executeOnboardingItem({
         schedulingStatus: isTimed ? 'scheduled' : 'pending_scheduling',
         assignedStaffId: effStaffId,
         assignmentStatus: effStaffId ? 'assigned' : 'pending_assignment',
-        totalAmount: bk?.total_amount != null ? Number(bk.total_amount) : null,
-        financialStatus: bk?.payment_status || 'unpaid',
+        totalAmount: out.settlement ? out.settlement.finalAmount : (bk?.total_amount != null ? Number(bk.total_amount) : null),
+        financialStatus: out.settlement ? out.settlement.paymentStatus : (bk?.payment_status || 'unpaid'),
+        settlement: out.settlement || null,
         idempotentReplay: Boolean(out.idempotentReplay),
         error: null,
         errorCode: null,
@@ -503,9 +508,14 @@ async function executeOnboardingItem({
             [contractId, item.assignedStaffId, actor]
           ).catch(() => {});
         }
+        const safeSolarCheckout = item.checkout && typeof item.checkout === 'object'
+          ? { ...item.checkout, billing: { ...(item.checkout.billing || {}), skipAutoStatutory: true } }
+          : null;
         const activated = await solarLifecycle.activateSolarContract({
           contractId,
           issueAdvanceInvoice: false, // Do not auto-issue GST invoice silently before owner/finance review
+          checkout: safeSolarCheckout,
+          scope,
           idempotencyKey,
           actor,
         });
@@ -521,8 +531,9 @@ async function executeOnboardingItem({
           schedulingStatus: visits.length > 0 ? 'visits_scheduled' : 'pending_scheduling',
           assignedStaffId: item.assignedStaffId || null,
           assignmentStatus: item.assignedStaffId ? 'assigned' : 'pending_assignment',
-          totalAmount: Number(quote.totalAmount || 0),
-          financialStatus: 'unpaid',
+          totalAmount: activated.settlement ? activated.settlement.finalAmount : Number(quote.totalAmount || 0),
+          financialStatus: activated.settlement ? activated.settlement.paymentStatus : 'unpaid',
+          settlement: activated.settlement || null,
           idempotentReplay: Boolean(activated.idempotentReplay),
           error: null,
           errorCode: null,
@@ -537,6 +548,9 @@ async function executeOnboardingItem({
     const freq = hasDcc
       ? (item.dccSchedule === 'alternate' ? 'alternate' : 'daily')
       : (item.frequency || (pkg?.items?.[0]?.frequency) || (isSolarOnly ? 'one_time' : null));
+    const safePkgCheckout = item.checkout && typeof item.checkout === 'object'
+      ? { ...item.checkout, billing: { ...(item.checkout.billing || {}), skipAutoStatutory: true } }
+      : null;
     const out = await bookingLifecycle.createBooking(
       {
         customerId: customer.id,
@@ -551,6 +565,7 @@ async function executeOnboardingItem({
         assignedDccStaffId: hasDcc ? (item.assignedDccStaffId || item.assignedStaffId || null) : null,
         startDate,
         notes: opNotes,
+        checkout: safePkgCheckout,
         idempotencyKey,
       },
       { actor, scope, idempotencyKey }
@@ -567,8 +582,9 @@ async function executeOnboardingItem({
       schedulingStatus: hasDcc ? 'recurring_daily' : 'pending_scheduling',
       assignedStaffId: effDccStaff,
       assignmentStatus: effDccStaff ? 'assigned' : 'pending_assignment',
-      totalAmount: bk?.total_amount != null ? Number(bk.total_amount) : null,
-      financialStatus: bk?.payment_status || 'unpaid',
+      totalAmount: out.settlement ? out.settlement.finalAmount : (bk?.total_amount != null ? Number(bk.total_amount) : null),
+      financialStatus: out.settlement ? out.settlement.paymentStatus : (bk?.payment_status || 'unpaid'),
+      settlement: out.settlement || null,
       idempotentReplay: Boolean(out.idempotentReplay),
       error: null,
       errorCode: null,

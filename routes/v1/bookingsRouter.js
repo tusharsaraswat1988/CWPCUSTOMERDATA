@@ -1427,6 +1427,95 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     return sendError(res, 'PostgreSQL required for entitlement event detail', 503, 'PG_REQUIRED');
   }
 
+  // --- Universal Booking Checkout Context & Server-Authoritative Preview ---
+  if (method === 'GET' && subPath === '/checkout-context') {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+    const bookingCheckoutService = deps.bookingCheckoutService || require('../../services/bookingCheckoutService');
+    const ctx = await bookingCheckoutService.getCheckoutContext({
+      customerId: query && query.get('customerId'),
+      businessUnitId: query && query.get('businessUnitId'),
+      scope,
+      db,
+    });
+    return sendSuccess(res, ctx);
+  }
+
+  if (method === 'POST' && subPath === '/checkout-preview') {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+    const bookingCheckoutService = deps.bookingCheckoutService || require('../../services/bookingCheckoutService');
+    const body = await readJsonBody(req);
+    const subtotal = Number(body.baseAmount || 0) + Number(body.addonsTotal || 0);
+    const lineItems = Array.isArray(body.lines) && body.lines.length > 0
+      ? body.lines
+      : [{
+          itemName: body.description || 'Service Booking',
+          description: body.description || 'Service Booking',
+          quantity: 1,
+          unitPrice: Math.max(0, subtotal),
+        }];
+    const docType = ['standard_service_bill', 'tax_invoice', 'bill_of_supply'].includes(body.docType)
+      ? body.docType
+      : 'standard_service_bill';
+    let taxPolicy = null;
+    let sellerStateCode = null;
+    let placeOfSupplyStateCode = null;
+    let discountApprovalStatus = 'not_required';
+    let roleCapPct = 0;
+
+    if (body.businessUnitId && body.customerId) {
+      const { createBillingSeriesService } = require('../../services/billingSeriesService');
+      const { createBillingEngineService } = require('../../services/billingEngineService');
+      const seriesSvc = createBillingSeriesService({ db, repos: deps.repos || require('../../db/repositories') });
+      const engineSvc = createBillingEngineService({ db, repos: deps.repos || require('../../db/repositories'), seriesService: seriesSvc });
+      try {
+        const comp = await engineSvc.resolveComplianceContext(db, {
+          docType,
+          businessUnitId: body.businessUnitId,
+          customerId: body.customerId,
+          issueDate: require('../../services/operationalCalendarService').formatIstDate(),
+          isDraftOnly: true,
+        });
+        taxPolicy = comp.normalizedTaxPolicy || null;
+        sellerStateCode = comp.sellerStateCode || null;
+        placeOfSupplyStateCode = comp.placeOfSupplyStateCode || null;
+      } catch (_) {
+        // Fall back to zero-tax preview if compliance context cannot resolve in preview
+      }
+      const polRes = await db.query(
+        `SELECT is_configured, policy_json FROM public.finance_policy_configs
+         WHERE policy_key = 'discount_policy' AND (business_unit_id = $1 OR business_unit_id IS NULL)
+         ORDER BY (business_unit_id = $1) DESC LIMIT 1`,
+        [body.businessUnitId]
+      ).catch(() => ({ rows: [] }));
+      const pol = polRes.rows[0];
+      if (pol && pol.is_configured) {
+        const caps = (pol.policy_json && pol.policy_json.roleCapsPct) || {};
+        roleCapPct = Number(caps[scope.role || 'superadmin'] ?? 0);
+      }
+    }
+
+    const totals = bookingCheckoutService.computeCheckoutPricing({
+      lines: lineItems,
+      discount: body.discount || null,
+      docType,
+      taxPolicy,
+      sellerStateCode,
+      placeOfSupplyStateCode,
+    });
+    const hasDisc = Number(totals.discountAmount || 0) > 0;
+    if (hasDisc) {
+      const effPct = totals.subtotal > 0 ? (totals.discountAmount / totals.subtotal) * 100 : 100;
+      discountApprovalStatus = effPct <= roleCapPct ? 'not_required' : 'pending_approval';
+    }
+    return sendSuccess(res, {
+      pricing: totals,
+      discountApprovalStatus,
+      roleCapPct,
+    });
+  }
+
   // --- Canonical Bookings & Special Jobs v1 Endpoints (B7-B1 — Zero opsBridge) ---
   const bookingLifecycleService = deps.bookingLifecycleService || require('../../services/bookingLifecycleService');
   const specialJobsService = deps.specialJobsService || require('../../services/specialJobsService');

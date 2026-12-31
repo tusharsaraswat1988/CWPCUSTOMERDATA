@@ -214,6 +214,8 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
     contractId,
     customVisitDates = null,
     issueAdvanceInvoice = true,
+    checkout = null,
+    scope = null,
     idempotencyKey = null,
     actor = 'admin',
     assertScope = null
@@ -436,11 +438,38 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
         ]
       );
 
-      // Optional advance invoice via canonical financeGstPgRepo (never swallow errors inside tx!)
+      // Optional advance invoice or universal commercial checkout (inside SAME transaction!)
       let invoice = null;
+      let settlement = null;
       const billingModel = contract.commercial_snapshot?.billingModel || 'advance';
       const totalAmt = Number(contract.commercial_snapshot?.totalAmount || 0);
-      if (issueAdvanceInvoice && billingModel === 'advance' && totalAmt > 0 && contract.business_unit_id) {
+      if (checkout && typeof checkout === 'object' && contract.business_unit_id) {
+        const bookingCheckoutService = require('./bookingCheckoutService');
+        const custRes = await client.query(`SELECT * FROM public.customers WHERE id = $1 LIMIT 1`, [contract.customer_id]);
+        const custRow = custRes.rows[0];
+        if (!custRow) {
+          throw createSolarLifecycleError('Customer not found for checkout settlement', 404, 'CUSTOMER_NOT_FOUND');
+        }
+        const snapBase = Number(contract.commercial_snapshot?.baseAmount ?? totalAmt);
+        settlement = await bookingCheckoutService.settleBookingCheckoutInTransaction(client, {
+          customer: custRow,
+          businessUnitId: contract.business_unit_id,
+          cityId: contract.city_id || null,
+          contractId: contract.id,
+          lineItems: [{
+            itemName: `Solar AMC (${contract.panel_count_snapshot || ''} panels, ${plannedVisits} visits)`,
+            description: `Solar AMC Contract ${contract.contract_number || ''} (${contract.panel_count_snapshot || ''} panels, ${plannedVisits} visits)`,
+            quantity: 1,
+            unitPrice: snapBase,
+          }],
+          checkoutInput: checkout,
+          actor,
+          scope,
+          idempotencyKey: idempotencyKey || `solar-activate:${contract.id}`,
+          db,
+        });
+        invoice = settlement?.billingDocument || null;
+      } else if (issueAdvanceInvoice && billingModel === 'advance' && totalAmt > 0 && contract.business_unit_id) {
         const buRow = (await client.query(
           `SELECT id, gstin, state_code, receipt_prefix FROM public.business_units WHERE id = $1 LIMIT 1`,
           [contract.business_unit_id]
@@ -534,6 +563,7 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
         entitlementAccount: entAcc,
         visits,
         invoice,
+        settlement,
         idempotentReplay: false
       };
     });

@@ -6,6 +6,12 @@ import {
   draftToLocationPayload,
   validateAddressDraft,
 } from '../components/CustomerAddressForm';
+import {
+  BookingCheckoutSection,
+  buildCheckoutPayload,
+  createDefaultCheckoutState,
+  validateCheckoutState,
+} from '../components/BookingCheckoutSection';
 import { restRequest as getV1, formatIstDate } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 import {
@@ -174,6 +180,8 @@ export function CustomerFormDialog({
   const [createdPrimaryLocationId, setCreatedPrimaryLocationId] = useState(null);
   const [onboardingKey, setOnboardingKey] = useState('');
   const [onboardingResult, setOnboardingResult] = useState(null);
+  const [checkoutState, setCheckoutState] = useState(() => createDefaultCheckoutState());
+  const [checkoutContext, setCheckoutContext] = useState(null);
   const [retryingFailed, setRetryingFailed] = useState(false);
 
   // Reset / Initialize
@@ -209,6 +217,8 @@ export function CustomerFormDialog({
     setCreatedCustomerId(null);
     setCreatedPrimaryLocationId(null);
     setOnboardingResult(null);
+    setCheckoutState(createDefaultCheckoutState());
+    setCheckoutContext(null);
     setRetryingFailed(false);
     setOnboardingKey(
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -936,7 +946,40 @@ export function CustomerFormDialog({
       }
 
       const { customerData, solarInstallations } = buildCreateCustomerPayload();
-      const items = createBookings ? buildOnboardingPayloadItems() : [];
+      const rawItems = createBookings ? buildOnboardingPayloadItems() : [];
+      let items = rawItems;
+      if (createBookings && rawItems.length === 1) {
+        const single = rawItems[0];
+        let singleBase = 0;
+        if (single.kind === 'package') {
+          const pkg = selectedPackages.find((p) => String(p.id) === String(single.packageId));
+          const info = pkg ? classifyPackage(pkg) : null;
+          const veh = info?.requiresVehicle ? getAssociatedVehicle(`package:${single.packageId}`) : null;
+          const sol = info?.requiresSolar ? getAssociatedSolar(`package:${single.packageId}`) : null;
+          const priceMeta = pkg ? resolveItemPricing(pkg, { kind: 'package', vehicle: veh, solar: sol, solarTiers }) : null;
+          singleBase = priceMeta?.status === 'resolved' ? Number(priceMeta.amount || 0) : 0;
+        } else {
+          const svc = selectedServices.find((s) => String(s.id) === String(single.serviceId));
+          const info = svc ? classifyService(svc) : null;
+          const veh = info?.assetType === 'vehicle' ? getAssociatedVehicle(`service:${single.serviceId}`) : null;
+          const sol = info?.assetType === 'solar' ? getAssociatedSolar(`service:${single.serviceId}`) : null;
+          const priceMeta = svc ? resolveItemPricing(svc, { kind: 'service', vehicle: veh, solar: sol, solarTiers }) : null;
+          singleBase = priceMeta?.status === 'resolved' ? Number(priceMeta.amount || 0) : 0;
+        }
+        if (singleBase > 0) {
+          const ckErr = validateCheckoutState(checkoutState, singleBase, 0, checkoutContext);
+          if (ckErr) {
+            setError(ckErr);
+            setStep(4);
+            setSubmitting(false);
+            return;
+          }
+          items = [{
+            ...single,
+            checkout: buildCheckoutPayload(checkoutState, { skipAutoStatutory: true, docType: 'standard_service_bill' }),
+          }];
+        }
+      }
       const payload = {
         onboardingKey,
         existingCustomerId: createdCustomerId || undefined,
@@ -2378,6 +2421,41 @@ export function CustomerFormDialog({
                 </div>
               </div>
             )}
+
+            {domainSummary.hasAny && (selectedServices.length + selectedPackages.length) === 1 && (() => {
+              const isPkg = selectedPackages.length === 1;
+              const obj = isPkg ? selectedPackages[0] : selectedServices[0];
+              const key = isPkg ? `package:${obj.id}` : `service:${obj.id}`;
+              const info = isPkg ? classifyPackage(obj) : classifyService(obj);
+              const veh = (isPkg ? info.requiresVehicle : info.assetType === 'vehicle') ? getAssociatedVehicle(key) : null;
+              const sol = (isPkg ? info.requiresSolar : info.assetType === 'solar') ? getAssociatedSolar(key) : null;
+              const priceMeta = resolveItemPricing(obj, {
+                kind: isPkg ? 'package' : 'service',
+                vehicle: veh,
+                solar: sol,
+                solarTiers,
+              });
+              const baseAmt = priceMeta?.status === 'resolved' ? Number(priceMeta.amount || 0) : 0;
+              if (baseAmt <= 0) return null;
+              return (
+                <BookingCheckoutSection
+                  value={checkoutState}
+                  onChange={setCheckoutState}
+                  customerId={createdCustomerId || ''}
+                  businessUnitId={businessUnitId || ''}
+                  serviceLabel={obj.name}
+                  assetLabel={
+                    (isPkg ? info.requiresSolar && !info.requiresVehicle : info.assetType === 'solar')
+                      ? (sol ? `${sol.siteLabel || 'Solar Site'} (${formatSolarPanelsLabel(sol)})` : '')
+                      : (veh ? (veh.platePending ? 'Plate Pending' : veh.registrationNo) : '')
+                  }
+                  baseAmount={baseAmt}
+                  addonsTotal={0}
+                  docType="standard_service_bill"
+                  onContextLoaded={setCheckoutContext}
+                />
+              );
+            })()}
 
             <p className="text-[11px] text-slate-500">
               {domainSummary.hasAny ? (

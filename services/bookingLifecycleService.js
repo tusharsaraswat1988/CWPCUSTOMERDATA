@@ -13,6 +13,7 @@ const catalogueService = require('./catalogueService');
 const routeService = require('./routeService');
 const staffCapabilityService = require('./staffCapabilityService');
 const realtimeEventService = require('./realtimeEventService');
+const bookingCheckoutService = require('./bookingCheckoutService');
 
 function createHttpError(message, statusCode = 400, code = 'VALIDATION_ERROR', extra = {}) {
   const err = new Error(message);
@@ -297,37 +298,117 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
   const endDateObj = new Date(Date.UTC(sy, sm - 1, sd + validityDays));
   const endDate = `${endDateObj.getUTCFullYear()}-${String(endDateObj.getUTCMonth() + 1).padStart(2, '0')}-${String(endDateObj.getUTCDate()).padStart(2, '0')}`;
 
-  const booking = await r.bookings.createBooking({
-    customerId: cust.id,
-    packageId: pkg ? pkg.id : null,
-    serviceId: svc ? svc.id : null,
-    assetType,
-    vehicleId: assetType === 'vehicle' ? asset.id : null,
-    solarId: assetType === 'solar' ? asset.id : null,
-    locationId,
-    businessUnitId: cust.business_unit_id || null,
-    assignedDccStaffId,
-    frequency,
-    startDate,
-    endDate,
-    totalAmount: baseAmount + addonsTotal,
-    paymentStatus: 'unpaid',
-    totalCount: nonDccCount > 0 ? nonDccCount : 30,
-    remainingCount: nonDccCount > 0 ? nonDccCount : 30,
-    status: 'active',
-    notes: payload.notes || null,
-    actor,
-    idempotencyKey: payload.idempotencyKey || idempotencyKey || null,
-    pricingSnapshot: {
-      source: 'booking_creation',
-      baseAmount,
-      addonsTotal,
-      totalAmount: baseAmount + addonsTotal,
+  const effIdemKey = payload.idempotencyKey || idempotencyKey || null;
+  const hasCheckoutPayload = Boolean(payload.checkout && typeof payload.checkout === 'object');
+  const checkoutLineItems = (() => {
+    const label = pkg ? pkg.name : (svc ? svc.name : 'Service Booking');
+    const itemsList = [{
+      itemName: label,
+      description: label,
+      quantity: 1,
+      unitPrice: Number(baseAmount || 0),
+    }];
+    if (addonsTotal > 0) {
+      itemsList.push({
+        itemName: 'Service Add-ons',
+        description: `Add-ons (${resolvedAddons.length} item${resolvedAddons.length === 1 ? '' : 's'})`,
+        quantity: 1,
+        unitPrice: Number(addonsTotal || 0),
+      });
+    }
+    return itemsList;
+  })();
+
+  let booking;
+  let settlement = null;
+  if (hasCheckoutPayload) {
+    const txRes = await database.withTransaction(async (client) => {
+      const createdBooking = await r.bookings.createBooking({
+        customerId: cust.id,
+        packageId: pkg ? pkg.id : null,
+        serviceId: svc ? svc.id : null,
+        assetType,
+        vehicleId: assetType === 'vehicle' ? asset.id : null,
+        solarId: assetType === 'solar' ? asset.id : null,
+        locationId,
+        businessUnitId: cust.business_unit_id || null,
+        assignedDccStaffId,
+        frequency,
+        startDate,
+        endDate,
+        totalAmount: baseAmount + addonsTotal,
+        paymentStatus: 'unpaid',
+        totalCount: nonDccCount > 0 ? nonDccCount : 30,
+        remainingCount: nonDccCount > 0 ? nonDccCount : 30,
+        status: 'active',
+        notes: payload.notes || null,
+        actor,
+        idempotencyKey: effIdemKey,
+        pricingSnapshot: {
+          source: 'booking_creation',
+          baseAmount,
+          addonsTotal,
+          totalAmount: baseAmount + addonsTotal,
+          packageId: pkg ? pkg.id : null,
+          serviceId: svc ? svc.id : null,
+          addons: resolvedAddons
+        }
+      }, resolvedAddons, client);
+
+      let settledInfo = null;
+      if (!createdBooking.idempotentReplay) {
+        settledInfo = await bookingCheckoutService.settleBookingCheckoutInTransaction(client, {
+          customer: cust,
+          businessUnitId: cust.business_unit_id || null,
+          cityId: locObj.city_id || cust.city_id || null,
+          bookingId: createdBooking.id,
+          lineItems: checkoutLineItems,
+          checkoutInput: payload.checkout,
+          actor,
+          scope,
+          idempotencyKey: effIdemKey || createdBooking.id,
+          repos: r,
+          db: database,
+        });
+      }
+      const freshBooking = settledInfo ? (await r.bookings.findById(createdBooking.id, client)) || createdBooking : createdBooking;
+      return { booking: freshBooking, settlement: settledInfo };
+    });
+    booking = txRes.booking;
+    settlement = txRes.settlement;
+  } else {
+    booking = await r.bookings.createBooking({
+      customerId: cust.id,
       packageId: pkg ? pkg.id : null,
       serviceId: svc ? svc.id : null,
-      addons: resolvedAddons
-    }
-  }, resolvedAddons);
+      assetType,
+      vehicleId: assetType === 'vehicle' ? asset.id : null,
+      solarId: assetType === 'solar' ? asset.id : null,
+      locationId,
+      businessUnitId: cust.business_unit_id || null,
+      assignedDccStaffId,
+      frequency,
+      startDate,
+      endDate,
+      totalAmount: baseAmount + addonsTotal,
+      paymentStatus: 'unpaid',
+      totalCount: nonDccCount > 0 ? nonDccCount : 30,
+      remainingCount: nonDccCount > 0 ? nonDccCount : 30,
+      status: 'active',
+      notes: payload.notes || null,
+      actor,
+      idempotencyKey: effIdemKey,
+      pricingSnapshot: {
+        source: 'booking_creation',
+        baseAmount,
+        addonsTotal,
+        totalAmount: baseAmount + addonsTotal,
+        packageId: pkg ? pkg.id : null,
+        serviceId: svc ? svc.id : null,
+        addons: resolvedAddons
+      }
+    }, resolvedAddons);
+  }
 
   if (!booking.idempotentReplay) {
     rtSvc.emitAdminNotification({
@@ -363,7 +444,7 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
     }
   }
 
-  return { success: true, booking, idempotentReplay: Boolean(booking && booking.idempotentReplay) };
+  return { success: true, booking, settlement, idempotentReplay: Boolean(booking && booking.idempotentReplay) };
 }
 
 async function updateBooking(bookingId, payload = {}, { actor = 'admin', scope = null, deps = {} } = {}) {
@@ -1121,6 +1202,31 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
       client,
     });
 
+    // 7. Universal Commercial Checkout (inside SAME transaction — atomic!)
+    let settlement = null;
+    if (payload.checkout && typeof payload.checkout === 'object') {
+      settlement = await bookingCheckoutService.settleBookingCheckoutInTransaction(client, {
+        customer: cust,
+        businessUnitId: effBuId,
+        cityId: effCityId,
+        bookingId: booking.id,
+        lineItems: [{
+          itemName: svc.name || serviceCategory || 'One-Time Service',
+          description: svc.name || serviceCategory || 'One-Time Service',
+          quantity: 1,
+          unitPrice: Number(baseAmount || 0),
+        }],
+        checkoutInput: payload.checkout,
+        actor,
+        scope,
+        idempotencyKey: effIdemKey || booking.id,
+        repos: r,
+        db: database,
+      });
+    }
+
+    const finalBooking = settlement ? (await r.bookings.findById(booking.id, client)) || booking : booking;
+
     if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
       await r.auditLogs.logChange({
         entityType: 'booking',
@@ -1135,12 +1241,15 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
           scheduledDate: policyRes.dateYmd,
           scheduledTime: policyRes.timeHhmm,
           assignedStaffId: resolvedStaffId,
-          totalAmount: baseAmount,
+          totalAmount: settlement ? settlement.finalAmount : baseAmount,
+          settlementStatus: settlement ? settlement.status : 'unpaid',
+          discountAmount: settlement ? settlement.discountAmount : 0,
+          paidAmount: settlement ? settlement.paidAmount : 0,
         },
       }, client);
     }
 
-    return { success: true, booking, job, slotReservation, idempotentReplay: false };
+    return { success: true, booking: finalBooking, job, slotReservation, settlement, idempotentReplay: false };
   });
 
   if (!result.idempotentReplay) {
