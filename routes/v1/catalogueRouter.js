@@ -203,12 +203,35 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
          GROUP BY s.id
          ORDER BY s.sort_order ASC, s.name ASC`
       );
-      const services = r.rows.map((row) => ({
+      const servicesRaw = r.rows.map((row) => ({
         ...row,
         category: catalogRepo.ALLOWED_CATEGORIES.includes(catalogRepo.canonicalizeServiceCategory(row.category, row.service_category_id))
           ? catalogRepo.canonicalizeServiceCategory(row.category, row.service_category_id)
           : (row.category || null),
       }));
+      const pubSvcVerIds = servicesRaw
+        .flatMap((s) => (Array.isArray(s.versions) ? s.versions : []))
+        .filter((v) => v && String(v.status || '').toLowerCase() === 'published' && v.id)
+        .map((v) => v.id);
+      let slabsBySvcVer = new Map();
+      if (pubSvcVerIds.length > 0) {
+        const sSlabs = await db.query(
+          `SELECT * FROM public.solar_plan_slabs WHERE service_version_id = ANY($1::uuid[]) AND is_active = TRUE ORDER BY min_panels ASC`,
+          [pubSvcVerIds]
+        ).catch(() => ({ rows: [] }));
+        for (const sl of sSlabs.rows) {
+          const k = String(sl.service_version_id);
+          if (!slabsBySvcVer.has(k)) slabsBySvcVer.set(k, []);
+          slabsBySvcVer.get(k).push(sl);
+        }
+      }
+      const services = servicesRaw.map((s) => {
+        const pubVer = (Array.isArray(s.versions) ? s.versions : []).find((v) => v && String(v.status || '').toLowerCase() === 'published');
+        return {
+          ...s,
+          solar_slabs: pubVer ? (slabsBySvcVer.get(String(pubVer.id)) || []) : [],
+        };
+      });
       return sendSuccess(res, { services, persistenceMode: 'postgresql' });
     }
     const items = cat.listPublishedServices({ cityId: cityId || null });
@@ -285,10 +308,31 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
       );
       const versionsByPkg = new Map(pkgRows.rows.map((row) => [String(row.id), row.versions || []]));
       const hydrated = await catalogRepo.hydratePackages(pkgRows.rows, db);
-      const packages = hydrated.map((pkg) => ({
-        ...pkg,
-        versions: versionsByPkg.get(String(pkg.id)) || [],
-      }));
+      const pubPkgVerIds = pkgRows.rows
+        .flatMap((row) => (Array.isArray(row.versions) ? row.versions : []))
+        .filter((v) => v && String(v.status || '').toLowerCase() === 'published' && v.id)
+        .map((v) => v.id);
+      let slabsByPkgVer = new Map();
+      if (pubPkgVerIds.length > 0) {
+        const pSlabs = await db.query(
+          `SELECT * FROM public.solar_plan_slabs WHERE package_version_id = ANY($1::uuid[]) AND is_active = TRUE ORDER BY min_panels ASC`,
+          [pubPkgVerIds]
+        ).catch(() => ({ rows: [] }));
+        for (const sl of pSlabs.rows) {
+          const k = String(sl.package_version_id);
+          if (!slabsByPkgVer.has(k)) slabsByPkgVer.set(k, []);
+          slabsByPkgVer.get(k).push(sl);
+        }
+      }
+      const packages = hydrated.map((pkg) => {
+        const versions = versionsByPkg.get(String(pkg.id)) || [];
+        const pubVer = versions.find((v) => v && String(v.status || '').toLowerCase() === 'published');
+        return {
+          ...pkg,
+          versions,
+          solar_slabs: pubVer ? (slabsByPkgVer.get(String(pubVer.id)) || []) : [],
+        };
+      });
       return sendSuccess(res, { packages, persistenceMode: 'postgresql' });
     }
     const items = cat.listPublishedPackages({ cityId: cityId || null });

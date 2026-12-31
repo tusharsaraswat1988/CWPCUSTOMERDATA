@@ -1632,6 +1632,7 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null, clien
         const createdSolar = await repos.solarInstallations.createSolarInstallation({
           customerId: customer.id,
           locationId: primaryLocation.id,
+          siteLabel: (sItem.siteLabel || sItem.site_label || '').trim() || null,
           panelCount: panels,
           kwLoad: kw,
           notes: (sItem.notes || '').trim() || null

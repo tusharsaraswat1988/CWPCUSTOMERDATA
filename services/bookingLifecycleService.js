@@ -172,7 +172,34 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
       });
       resolvedSolarVisitCount = visitCount;
       const quote = await r.catalog.calculateSolarQuote({ panelCount: asset.panel_count, isAmc, visitCount });
-      baseAmount = quote ? Number(quote.totalAmount || 0) : 0;
+      if (quote) {
+        baseAmount = Number(quote.totalAmount || 0);
+      } else {
+        const slabRes = await database.query(
+          `SELECT s.min_panels, s.max_panels, s.per_panel_rate, s.requires_negotiated_quote,
+                  COALESCE(pv.pricing_json->'planConfig'->>'min_visit_charge', '0') AS min_visit_charge
+           FROM public.solar_plan_slabs s
+           JOIN public.package_versions pv ON pv.id = s.package_version_id AND pv.package_id = $1 AND pv.status = 'published'
+           WHERE s.is_active = TRUE
+             AND $2::int >= s.min_panels
+             AND (s.max_panels IS NULL OR $2::int <= s.max_panels)
+           ORDER BY s.min_panels DESC
+           LIMIT 1`,
+          [pkg.id, Number(asset.panel_count)]
+        ).catch(() => ({ rows: [] }));
+        const ms = slabRes.rows[0] || null;
+        if (ms) {
+          if (ms.requires_negotiated_quote) {
+            throw createHttpError(
+              `Solar site has ${asset.panel_count} panels which requires a negotiated quote before booking.`,
+              409,
+              'NEGOTIATED_QUOTE_REQUIRED'
+            );
+          }
+          const perVisit = Math.max(Number(ms.min_visit_charge || 0), Number(asset.panel_count) * Number(ms.per_panel_rate || 0));
+          baseAmount = perVisit * Math.max(1, Number(visitCount || 1));
+        }
+      }
     }
   } else if (svc.category === 'solar') {
     const isAmc = Boolean(frequency && frequency !== 'one_time');
@@ -183,7 +210,37 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
     });
     resolvedSolarVisitCount = visitCount;
     const quote = await r.catalog.calculateSolarQuote({ panelCount: asset.panel_count, isAmc, visitCount });
-    baseAmount = quote ? Number(quote.totalAmount || 0) : 0;
+    if (quote) {
+      baseAmount = Number(quote.totalAmount || 0);
+    } else {
+      const slabRes = await database.query(
+        `SELECT s.min_panels, s.max_panels, s.per_panel_rate, s.requires_negotiated_quote,
+                COALESCE(sv.config_json->>'min_visit_charge', pv.pricing_json->'planConfig'->>'min_visit_charge', '0') AS min_visit_charge
+         FROM public.solar_plan_slabs s
+         LEFT JOIN public.service_versions sv ON sv.id = s.service_version_id AND sv.service_id = $1 AND sv.status = 'published'
+         LEFT JOIN public.package_versions pv ON pv.id = s.package_version_id AND pv.status = 'published'
+           AND COALESCE(pv.pricing_json->'planConfig'->>'plan_type', '') = 'one_time'
+         WHERE s.is_active = TRUE
+           AND (sv.id IS NOT NULL OR pv.id IS NOT NULL)
+           AND $2::int >= s.min_panels
+           AND (s.max_panels IS NULL OR $2::int <= s.max_panels)
+         ORDER BY (sv.id IS NOT NULL) DESC, s.min_panels DESC
+         LIMIT 1`,
+        [svc.id, Number(asset.panel_count)]
+      ).catch(() => ({ rows: [] }));
+      const ms = slabRes.rows[0] || null;
+      if (ms) {
+        if (ms.requires_negotiated_quote) {
+          throw createHttpError(
+            `Solar site has ${asset.panel_count} panels which requires a negotiated quote before booking.`,
+            409,
+            'NEGOTIATED_QUOTE_REQUIRED'
+          );
+        }
+        const perVisit = Math.max(Number(ms.min_visit_charge || 0), Number(asset.panel_count) * Number(ms.per_panel_rate || 0));
+        baseAmount = perVisit * Math.max(1, Number(visitCount || 1));
+      }
+    }
   } else {
     baseAmount = asset.seater_type === '5_plus_seater'
       ? Number(svc.price_5_plus_seater ?? svc.price_5_seater ?? 800)
@@ -802,7 +859,39 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
   let baseAmount = 0;
   if (serviceCategory === 'solar') {
     const quote = await r.catalog.calculateSolarQuote({ panelCount: asset.panel_count, isAmc: false, visitCount: 1 });
-    baseAmount = quote ? Number(quote.totalAmount || 0) : 0;
+    if (quote) {
+      baseAmount = Number(quote.totalAmount || 0);
+    } else {
+      // Canonical fallback: resolve from published solar_plan_slabs on service_versions or one-time solar package_versions
+      const slabRes = await database.query(
+        `SELECT s.min_panels, s.max_panels, s.per_panel_rate, s.requires_negotiated_quote,
+                COALESCE(sv.config_json->>'min_visit_charge', pv.pricing_json->'planConfig'->>'min_visit_charge', '0') AS min_visit_charge
+         FROM public.solar_plan_slabs s
+         LEFT JOIN public.service_versions sv ON sv.id = s.service_version_id AND sv.service_id = $1 AND sv.status = 'published'
+         LEFT JOIN public.package_versions pv ON pv.id = s.package_version_id AND pv.status = 'published'
+           AND COALESCE(pv.pricing_json->'planConfig'->>'plan_type', '') = 'one_time'
+         WHERE s.is_active = TRUE
+           AND (sv.id IS NOT NULL OR pv.id IS NOT NULL)
+           AND $2::int >= s.min_panels
+           AND (s.max_panels IS NULL OR $2::int <= s.max_panels)
+         ORDER BY (sv.id IS NOT NULL) DESC, s.min_panels DESC
+         LIMIT 1`,
+        [svc.id, Number(asset.panel_count)]
+      ).catch(() => ({ rows: [] }));
+      const matchedSlab = slabRes.rows[0] || null;
+      if (matchedSlab) {
+        if (matchedSlab.requires_negotiated_quote) {
+          throw createHttpError(
+            `Solar site has ${asset.panel_count} panels which requires a negotiated quote before booking.`,
+            409,
+            'NEGOTIATED_QUOTE_REQUIRED'
+          );
+        }
+        const rate = Number(matchedSlab.per_panel_rate || 0);
+        const minCharge = Number(matchedSlab.min_visit_charge || 0);
+        baseAmount = Math.max(minCharge, Number(asset.panel_count) * rate);
+      }
+    }
   } else {
     baseAmount = asset.seater_type === '5_plus_seater'
       ? Number(svc.price_5_plus_seater ?? svc.price_5_seater ?? 800)

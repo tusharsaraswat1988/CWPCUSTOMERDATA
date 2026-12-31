@@ -204,9 +204,12 @@ export function NewBookingModal({
     setSolarQuotePreview(null);
     setSolarQuoteError('');
     setAddingSolarSite(false);
+    if (initialAssetType) {
+      // preserve explicit prefill
+    }
     setForm({
       customerId: initialCustomerId || '',
-      assetType: initialAssetType || 'vehicle',
+      assetType: initialAssetType || (initialFlow === 'one_time' ? '' : 'vehicle'),
       vehicleId: initialVehicleId || '',
       solarId: initialSolarId || '',
       locationId: initialLocationId || '',
@@ -265,7 +268,7 @@ export function NewBookingModal({
   const solarContractsQuery = useQuery({
     queryKey: ['customer-solar-contracts', form.customerId],
     queryFn: () => restRequest(`/api/v1/contracts?contractType=solar_amc&customerId=${encodeURIComponent(form.customerId)}`),
-    enabled: Boolean(open && form.assetType === 'solar' && form.customerId),
+    enabled: Boolean(open && flow === 'package' && form.assetType === 'solar' && form.customerId),
   });
 
   const oneTimeSlotsQuery = useQuery({
@@ -274,7 +277,7 @@ export function NewBookingModal({
       restRequest(
         `/api/v1/bookings/slots?date=${encodeURIComponent(form.startDate)}&serviceId=${encodeURIComponent(form.serviceId)}`
       ),
-    enabled: Boolean(open && flow === 'one_time' && form.assetType === 'vehicle' && form.serviceId && form.startDate),
+    enabled: Boolean(open && flow === 'one_time' && form.serviceId && form.startDate),
     staleTime: 15_000,
   });
 
@@ -338,7 +341,7 @@ export function NewBookingModal({
       services.filter((s) => {
         if (!isServiceEligible(s, { cityId: customerCityId })) return false;
         const cls = classifyService(s);
-        return cls.domain !== 'dcc' && cls.domain !== 'solar';
+        return cls.domain !== 'dcc';
       }),
     [services, customerCityId]
   );
@@ -381,7 +384,14 @@ export function NewBookingModal({
 
   const selectedPackage = vehiclePackages.find((p) => String(p.id) === String(form.packageId)) || null;
   const selectedService = oneTimeServices.find((s) => String(s.id) === String(form.serviceId)) || null;
+  const selectedServiceClass = selectedService ? classifyService(selectedService) : null;
   const selectedVehicle = vehicles.find((v) => String(v.id) === String(form.vehicleId)) || null;
+  const selectedSolar = solars.find((s) => String(s.id) === String(form.solarId)) || null;
+
+  // Effective asset type is service-driven for one_time flow
+  const effectiveAssetType = flow === 'one_time'
+    ? (selectedServiceClass ? selectedServiceClass.assetType : '')
+    : form.assetType;
 
   const packageEndDate = useMemo(() => {
     if (!selectedPackage || !form.startDate) return null;
@@ -397,8 +407,16 @@ export function NewBookingModal({
   const packagePriceDisplay = packagePriceMeta?.status === 'resolved' ? packagePriceMeta.amount : null;
 
   const servicePriceMeta = useMemo(
-    () => (selectedService ? resolveItemPricing(selectedService, { kind: 'service', vehicle: selectedVehicle }) : null),
-    [selectedService, selectedVehicle]
+    () => (
+      selectedService
+        ? resolveItemPricing(selectedService, {
+            kind: 'service',
+            vehicle: effectiveAssetType === 'vehicle' ? selectedVehicle : null,
+            solar: effectiveAssetType === 'solar' ? selectedSolar : null,
+          })
+        : null
+    ),
+    [selectedService, effectiveAssetType, selectedVehicle, selectedSolar]
   );
 
   const servicePriceDisplay = servicePriceMeta?.status === 'resolved' ? servicePriceMeta.amount : null;
@@ -485,7 +503,8 @@ export function NewBookingModal({
         body: {
           customerId: params.customerId,
           serviceId: params.serviceId,
-          vehicleId: params.vehicleId,
+          vehicleId: params.assetType === 'solar' ? undefined : params.vehicleId,
+          solarId: params.assetType === 'solar' ? params.solarId : undefined,
           locationId: params.locationId,
           scheduledDate: params.scheduledDate,
           scheduledTime: params.scheduledTime || undefined,
@@ -495,13 +514,15 @@ export function NewBookingModal({
         },
       });
     },
-    onSuccess: () => {
-      toast.success('One-time service booked successfully.');
+    onSuccess: (res) => {
+      const ref = res?.booking?.booking_code || (res?.booking?.id ? `BK-${String(res.booking.id).slice(0, 8).toUpperCase()}` : '');
+      toast.success(ref ? `One-time service booked (${ref}).` : 'One-time service booked successfully.');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
       queryClient.invalidateQueries({ queryKey: ['unified-calendar-events'] });
       queryClient.invalidateQueries({ queryKey: ['embedded-slots'] });
       queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-profile', form.customerId] });
       onBooked?.();
       onClose?.();
     },
@@ -589,6 +610,43 @@ export function NewBookingModal({
     if (!form.customerId) return setError('Please select a customer.');
     if (!form.locationId) return setError('Please select a service location.');
 
+    if (flow === 'one_time') {
+      if (!form.serviceId || !selectedService) return setError('Please select a service.');
+      const cls = classifyService(selectedService);
+      if (cls.assetType === 'solar') {
+        if (!form.solarId) return setError('Select a solar installation.');
+        oneTimeBookingMutation.mutate({
+          customerId: form.customerId,
+          assetType: 'solar',
+          solarId: form.solarId,
+          locationId: form.locationId,
+          serviceId: form.serviceId,
+          serviceCategory: 'solar',
+          scheduledDate: form.startDate || formatIstDate(),
+          scheduledTime: form.scheduledTime || null,
+          staffId: form.assignedStaffId || null,
+          notes: form.notes || undefined,
+        });
+        return;
+      }
+      if (!form.vehicleId) return setError('Please select a vehicle.');
+      const rawCat = String(selectedService?.category || '').toLowerCase();
+      const serviceCategory = rawCat.includes('detail') ? 'detailing' : 'car_wash';
+      oneTimeBookingMutation.mutate({
+        customerId: form.customerId,
+        assetType: 'vehicle',
+        vehicleId: form.vehicleId,
+        locationId: form.locationId,
+        serviceId: form.serviceId,
+        serviceCategory,
+        scheduledDate: form.startDate || formatIstDate(),
+        scheduledTime: form.scheduledTime || null,
+        staffId: form.assignedStaffId || null,
+        notes: form.notes || undefined,
+      });
+      return;
+    }
+
     if (form.assetType === 'solar') {
       if (!form.solarId) return setError('Select a solar installation.');
       if (form.solarBookingMode === 'existing_amc') {
@@ -635,43 +693,34 @@ export function NewBookingModal({
       });
       return;
     }
-
-    if (flow === 'one_time') {
-      if (!form.serviceId) return setError('Please select a service.');
-      const rawCat = String(selectedService?.category || '').toLowerCase();
-      const serviceCategory = rawCat.includes('detail') ? 'detailing' : 'car_wash';
-      oneTimeBookingMutation.mutate({
-        customerId: form.customerId,
-        vehicleId: form.vehicleId,
-        locationId: form.locationId,
-        serviceId: form.serviceId,
-        serviceCategory,
-        scheduledDate: form.startDate || formatIstDate(),
-        scheduledTime: form.scheduledTime || null,
-        staffId: form.assignedStaffId || null,
-        notes: form.notes || undefined,
-      });
-    }
   };
 
   const activeSolarContracts = (solarContractsQuery.data?.contracts || []).filter(
     (c) => ['active', 'visits_due'].includes(c.status) && Number(c.remaining_visits ?? c.planned_visits ?? 1) > 0
   );
 
-  const selectedAsset = form.assetType === 'solar' ? solars.find((s) => String(s.id) === String(form.solarId)) : selectedVehicle;
+  const selectedAsset = effectiveAssetType === 'solar' ? selectedSolar : (effectiveAssetType === 'vehicle' ? selectedVehicle : null);
   const selectedAddress = addresses.find((a) => String(a.id) === String(form.locationId));
   const selectedSolarOffering = publishedSolarOptions.find((p) => p.value === form.solarPlanTarget);
   const selectedContract = activeSolarContracts.find((c) => String(c.id) === String(form.solarContractId));
+  const isSolarOneTime = flow === 'one_time' && effectiveAssetType === 'solar';
   const selectionError = () => {
     if (!form.customerId) return 'Select a customer.';
     if (profileQuery.isLoading || !profile) return 'Customer details are unavailable. Load the customer profile before continuing.';
-    if (!selectedAsset) return form.assetType === 'solar' ? 'Select a solar installation.' : 'Select a vehicle.';
+    if (flow === 'one_time') {
+      if (!selectedService) return 'Select a service to continue.';
+      if (effectiveAssetType === 'solar' && !selectedSolar) return 'Select a solar installation.';
+      if (effectiveAssetType === 'vehicle' && !selectedVehicle) return 'Select a vehicle.';
+      if (!selectedAddress) return 'Select a service address.';
+      return '';
+    }
+    if (!selectedAsset) return effectiveAssetType === 'solar' ? 'Select a solar installation.' : 'Select a vehicle.';
     if (!selectedAddress) return 'Select a service address.';
     return '';
   };
   const scheduleError = () => {
     if (!form.startDate) return 'Select a start or appointment date.';
-    if (form.assetType === 'solar') {
+    if (flow === 'package' && form.assetType === 'solar') {
       if (form.solarBookingMode === 'existing_amc') return selectedContract ? '' : 'Select an active Solar AMC contract.';
       if (!selectedSolarOffering) return 'Select a published solar offering.';
       if (!(Number(form.solarVisitsCount) >= 1 && Number.isInteger(Number(form.solarVisitsCount)))) return 'Enter a valid visit quantity.';
@@ -680,7 +729,10 @@ export function NewBookingModal({
     }
     if (flow === 'package') return selectedPackage ? '' : 'Select a package.';
     if (!selectedService) return 'Select a service.';
-    if (!form.scheduledTime) return 'Select an available appointment time.';
+    if (isSolarOneTime && servicePriceMeta?.label?.toLowerCase().includes('custom quote')) {
+      return 'This solar installation requires a site survey / negotiated quote before confirming a one-time booking.';
+    }
+    if (!isSolarOneTime && !form.scheduledTime) return 'Select an available appointment time.';
     if (form.assignedStaffId && !eligibleOneTimeStaff.some(({ staff, onLeave, conflict }) => String(staff.id) === String(form.assignedStaffId) && !onLeave && !conflict)) return 'Choose an available staff member or leave the visit unassigned.';
     return '';
   };
@@ -691,13 +743,20 @@ export function NewBookingModal({
   };
   const reviewRows = [
     ['Customer', profile?.customer?.name || profile?.customer?.customerName || selectedCustomerSnapshot?.name || 'Selected customer'],
-    ['Asset', selectedAsset?.registration_no || selectedAsset?.site_label || (selectedAsset ? 'Solar installation' : '')],
+    ['Asset', effectiveAssetType === 'solar'
+      ? (selectedSolar ? `${selectedSolar.site_label || 'Solar Installation'} · ${formatSolarPanelsLabel(selectedSolar)}${selectedSolar.kw_load ? ` (${selectedSolar.kw_load} kW)` : ''}` : '')
+      : (selectedVehicle?.registration_no || '')],
     ['Service address', selectedAddress?.address_text || selectedAddress?.label],
-    ['Offering', form.assetType === 'solar' ? (form.solarBookingMode === 'existing_amc' ? selectedContract?.contract_number || 'Existing AMC visit' : selectedSolarOffering?.label) : selectedPackage?.name || selectedService?.name],
+    ['Offering', flow === 'package' && form.assetType === 'solar' ? (form.solarBookingMode === 'existing_amc' ? selectedContract?.contract_number || 'Existing AMC visit' : selectedSolarOffering?.label) : selectedPackage?.name || selectedService?.name],
     ['Date (IST)', form.startDate],
-    ['Appointment time', flow === 'one_time' ? form.scheduledTime : null],
-    ['Staff', form.assetType !== 'solar' ? (staffList.find((s) => String(s.id) === String(flow === 'package' ? form.assignedDccStaffId : form.assignedStaffId))?.name || 'Assign later') : null],
-    ['Catalogue estimate', form.assetType === 'solar' ? (solarQuotePreview ? formatCurrency(solarQuotePreview.totalAmount) : null) : (flow === 'package' ? packagePriceDisplay : servicePriceDisplay) != null ? formatCurrency(flow === 'package' ? packagePriceDisplay : servicePriceDisplay) : null],
+    ['Appointment time', flow === 'one_time' ? (form.scheduledTime || 'Pending scheduling') : null],
+    ['Staff', (flow === 'one_time' || form.assetType !== 'solar') ? (staffList.find((s) => String(s.id) === String(flow === 'package' ? form.assignedDccStaffId : form.assignedStaffId))?.name || 'Pending assignment') : null],
+    ['Catalogue estimate', flow === 'package' && form.assetType === 'solar'
+      ? (solarQuotePreview ? formatCurrency(solarQuotePreview.totalAmount) : null)
+      : (servicePriceMeta?.label && flow === 'one_time'
+          ? servicePriceMeta.label
+          : ((flow === 'package' ? packagePriceDisplay : servicePriceDisplay) != null ? formatCurrency(flow === 'package' ? packagePriceDisplay : servicePriceDisplay) : null))],
+    ['Payment status', flow === 'one_time' || (flow === 'package' && form.solarBookingMode !== 'existing_amc') ? 'Unpaid (due after confirmation)' : null],
   ];
 
   return (
@@ -729,20 +788,27 @@ export function NewBookingModal({
               <Button variant="secondary" onClick={onClose} disabled={isBusy}>
                 Cancel
               </Button>
-              {step < 2 ? <Button onClick={advance} icon="arrow_forward">Continue</Button> : <Button
-                type="submit"
-                form="new-booking-wizard-form"
-                variant="primary"
-                loading={isBusy}
-              >
-                {form.assetType === 'solar'
-                  ? form.solarBookingMode === 'existing_amc'
-                    ? 'Schedule AMC Visit'
-                    : 'Confirm Solar Purchase'
-                  : flow === 'package'
-                    ? 'Create Package Booking'
-                    : 'Confirm One-Time Booking'}
-              </Button>}
+              {step < 2 ? (
+                <Button key="bk-continue-btn" type="button" onClick={advance} icon="arrow_forward">
+                  Continue
+                </Button>
+              ) : (
+                <Button
+                  key="bk-confirm-btn"
+                  type="submit"
+                  form="new-booking-wizard-form"
+                  variant="primary"
+                  loading={isBusy}
+                >
+                  {flow === 'package' && form.assetType === 'solar'
+                    ? form.solarBookingMode === 'existing_amc'
+                      ? 'Schedule AMC Visit'
+                      : 'Confirm Solar Purchase'
+                    : flow === 'package'
+                      ? 'Create Package Booking'
+                      : 'Confirm One-Time Booking'}
+                </Button>
+              )}
             </div>
           </div>
         ) : (
@@ -781,7 +847,7 @@ export function NewBookingModal({
               type="button"
               onClick={() => {
                 setFlow('one_time');
-                setForm((f) => ({ ...f, frequency: 'one_time', assetType: 'vehicle' }));
+                setForm((f) => ({ ...f, frequency: 'one_time', assetType: '' }));
               }}
               className="text-left rounded-md border border-slate-200 hover:border-blue-600 bg-white hover:bg-slate-50 p-3.5 transition-colors cursor-pointer space-y-1.5"
             >
@@ -883,7 +949,11 @@ export function NewBookingModal({
       ) : (
         <form id="new-booking-wizard-form" onSubmit={handleSubmit} noValidate className="space-y-3.5 text-sm">
           <ol aria-label="Booking progress" className="grid grid-cols-3 gap-2 mb-4">
-            {['Customer & asset', 'Service & schedule', 'Review & confirm'].map((label, index) => <li key={label} aria-current={index === step ? 'step' : undefined} className={`border-t-4 pt-2 text-xs font-semibold ${index <= step ? 'border-blue-600 text-slate-900' : 'border-slate-200 text-slate-500'}`}><span className="block text-[11px] font-normal">Step {index + 1}</span>{label}</li>)}
+            {[
+              flow === 'one_time' ? 'Customer, service & asset' : 'Customer & asset',
+              flow === 'one_time' ? 'Operations & schedule' : 'Service & schedule',
+              'Review & confirm',
+            ].map((label, index) => <li key={label} aria-current={index === step ? 'step' : undefined} className={`border-t-4 pt-2 text-xs font-semibold ${index <= step ? 'border-blue-600 text-slate-900' : 'border-slate-200 text-slate-500'}`}><span className="block text-[11px] font-normal">Step {index + 1}</span>{label}</li>)}
           </ol>
           {error ? (
             <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
@@ -919,12 +989,84 @@ export function NewBookingModal({
                 const picked = customers.find((c) => String(c.id) === String(nextId)) || null;
                 setSelectedCustomerSnapshot(picked);
                 setSolarQuotePreview(null);
-                setForm((f) => ({ ...f, customerId: nextId, vehicleId: '', solarId: '', locationId: '', solarContractId: '', scheduledTime: '', assignedStaffId: '', assignedDccStaffId: '' }));
+                    setForm((f) => ({
+                  ...f,
+                  customerId: nextId,
+                  vehicleId: '',
+                  solarId: '',
+                  locationId: '',
+                  solarContractId: '',
+                  scheduledTime: '',
+                  assignedStaffId: '',
+                  assignedDccStaffId: '',
+                }));
               }}
             />
           </div>
 
-          {/* 2. Asset Type (only Package flow needs Solar AMC vs Vehicle choice) */}
+          {/* 2. For One-Time Flow: Service selector drives applicable asset dynamically */}
+          {flow === 'one_time' && form.customerId ? (
+            <div className="space-y-2">
+              {catalogueError ? (
+                <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center justify-between gap-2">
+                  <span>{catalogueError}</span>
+                  {onRetryCatalogue ? (
+                    <Button type="button" size="xs" variant="secondary" onClick={onRetryCatalogue}>
+                      Retry
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+              <Select
+                label="Individual Service"
+                required
+                value={form.serviceId}
+                options={[
+                  {
+                    value: '',
+                    label: servicesLoading
+                      ? 'Loading services…'
+                      : oneTimeServices.length
+                        ? 'Select an individual service…'
+                        : 'No active individual services available for this city',
+                  },
+                  ...oneTimeServices.map((s) => {
+                    const cls = classifyService(s);
+                    const domLabel = DOMAIN_LABELS[cls.domain] || s.category || 'Service';
+                    return {
+                      value: s.id,
+                      label: `${s.name} (${domLabel})`,
+                    };
+                  }),
+                ]}
+                onChange={(e) => {
+                  const nextSvcId = e.target.value;
+                  const nextSvc = oneTimeServices.find((s) => String(s.id) === String(nextSvcId)) || null;
+                  const nextAssetType = nextSvc ? classifyService(nextSvc).assetType : '';
+                  setSolarQuotePreview(null);
+                  setSolarQuoteError('');
+                  setError('');
+                  setForm((f) => ({
+                    ...f,
+                    serviceId: nextSvcId,
+                    assetType: nextAssetType,
+                    vehicleId: nextAssetType === 'vehicle' ? f.vehicleId : '',
+                    solarId: nextAssetType === 'solar' ? f.solarId : '',
+                    locationId: '',
+                    scheduledTime: '',
+                    assignedStaffId: '',
+                  }));
+                }}
+              />
+              {!form.serviceId ? (
+                <p className="text-[11px] text-slate-500">
+                  Select a service above to choose the applicable vehicle or solar installation.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* 2b. Asset Type (only Package flow needs Solar AMC vs Vehicle choice) */}
           {flow === 'package' ? (
             <div className="grid grid-cols-2 gap-3">
               <Select
@@ -963,10 +1105,10 @@ export function NewBookingModal({
             </div>
           ) : null}
 
-          {/* 3. Asset & Service Location */}
-          {form.customerId && profile ? (
+          {/* 3. Asset & Service Location (shown only when assetType is known) */}
+          {form.customerId && profile && (flow === 'package' || Boolean(effectiveAssetType)) ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {form.assetType === 'vehicle' ? (
+              {effectiveAssetType === 'vehicle' ? (
                 <Select
                   label="Vehicle"
                   required
@@ -1365,7 +1507,20 @@ export function NewBookingModal({
                       label: s.name,
                     })),
                   ]}
-                  onChange={(e) => setForm((f) => ({ ...f, serviceId: e.target.value, scheduledTime: '', assignedStaffId: '' }))}
+                  onChange={(e) => {
+                    const nextSvcId = e.target.value;
+                    const nextSvc = oneTimeServices.find((s) => String(s.id) === String(nextSvcId)) || null;
+                    const nextAssetType = nextSvc ? classifyService(nextSvc).assetType : '';
+                    setForm((f) => ({
+                      ...f,
+                      serviceId: nextSvcId,
+                      assetType: nextAssetType,
+                      vehicleId: nextAssetType === 'vehicle' ? f.vehicleId : '',
+                      solarId: nextAssetType === 'solar' ? f.solarId : '',
+                      scheduledTime: '',
+                      assignedStaffId: '',
+                    }));
+                  }}
                 />
                 <DatePicker
                   label="Operational Date (IST)"
@@ -1385,12 +1540,18 @@ export function NewBookingModal({
                     })()}
                     {selectedService.duration_minutes ? ` · ${selectedService.duration_minutes} min` : ' · Duration not configured'}
                   </span>
-                  {servicePriceMeta?.status === 'resolved' ? (
-                    <span className="font-bold text-emerald-900 tabular-nums">
+                  {servicePriceMeta?.label ? (
+                    <span className={`font-bold tabular-nums ${servicePriceMeta.status === 'resolved' ? 'text-emerald-900' : 'text-amber-800'}`}>
                       {servicePriceMeta.label}
                     </span>
                   ) : null}
                 </div>
+              ) : null}
+
+              {isSolarOneTime ? (
+                <p className="text-[11px] text-slate-600 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                  Time slot is optional for solar cleaning. Leaving it blank saves the booking as <strong>Pending scheduling</strong>.
+                </p>
               ) : null}
 
               {/* Real Embedded Slot Picker */}

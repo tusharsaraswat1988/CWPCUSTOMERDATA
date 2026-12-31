@@ -316,10 +316,50 @@ export function resolveItemPricing(
   if (isSolar) {
     const solarInfo = resolveSolarPanelInfo(solar);
     const panels = solarInfo.panelCount;
+    const itemSlabs = Array.isArray(item.solar_slabs)
+      ? item.solar_slabs.filter((s) => s.is_active !== false).slice().sort((a, b) => Number(a.min_panels) - Number(b.min_panels))
+      : [];
     const activeTiers = (solarTiers || [])
       .filter((t) => t.is_active !== false)
       .slice()
       .sort((a, b) => Number(a.min_panels) - Number(b.min_panels));
+
+    const pubVer = (Array.isArray(item.versions) ? item.versions : []).find(
+      (v) => String(v?.status || '').toLowerCase() === 'published'
+    );
+    const verMinCharge = toPositiveNum(
+      pubVer?.pricing_json?.planConfig?.min_visit_charge ?? pubVer?.config_json?.min_visit_charge
+    ) || 0;
+
+    if (Number.isInteger(panels) && panels > 0 && itemSlabs.length > 0) {
+      const matchedSlab =
+        itemSlabs.find((s) => {
+          const minP = Number(s.min_panels);
+          const maxP = s.max_panels != null ? Number(s.max_panels) : Infinity;
+          return panels >= minP && panels <= maxP;
+        }) || itemSlabs[itemSlabs.length - 1];
+      if (matchedSlab?.requires_negotiated_quote) {
+        return {
+          status: 'quote_required',
+          amount: null,
+          isEstimated: solarInfo.isEstimated,
+          panelCount: panels,
+          label: `Site survey / custom quote (${panels} panels)`,
+        };
+      }
+      const rate = toPositiveNum(matchedSlab?.per_panel_rate);
+      if (rate !== null) {
+        const perVisit = Math.max(panels * rate, verMinCharge);
+        const panelText = solarInfo.isEstimated ? `~${panels} panels est.` : `${panels} panels`;
+        return {
+          status: 'resolved',
+          amount: perVisit,
+          isEstimated: solarInfo.isEstimated,
+          panelCount: panels,
+          label: `${formatInr(perVisit)} / visit (${panelText})`,
+        };
+      }
+    }
 
     if (Number.isInteger(panels) && panels > 0 && activeTiers.length > 0) {
       const matched =
@@ -349,8 +389,9 @@ export function resolveItemPricing(
       return { status: 'resolved', amount: base, label: formatInr(base) };
     }
 
-    if (activeTiers.length > 0) {
-      const minRate = Math.min(...activeTiers.map((t) => Number(t.per_panel_rate)).filter((n) => Number.isFinite(n) && n > 0));
+    const rateSource = itemSlabs.length > 0 ? itemSlabs : activeTiers;
+    if (rateSource.length > 0) {
+      const minRate = Math.min(...rateSource.map((t) => Number(t.per_panel_rate)).filter((n) => Number.isFinite(n) && n > 0));
       if (Number.isFinite(minRate) && minRate > 0) {
         return {
           status: 'needs_asset',

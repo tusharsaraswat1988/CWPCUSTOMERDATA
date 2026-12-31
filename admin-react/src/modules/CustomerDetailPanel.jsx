@@ -69,7 +69,7 @@ function fmtMoney(val) {
 
 function safeIsoDay(val) {
   if (!val) return '';
-  return String(val).slice(0, 10);
+  return toIstYmd(val) || String(val).slice(0, 10);
 }
 
 /**
@@ -122,7 +122,7 @@ export function CustomerDetailPanel({
     saving: false,
     error: '',
   });
-  const [solarModal, setSolarModal] = useState({ open: false, editing: null, locationId: '', panelCount: '', kwLoad: '', notes: '', saving: false, error: '' });
+  const [solarModal, setSolarModal] = useState({ open: false, editing: null, locationId: '', siteLabel: '', panelCount: '', kwLoad: '', notes: '', saving: false, error: '' });
   const [deleteConfirm, setDeleteConfirm] = useState({ open: false, kind: '', item: null, deleting: false, error: '' });
   const [assignEntModal, setAssignEntModal] = useState({ open: false, account: null });
   const [ledgerModal, setLedgerModal] = useState({ open: false, account: null, loading: false, entries: [], error: '' });
@@ -244,6 +244,7 @@ export function CustomerDetailPanel({
   const solars = useMemo(() => (Array.isArray(profile?.solarInstallations) ? profile.solarInstallations : []), [profile?.solarInstallations]);
   const bookings = useMemo(() => (Array.isArray(profile?.bookings) ? profile.bookings : []), [profile?.bookings]);
   const serviceJobs = useMemo(() => (Array.isArray(profile?.serviceJobs) ? profile.serviceJobs : []), [profile?.serviceJobs]);
+  const workOccurrences = useMemo(() => (Array.isArray(profile?.workOccurrences) ? profile.workOccurrences : []), [profile?.workOccurrences]);
   const contracts = contractData.loaded ? contractData.contracts : (Array.isArray(profile?.contracts) ? profile.contracts : []);
 
   const primaryAddress = addresses.find((a) => a.is_primary) || addresses[0] || null;
@@ -273,14 +274,31 @@ export function CustomerDetailPanel({
     [contracts]
   );
 
+  const allScheduledVisits = useMemo(() => {
+    const sjRows = serviceJobs.map((j) => ({
+      ...j,
+      _kind: 'service_job',
+      _statusNorm: String(j.status || '').toLowerCase(),
+      _title: j.service_name_snapshot || j.service_name || j.service_type || 'Service Visit',
+    }));
+    const woRows = workOccurrences.map((wo) => ({
+      ...wo,
+      _kind: 'solar_visit',
+      status: wo.work_status || 'unassigned',
+      _statusNorm: String(wo.work_status || 'unassigned').toLowerCase(),
+      _title: `${wo.package_name || 'Solar AMC'} — Visit #${wo.contract_visit_number || 1}`,
+    }));
+    return [...sjRows, ...woRows];
+  }, [serviceJobs, workOccurrences]);
+
   const openServiceJobs = useMemo(
     () =>
-      serviceJobs.filter((j) =>
-        ['pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress'].includes(
-          String(j.status || '').toLowerCase()
+      allScheduledVisits.filter((j) =>
+        ['pending', 'requested', 'booked', 'assigned', 'unassigned', 'rescheduled', 'scheduled', 'enrolled', 'in_progress'].includes(
+          j._statusNorm
         )
       ),
-    [serviceJobs]
+    [allScheduledVisits]
   );
 
   const hasAddress = addresses.length > 0;
@@ -302,24 +320,20 @@ export function CustomerDetailPanel({
       else if (b.service_category === 'detailing') set.add('Detailing');
       else if (b.service_category === 'car_wash') set.add('Car Washing');
     }
-    if (solars.length > 0) set.add('Solar Panel Cleaning');
+    for (const c of activeContracts) {
+      if (c.contract_type === 'solar_amc') set.add('Solar AMC');
+      else if (c.contract_type === 'dcc') set.add('Daily Car Cleaning');
+    }
     return Array.from(set);
-  }, [customerSummary?.serviceCategory, activeBookings, solars.length]);
+  }, [customerSummary?.serviceCategory, activeBookings, activeContracts]);
 
-  // Real next scheduled service (NEVER fabricated)
+  // Real next scheduled service across both service_jobs and Solar AMC work_occurrences (NEVER fabricated)
   const todayIst = getTodayIstYmd();
   const nextScheduledJob = useMemo(() => {
-    return serviceJobs
-      .filter(
-        (j) =>
-          ['pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress'].includes(
-            String(j.status || '').toLowerCase()
-          ) &&
-          j.scheduled_date &&
-          safeIsoDay(j.scheduled_date) >= todayIst
-      )
+    return openServiceJobs
+      .filter((j) => j.scheduled_date && safeIsoDay(j.scheduled_date) >= todayIst)
       .sort((a, b) => safeIsoDay(a.scheduled_date).localeCompare(safeIsoDay(b.scheduled_date)) || String(a.scheduled_time || '23:59').localeCompare(String(b.scheduled_time || '23:59')))[0] || null;
-  }, [serviceJobs, todayIst]);
+  }, [openServiceJobs, todayIst]);
 
   // Authoritative progress rows ONLY when backend provides real total & consumed/remaining
   const authoritativeProgress = useMemo(() => {
@@ -360,13 +374,13 @@ export function CustomerDetailPanel({
   // Recent Activity feed strictly from real backend sources (IST)
   const recentActivity = useMemo(() => {
     const items = [];
-    for (const j of serviceJobs.slice(0, 6)) {
+    for (const j of allScheduledVisits.slice(0, 6)) {
       const outcome = normalizeServiceOutcome(j.status);
       items.push({
-        id: `job-${j.id}`,
+        id: `${j._kind}-${j.id}`,
         ts: j.completed_at || j.verified_at || j.updated_at || j.scheduled_date || j.created_at,
-        label: `${outcome.label}: ${j.service_name_snapshot || j.service_name || j.service_type || 'Service Visit'}`,
-        meta: j.assigned_staff_name || j.staff_name || '',
+        label: `${outcome.label}: ${j._title}`,
+        meta: j.assigned_staff_name || j.staff_name || (j.assigned_staff_id ? 'Assigned' : 'Unassigned'),
         tone: outcome.tone,
       });
     }
@@ -374,8 +388,8 @@ export function CustomerDetailPanel({
       items.push({
         id: `bk-${b.id}`,
         ts: b.created_at || b.start_date,
-        label: `Booking: ${b.package_name || b.service_type || b.booking_mode || 'Service Booking'}`,
-        meta: b.registration_no ? `Vehicle ${b.registration_no}` : '',
+        label: `Booking: ${b.package_name || b.service_name || b.service_type || b.booking_mode || 'Service Booking'}`,
+        meta: b.registration_no ? `Vehicle ${b.registration_no}` : (b.panel_count ? `Solar (${b.panel_count} panels)` : ''),
         tone: statusToneFor(b.status),
       });
     }
@@ -392,7 +406,7 @@ export function CustomerDetailPanel({
       .filter((it) => it.ts)
       .sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime())
       .slice(0, 10);
-  }, [serviceJobs, bookings, auditData.logs]);
+  }, [allScheduledVisits, bookings, auditData.logs]);
 
   const groupedPackages = groupEntitlementsByPackage(entitlementData.entitlements);
   const purchaseSections = [
@@ -403,16 +417,16 @@ export function CustomerDetailPanel({
     { key: 'other', title: 'Other purchased services', matches: (ea) => !['dcc_daily','wash_credit','detailing_visit','addon_credit','solar_visit'].includes(getEntitlementKindMeta(ea).key) },
   ].map((section) => ({ ...section, purchases: groupedPackages.flatMap((pkg) => { const items = pkg.items.filter(section.matches); return items.length ? [{...pkg, items, key: section.key + '-' + pkg.key}] : []; }) })).filter((section) => section.purchases.length);
 
-  const overdueVisits = openServiceJobs.filter(j => j.scheduled_date && safeIsoDay(j.scheduled_date) < todayIst && String(j.status).toLowerCase() !== 'in_progress');
-  const unassignedVisits = openServiceJobs.filter(j => !j.assigned_staff_id && !j.assigned_staff_name && !j.staff_name && ['pending','requested','booked','scheduled'].includes(String(j.status).toLowerCase()));
+  const overdueVisits = openServiceJobs.filter(j => j.scheduled_date && safeIsoDay(j.scheduled_date) < todayIst && j._statusNorm !== 'in_progress');
+  const unassignedVisits = openServiceJobs.filter(j => !j.assigned_staff_id && !j.assigned_staff_name && !j.staff_name && ['pending','requested','booked','scheduled','unassigned'].includes(j._statusNorm));
   const expiringBookings = activeBookings.filter(b => b.end_date && safeIsoDay(b.end_date) >= todayIst && (Date.parse(safeIsoDay(b.end_date)) - Date.parse(todayIst)) / 86400000 <= 7);
 
   const tabs = [
     { id: 'overview', label: 'Overview', icon: 'person' },
     { id: 'assets', label: 'Assets', icon: 'directions_car', badge: totalAssets || null },
     { id: 'locations', label: 'Locations', icon: 'location_on', badge: addresses.length || null },
-    { id: 'plans', label: 'Service purchases', icon: 'loyalty', badge: groupedPackages.length || null },
-    { id: 'history', label: 'Bookings & visits', icon: 'history', badge: (bookings.length + serviceJobs.length) || null },
+    { id: 'plans', label: 'Service purchases', icon: 'loyalty', badge: (groupedPackages.length + activeContracts.length) || null },
+    { id: 'history', label: 'Bookings & visits', icon: 'history', badge: (bookings.length + allScheduledVisits.length) || null },
     ...(canViewFinance ? [{ id: 'financial', label: 'Financials', icon: 'account_balance_wallet' }] : []),
     { id: 'audit', label: 'Audit', icon: 'fact_check' },
   ];
@@ -488,12 +502,13 @@ export function CustomerDetailPanel({
   // Solar Save
   const openAddSolar = () => {
     const defaultLoc = primaryAddress?.id || '';
-    setSolarModal({ open: true, editing: null, locationId: defaultLoc, panelCount: '', kwLoad: '', notes: '', saving: false, error: '' });
+    setSolarModal({ open: true, editing: null, locationId: defaultLoc, siteLabel: '', panelCount: '', kwLoad: '', notes: '', saving: false, error: '' });
   };
   const openEditSolar = (s) => setSolarModal({
     open: true,
     editing: s,
     locationId: s.location_id || primaryAddress?.id || '',
+    siteLabel: s.site_label || '',
     panelCount: String(s.panel_count || ''),
     kwLoad: s.kw_load !== null && s.kw_load !== undefined ? String(s.kw_load) : '',
     notes: s.notes || '',
@@ -543,6 +558,7 @@ export function CustomerDetailPanel({
             id: solarModal.editing?.id || undefined,
             customerId,
             locationId: solarModal.locationId,
+            siteLabel: solarModal.siteLabel.trim() || null,
             panelCount: pInfo.panelCount,
             kwLoad: pInfo.kwLoad,
             notes: finalNotes || null,
@@ -802,7 +818,7 @@ export function CustomerDetailPanel({
               <div className="space-y-4">
                 {/* Management overview: only recorded operational evidence */}
                 <section aria-label="Management overview" className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">Next service</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('history')}>Bookings & visits</Button></div>{nextScheduledJob ? <><p className="text-lg font-semibold text-slate-900">{nextScheduledJob.service_name_snapshot || nextScheduledJob.service_name || nextScheduledJob.service_type || 'Service visit'}</p><p className="text-sm text-slate-700">{fmtDate(nextScheduledJob.scheduled_date)} {nextScheduledJob.scheduled_time || ''}</p><p className="text-xs text-slate-600">Staff: {nextScheduledJob.assigned_staff_name || nextScheduledJob.staff_name || (nextScheduledJob.assigned_staff_id ? 'Assigned' : 'Not recorded')}</p></> : <p className="text-sm text-slate-600">No upcoming dated visit recorded.</p>}</div>
+                  <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">Next service</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('history')}>Bookings & visits</Button></div>{nextScheduledJob ? <><p className="text-lg font-semibold text-slate-900">{nextScheduledJob._title}</p><p className="text-sm text-slate-700">{fmtDate(nextScheduledJob.scheduled_date)} {nextScheduledJob.scheduled_time || ''}</p><p className="text-xs text-slate-600">Staff: {nextScheduledJob.assigned_staff_name || nextScheduledJob.staff_name || (nextScheduledJob.assigned_staff_id ? 'Assigned' : 'Pending assignment')}</p></> : <p className="text-sm text-slate-600">No upcoming dated visit recorded.</p>}</div>
                   <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2">
                     <h3 className="text-sm font-semibold">Attention required</h3>
                     <div className="space-y-1.5">
@@ -841,12 +857,12 @@ export function CustomerDetailPanel({
                       </div>
                     )}
                   </div>
-                  <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Active bookings & contracts</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('plans')}>Service purchases</Button></div>{activeBookings.length + activeContracts.length === 0 ? <p className="text-xs text-slate-600">No active bookings or contracts recorded.</p> : <ul className="space-y-2">{activeBookings.slice(0,4).map(b => <li key={'b'+b.id} className="flex justify-between gap-2 text-sm"><span>{b.package_name || b.service_type || 'Booking'}</span><span className="text-xs text-slate-600">{b.end_date ? fmtDate(b.end_date) : 'Active'}</span></li>)}{activeContracts.slice(0,4).map(c => <li key={'c'+c.id} className="text-sm">{c.contract_number || c.contract_type || 'Active contract'}</li>)}</ul>}</div>
-                  {canViewFinance && <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Financial position</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('financial')}>Financials</Button></div>{financeData.loading ? <p className="text-xs">Loading balance...</p> : financeData.error || financeData.summary?.totalOutstanding == null ? <p className="text-xs text-slate-600">Balance unavailable</p> : <><p className="text-xs text-slate-600">Outstanding</p><p className="text-xl font-semibold tabular-nums">{fmtMoney(financeData.summary.totalOutstanding)}</p></>}</div>}
+                  <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Active bookings & contracts</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('plans')}>Service purchases</Button></div>{activeBookings.length + activeContracts.length === 0 ? <p className="text-xs text-slate-600">No active bookings or contracts recorded.</p> : <ul className="space-y-2">{activeBookings.slice(0,4).map(b => <li key={'b'+b.id} className="flex justify-between gap-2 text-sm"><span>{b.package_name || b.service_name || b.service_type || 'Booking'}</span><span className="text-xs text-slate-600">{b.end_date ? fmtDate(b.end_date) : 'Active'}</span></li>)}{activeContracts.slice(0,4).map(c => <li key={'c'+c.id} className="text-sm">{c.contract_number || c.contract_type || 'Active contract'}</li>)}</ul>}</div>
+                  {canViewFinance && <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Financial position</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('financial')}>Financials</Button></div>{financeData.loading ? <p className="text-xs text-slate-500">Loading balance...</p> : financeData.error ? <div role="alert" className="text-xs text-rose-700 space-y-1"><p>Unable to load balance: {financeData.error}</p><Button size="xs" variant="secondary" onClick={() => setFinanceData((p) => ({ ...p, loaded: false }))}>Retry</Button></div> : financeData.summary?.totalOutstanding == null ? <p className="text-xs text-slate-600">Balance unavailable</p> : <><p className="text-xs text-slate-600">Outstanding</p><p className="text-xl font-semibold tabular-nums">{fmtMoney(financeData.summary.totalOutstanding)}</p></>}</div>}
                 </section>
                 {/* Customer summary: one destination per entity */}
                 <section aria-label="Customer records" className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {[{label:'Vehicles',count:vehicles.length,tab:'assets'},{label:'Solar installations',count:solars.length,tab:'assets'},{label:'Service purchases',count:groupedPackages.length,tab:'plans'},{label:'Locations',count:addresses.length,tab:'locations'}].map(item => (
+                  {[{label:'Vehicles',count:vehicles.length,tab:'assets'},{label:'Solar installations',count:solars.length,tab:'assets'},{label:'Service purchases',count:groupedPackages.length + activeContracts.length,tab:'plans'},{label:'Locations',count:addresses.length,tab:'locations'}].map(item => (
                     <button key={item.label} type="button" onClick={() => setActiveTab(item.tab)} className="cwp-metric-link rounded-lg border border-slate-200 bg-white px-3 py-3 text-left hover:border-blue-400 focus-visible:outline-2 focus-visible:outline-blue-600">
                       <span className="block text-xs font-medium text-slate-600">{item.label}</span>
                       <span className="flex items-center justify-between gap-2"><strong className="text-xl font-semibold tabular-nums text-slate-900">{item.count}</strong><AppIcon name="chevron_right" size={16} /></span>
@@ -1061,6 +1077,7 @@ export function CustomerDetailPanel({
                           <div key={s.id} className="cwp-surface rounded-lg border border-amber-200/80 bg-amber-50/30 px-3 py-2.5 flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
+                                {s.site_label && <span className="text-xs font-semibold text-amber-900">{s.site_label} ·</span>}
                                 <span className="text-xs font-bold text-slate-900">{formatSolarPanelsLabel(s)}</span>
                                 {s.kw_load && <StatusBadge label={`${s.kw_load} kW`} tone="warning" />}
                                 <StatusBadge label={s.is_active === false ? 'Inactive' : 'Active'} tone={s.is_active === false ? 'danger' : 'success'} />
@@ -1251,36 +1268,70 @@ export function CustomerDetailPanel({
                     <p className="text-slate-500">No bookings recorded.</p>
                   ) : (
                     <div className="space-y-2">
-                      {bookings.map((b) => (
-                        <div key={b.id} className="rounded-lg border border-slate-200 p-2.5 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="font-semibold text-slate-900 truncate">{b.package_name || b.service_type || b.booking_mode || 'Booking'}</p>
-                            <p className="text-[11px] text-slate-500">
-                              {fmtDate(b.start_date || b.booking_date || b.created_at)}
-                              {b.registration_no ? ` · ${b.registration_no}` : ''}
-                            </p>
+                      {bookings.map((b) => {
+                        const bkRef = b.booking_code || (b.id ? `BK-${String(b.id).slice(0, 8).toUpperCase()}` : '');
+                        const isSolar = b.asset_type === 'solar';
+                        const linkedJobs = allScheduledVisits.filter((j) => String(j.booking_id || '') === String(b.id));
+                        const hasTimedVisit = linkedJobs.some((j) => Boolean(j.scheduled_time));
+                        const isDcc = b.resolved_category === 'dcc' || b.frequency === 'daily' || b.frequency === 'alternate';
+                        const needsScheduling = b.status === 'active' && !isDcc && !hasTimedVisit && !b.package_id;
+                        const needsAssignment = b.status === 'active' && !b.assigned_dcc_staff_id && !linkedJobs.some((j) => Boolean(j.assigned_staff_id));
+                        return (
+                          <div key={b.id} className="rounded-lg border border-slate-200 bg-white p-2.5 flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="font-semibold text-slate-900 truncate">
+                                  {b.package_name || b.service_name || b.service_type || b.booking_mode || 'Booking'}
+                                </p>
+                                {bkRef && <span className="text-[10px] font-mono text-slate-500 bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5">{bkRef}</span>}
+                              </div>
+                              <p className="text-[11px] text-slate-500">
+                                {fmtDate(b.start_date || b.booking_date || b.created_at)}
+                                {isSolar
+                                  ? (b.panel_count ? ` · Solar (${b.panel_count} panels)` : ' · Solar')
+                                  : (b.registration_no ? ` · ${b.registration_no}` : '')}
+                                {b.total_amount != null && Number(b.total_amount) > 0 ? ` · ${fmtMoney(b.total_amount)}` : ''}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                {needsScheduling && <StatusBadge label="Pending scheduling" tone="warning" />}
+                                {needsAssignment && <StatusBadge label="Pending assignment" tone="neutral" />}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                              <StatusBadge label={b.status || 'active'} tone={statusToneFor(b.status)} />
+                              {canBook && b.id && (
+                                <Button size="xs" variant="secondary" onClick={() => navigate(`/bookings?bookingId=${encodeURIComponent(b.id)}`)}>
+                                  Manage booking
+                                </Button>
+                              )}
+                            </div>
                           </div>
-                          <div className="flex flex-wrap items-center justify-end gap-2"><StatusBadge label={b.status || 'active'} tone={statusToneFor(b.status)} />{canBook && b.id && <Button size="xs" variant="secondary" onClick={() => navigate(`/bookings?bookingId=${encodeURIComponent(b.id)}`)}>Manage booking</Button>}</div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </section>
                 <section className="space-y-2">
-                  <h3 className="text-sm font-semibold text-slate-800">Service appointments & job history ({serviceJobs.length})</h3>
-                  {serviceJobs.length === 0 ? (
+                  <h3 className="text-sm font-semibold text-slate-800">Service appointments &amp; job history ({allScheduledVisits.length})</h3>
+                  {allScheduledVisits.length === 0 ? (
                     <p className="text-slate-500">No service visits logged.</p>
                   ) : (
                     <div className="space-y-2">
-                      {serviceJobs.map((j) => {
+                      {allScheduledVisits.map((j) => {
                         const st = normalizeServiceOutcome(j.status);
                         return (
-                          <div key={j.id} className="rounded-lg border border-slate-200 p-2.5 flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="font-semibold text-slate-900 truncate">{j.service_name_snapshot || j.service_name || j.service_type || 'Service Visit'}</p>
+                          <div key={`${j._kind}-${j.id}`} className="rounded-lg border border-slate-200 bg-white p-2.5 flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="font-semibold text-slate-900 truncate">{j._title}</p>
+                                {j._kind === 'solar_visit' && <StatusBadge label="Solar AMC Visit" tone="info" />}
+                                {!j.scheduled_time && j._kind === 'service_job' && <StatusBadge label="Pending slot" tone="warning" />}
+                              </div>
                               <p className="text-[11px] text-slate-500">
                                 {fmtDate(j.scheduled_date || j.created_at)}
-                                {j.assigned_staff_name || j.staff_name ? ` · ${j.assigned_staff_name || j.staff_name}` : ''}
+                                {j.scheduled_time ? ` · ${String(j.scheduled_time).slice(0, 5)}` : ''}
+                                {j.assigned_staff_name || j.staff_name ? ` · ${j.assigned_staff_name || j.staff_name}` : ' · Unassigned'}
+                                {j.contract_number ? ` · ${j.contract_number}` : ''}
                               </p>
                             </div>
                             <StatusBadge label={st.label} tone={st.tone} />
@@ -1438,6 +1489,16 @@ export function CustomerDetailPanel({
                 </option>
               ))}
             </select>
+          </div>
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-700">Site Label (optional)</label>
+            <input
+              type="text"
+              placeholder="e.g. Rooftop Main, Shed B"
+              value={solarModal.siteLabel}
+              onChange={(e) => setSolarModal((p) => ({ ...p, siteLabel: e.target.value }))}
+              className="w-full h-9 rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900"
+            />
           </div>
           {(() => {
             const pInfo = resolveSolarPanelInfo({ panelCount: solarModal.panelCount, kwLoad: solarModal.kwLoad });

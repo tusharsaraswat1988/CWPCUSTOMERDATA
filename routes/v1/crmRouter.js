@@ -339,6 +339,41 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     return sendSuccess(res, matchRes);
   }
 
+  // POST /api/v1/crm/customers/onboard (Canonical atomic onboarding orchestration)
+  if (method === 'POST' && subPath === '/customers/onboard') {
+    orgScopeService.assertPermission(scope, 'crm.customers.write');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const requestedItems = Array.isArray(body.items) ? body.items : [];
+    const profileOnly = Boolean(body.profileOnly || requestedItems.length === 0);
+    if (!profileOnly && requestedItems.length > 0) {
+      orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    }
+    const onboardingService = deps.customerOnboardingService || require('../../services/customerOnboardingService');
+    const result = await onboardingService.onboardCustomerWithServices(body, {
+      actor: actorName,
+      scope,
+    });
+    deps.invalidateLiveCustomersCache?.();
+    const statusCode = result.customerCreated ? 201 : 200;
+    return sendSuccess(res, result, statusCode);
+  }
+
+  // POST /api/v1/crm/customers/:id/onboard-items (Safe retry of failed/incomplete onboarding items only)
+  const onboardItemsMatch = subPath.match(/^\/customers\/([^/]+)\/onboard-items$/);
+  if (method === 'POST' && onboardItemsMatch) {
+    const custId = decodeURIComponent(onboardItemsMatch[1]);
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    await assertTargetCustomerScope(scope, 'ops.bookings.manage', custId, repos);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const onboardingService = deps.customerOnboardingService || require('../../services/customerOnboardingService');
+    const result = await onboardingService.onboardItemsForExistingCustomer(custId, body, {
+      actor: actorName,
+      scope,
+    });
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, result, 200);
+  }
+
   // POST /api/v1/crm/customers
   if (method === 'POST' && subPath === '/customers') {
     const raw = await readJsonBody(req);
@@ -452,15 +487,35 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     await assertTargetCustomerScope(scope, 'crm.customers.read', customer.id, repos);
     const tblFlagsRes = await db.query(
       `SELECT (to_regclass('public.entitlement_accounts') IS NOT NULL) AS ent_ready,
-              (to_regclass('public.contracts') IS NOT NULL) AS contracts_ready`
+              (to_regclass('public.contracts') IS NOT NULL) AS contracts_ready,
+              (to_regclass('public.work_occurrences') IS NOT NULL) AS wo_ready`
     ).catch(() => ({ rows: [{}] }));
     const tblFlags = tblFlagsRes.rows[0] || {};
-    const [addresses, vehicles, solarInstallations, bookings, serviceJobs, consumables, contracts, entitlements] = await Promise.all([
+    const [addresses, vehicles, solarInstallations, bookings, serviceJobs, workOccurrences, consumables, contracts, entitlements] = await Promise.all([
       repos.serviceLocations.findByCustomerId(customer.id),
       repos.vehicles.findByCustomerId(customer.id),
       repos.solarInstallations.findByCustomerId(customer.id),
       repos.bookings.findAll({ customerId: customer.id }),
       repos.serviceJobs.findByCustomerId(customer.id),
+      tblFlags.wo_ready
+        ? db.query(
+            `SELECT wo.*,
+                    c.contract_number,
+                    c.contract_type,
+                    p.name AS package_name,
+                    st.name AS assigned_staff_name,
+                    si.site_label,
+                    si.panel_count
+             FROM public.work_occurrences wo
+             LEFT JOIN public.contracts c ON c.id = wo.contract_id
+             LEFT JOIN public.packages p ON p.id = c.package_id
+             LEFT JOIN public.staff st ON st.id = wo.assigned_staff_id
+             LEFT JOIN public.solar_installations si ON si.id = wo.solar_installation_id
+             WHERE wo.customer_id = $1
+             ORDER BY wo.scheduled_date ASC, wo.contract_visit_number ASC NULLS LAST`,
+            [customer.id]
+          ).then((r) => r.rows).catch(() => [])
+        : Promise.resolve([]),
       repos.bookingConsumables ? repos.bookingConsumables.findByCustomerId(customer.id).catch(() => []) : Promise.resolve([]),
       tblFlags.contracts_ready
         ? db.query('SELECT * FROM public.contracts WHERE customer_id = $1 ORDER BY created_at DESC', [customer.id]).then((r) => r.rows).catch(() => [])
@@ -490,6 +545,7 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
         solarInstallations,
         bookings,
         serviceJobs,
+        workOccurrences,
         consumables,
         contracts,
         entitlements
@@ -862,6 +918,7 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     if (solarId) {
       solarInstallation = await repos.solarInstallations.updateSolarInstallation(solarId, {
         locationId: loc.id,
+        siteLabel: d.siteLabel !== undefined ? d.siteLabel : d.site_label,
         panelCount,
         kwLoad: d.kwLoad ?? d.kw_load ?? d.capacityKw ?? d.capacity_kw,
         notes: d.notes
@@ -871,6 +928,7 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
       solarInstallation = await repos.solarInstallations.createSolarInstallation({
         customerId: cust.id,
         locationId: loc.id,
+        siteLabel: d.siteLabel ?? d.site_label ?? null,
         panelCount,
         kwLoad: d.kwLoad ?? d.kw_load ?? d.capacityKw ?? d.capacity_kw ?? null,
         notes: d.notes || null

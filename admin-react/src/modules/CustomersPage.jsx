@@ -336,11 +336,16 @@ export default function CustomersPage() {
     setSortDir(nextDir);
   };
 
-  const handleSavedCustomer = async (savedId, { mode, customerName, openBooking = false, bookingHandoffItems = [] }) => {
+  const handleSavedCustomer = async (savedId, { mode, customerName, openBooking = false, bookingHandoffItems = [], onboarded = false, openCustomer360 = true }) => {
     setFormDialog({ open: false, mode: 'create', customer: null });
-    toast.success(mode === 'edit' ? `Updated ${customerName}` : `Created customer ${customerName}`);
+    if (onboarded) {
+      toast.success(`Onboarded ${customerName}`);
+      setBookingRefreshVersion((v) => v + 1);
+    } else {
+      toast.success(mode === 'edit' ? `Updated ${customerName}` : `Created customer ${customerName}`);
+    }
     const freshList = await loadDirectory();
-    if (savedId) {
+    if (savedId && openCustomer360) {
       const match = Array.isArray(freshList) ? freshList.find((c) => String(c.id) === String(savedId)) : null;
       setSelectedCustomer(match || { id: savedId, customerName });
     }

@@ -518,9 +518,9 @@ async function deleteSolarInstallationGuarded(solarId, { customerId = null, scop
 
     const depRes = await client.query(
       `SELECT
-         (SELECT count(*)::int FROM public.bookings WHERE solar_installation_id = $1 AND status <> 'cancelled') AS active_bookings,
-         (SELECT count(*)::int FROM public.service_jobs WHERE solar_installation_id = $1 AND deleted_at IS NULL) AS service_jobs,
-         (SELECT count(*)::int FROM public.payments p JOIN public.bookings b ON b.id = p.booking_id WHERE b.solar_installation_id = $1) AS linked_payments`,
+         (SELECT count(*)::int FROM public.bookings WHERE solar_id = $1 AND status <> 'cancelled') AS active_bookings,
+         (SELECT count(*)::int FROM public.service_jobs WHERE solar_id = $1 AND deleted_at IS NULL) AS service_jobs,
+         (SELECT count(*)::int FROM public.payments p JOIN public.bookings b ON b.id = p.booking_id WHERE b.solar_id = $1) AS linked_payments`,
       [solar.id]
     );
     const depsCount = depRes.rows[0] || {};

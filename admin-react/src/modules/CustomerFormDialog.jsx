@@ -172,6 +172,9 @@ export function CustomerFormDialog({
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [createdCustomerId, setCreatedCustomerId] = useState(null);
   const [createdPrimaryLocationId, setCreatedPrimaryLocationId] = useState(null);
+  const [onboardingKey, setOnboardingKey] = useState('');
+  const [onboardingResult, setOnboardingResult] = useState(null);
+  const [retryingFailed, setRetryingFailed] = useState(false);
 
   // Reset / Initialize
   useEffect(() => {
@@ -205,6 +208,13 @@ export function CustomerFormDialog({
     setSolars([]);
     setCreatedCustomerId(null);
     setCreatedPrimaryLocationId(null);
+    setOnboardingResult(null);
+    setRetryingFailed(false);
+    setOnboardingKey(
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `onb-${crypto.randomUUID()}`
+        : `onb-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    );
 
     if (isEdit && initialCustomer) {
       setName(initialCustomer.customerName || initialCustomer.name || '');
@@ -523,7 +533,16 @@ export function CustomerFormDialog({
   };
 
   const handleRequestClose = () => {
-    if (submitting) return;
+    if (submitting || retryingFailed) return;
+    if (onboardingResult?.customerId) {
+      onSaved?.(onboardingResult.customerId, {
+        mode: 'create',
+        customerName: onboardingResult.customer?.name || name.trim(),
+        onboarded: true,
+        openCustomer360: true,
+      });
+      return;
+    }
     if (isDirty && !confirmDiscard) {
       setConfirmDiscard(true);
       return;
@@ -671,54 +690,44 @@ export function CustomerFormDialog({
     [eligibleSolarStaff, solarStaffId]
   );
 
-  const buildBookingHandoffItems = (locationId, createdVehicles = [], createdSolars = []) => {
+  const buildOnboardingPayloadItems = () => {
     const items = [];
-    const resolveCreatedVehicleId = (key) => {
-      const assoc = getAssociatedVehicle(key);
-      if (!assoc || createdVehicles.length === 0) return createdVehicles[0]?.id || '';
-      const cleanReg = assoc.platePending ? '' : String(assoc.registrationNo || '').trim().toUpperCase();
-      const match = createdVehicles.find((cv) =>
-        cleanReg ? String(cv.registration_no || '').toUpperCase() === cleanReg : false
-      );
-      return match?.id || createdVehicles[0]?.id || '';
-    };
-    const resolveCreatedSolarId = (key) => {
-      const assoc = getAssociatedSolar(key);
-      if (!assoc || createdSolars.length === 0) return createdSolars[0]?.id || '';
-      const assocLabel = String(assoc.siteLabel || '').trim().toLowerCase();
-      const assocPanels = resolveSolarPanelInfo(assoc).panelCount;
-      const match =
-        (assocLabel
-          ? createdSolars.find((cs) => String(cs.site_label || '').trim().toLowerCase() === assocLabel)
-          : null) ||
-        (assocPanels
-          ? createdSolars.find((cs) => Number(cs.panel_count) === Number(assocPanels))
-          : null);
-      return match?.id || createdSolars[0]?.id || '';
-    };
 
     for (const pkg of selectedPackages) {
       const info = classifyPackage(pkg);
       const key = `package:${pkg.id}`;
       const isSolarOnly = info.hasSolar && !info.requiresVehicle;
-      const pubVer = (pkg.versions || []).find((v) => String(v.status || '').toLowerCase() === 'published') || pkg.versions?.[0] || null;
+      const vIdx = !isSolarOnly ? (itemAssetMap[key]?.vehicleIdx ?? getPrimaryVehicleIdx()) : null;
+      const sIdx = isSolarOnly ? (itemAssetMap[key]?.solarIdx ?? (solars.length > 0 ? 0 : null)) : null;
+      const assocVeh = vIdx !== null && vehicles[vIdx] ? vehicles[vIdx] : null;
+      const assocSol = sIdx !== null && solars[sIdx] ? solars[sIdx] : null;
+      const pkgDomain = isSolarOnly ? 'solar' : (info.hasDcc ? 'dcc' : (info.hasDetailing ? 'detailing' : 'car_wash'));
+      const noteParts = [
+        info.hasDcc && dccNotes.trim() ? `DCC: ${dccNotes.trim()}` : '',
+        (info.hasCarWash || info.hasDetailing) && washNotes.trim() ? `Wash: ${washNotes.trim()}` : '',
+        info.hasSolar && solarNotes.trim() ? `Solar: ${solarNotes.trim()}` : '',
+      ].filter(Boolean);
+
       items.push({
+        itemKey: `pkg:${pkg.id}`,
         kind: 'package',
-        label: pkg.name,
-        flow: 'package',
-        assetType: isSolarOnly ? 'solar' : 'vehicle',
         packageId: pkg.id,
-        solarPlanTarget: isSolarOnly && pubVer?.id ? `package:${pubVer.id}` : '',
-        vehicleId: isSolarOnly ? '' : resolveCreatedVehicleId(key),
-        solarId: isSolarOnly ? resolveCreatedSolarId(key) : '',
-        locationId: locationId || '',
-        startDate: isSolarOnly ? solarStartDate : (info.hasDcc ? dccStartDate : washStartDate),
-        assignedDccStaffId: info.hasDcc ? (dccStaffId || '') : '',
-        notes: [
-          info.hasDcc && dccNotes.trim() ? `DCC: ${dccNotes.trim()}` : '',
-          (info.hasCarWash || info.hasDetailing) && washNotes.trim() ? `Wash: ${washNotes.trim()}` : '',
-          info.hasSolar && solarNotes.trim() ? `Solar: ${solarNotes.trim()}` : '',
-        ].filter(Boolean).join('\n'),
+        label: pkg.name,
+        domain: pkgDomain,
+        assetType: isSolarOnly ? 'solar' : 'vehicle',
+        vehicleIdx: isSolarOnly ? null : vIdx,
+        vehicleRegistrationNo: assocVeh && !assocVeh.platePending ? String(assocVeh.registrationNo || '').trim().toUpperCase() : null,
+        solarIdx: isSolarOnly ? sIdx : null,
+        solarSiteLabel: assocSol?.siteLabel?.trim() || null,
+        scheduledDate: isSolarOnly ? solarStartDate : (info.hasDcc ? dccStartDate : washStartDate),
+        assignedStaffId: isSolarOnly ? (solarStaffId || null) : (info.hasDcc ? null : (washStaffId || null)),
+        assignedDccStaffId: info.hasDcc ? (dccStaffId || null) : null,
+        dccSchedule: info.hasDcc ? dccSchedule : null,
+        preferredRouteName: info.hasDcc ? (selectedRouteName || null) : null,
+        preferredTimeWindow: (info.hasCarWash || info.hasDetailing) && washPreferredTime ? washPreferredTime : null,
+        rooftopAccess: info.hasSolar && rooftopAccess.trim() ? rooftopAccess.trim() : null,
+        waterAvailability: info.hasSolar && waterAvailability ? waterAvailability : null,
+        notes: noteParts.join(' | ') || null,
       });
     }
 
@@ -727,102 +736,62 @@ export function CustomerFormDialog({
       const key = `service:${svc.id}`;
       const isSolar = info.domain === 'solar';
       const isDcc = info.domain === 'dcc';
-      const pubVer = (svc.versions || []).find((v) => String(v.status || '').toLowerCase() === 'published') || svc.versions?.[0] || null;
+      const vIdx = !isSolar ? (itemAssetMap[key]?.vehicleIdx ?? getPrimaryVehicleIdx()) : null;
+      const sIdx = isSolar ? (itemAssetMap[key]?.solarIdx ?? (solars.length > 0 ? 0 : null)) : null;
+      const assocVeh = vIdx !== null && vehicles[vIdx] ? vehicles[vIdx] : null;
+      const assocSol = sIdx !== null && solars[sIdx] ? solars[sIdx] : null;
+
       items.push({
+        itemKey: `svc:${svc.id}`,
         kind: 'service',
-        label: svc.name,
-        flow: isSolar || isDcc ? 'package' : 'one_time',
-        assetType: isSolar ? 'solar' : 'vehicle',
         serviceId: svc.id,
-        solarPlanTarget: isSolar && pubVer?.id ? `service:${pubVer.id}` : '',
-        vehicleId: isSolar ? '' : resolveCreatedVehicleId(key),
-        solarId: isSolar ? resolveCreatedSolarId(key) : '',
-        locationId: locationId || '',
-        startDate: isSolar ? solarStartDate : (isDcc ? dccStartDate : washStartDate),
-        assignedStaffId: isSolar ? (solarStaffId || '') : (isDcc ? '' : (washStaffId || '')),
-        assignedDccStaffId: isDcc ? (dccStaffId || '') : '',
-        notes: isSolar ? solarNotes.trim() : (isDcc ? dccNotes.trim() : washNotes.trim()),
+        label: svc.name,
+        domain: info.domain,
+        assetType: isSolar ? 'solar' : 'vehicle',
+        vehicleIdx: isSolar ? null : vIdx,
+        vehicleRegistrationNo: assocVeh && !assocVeh.platePending ? String(assocVeh.registrationNo || '').trim().toUpperCase() : null,
+        solarIdx: isSolar ? sIdx : null,
+        solarSiteLabel: assocSol?.siteLabel?.trim() || null,
+        scheduledDate: isSolar ? solarStartDate : (isDcc ? dccStartDate : washStartDate),
+        assignedStaffId: isSolar ? (solarStaffId || null) : (isDcc ? null : (washStaffId || null)),
+        assignedDccStaffId: isDcc ? (dccStaffId || null) : null,
+        dccSchedule: isDcc ? dccSchedule : null,
+        preferredRouteName: isDcc ? (selectedRouteName || null) : null,
+        preferredTimeWindow: !isSolar && !isDcc && washPreferredTime ? washPreferredTime : null,
+        rooftopAccess: isSolar && rooftopAccess.trim() ? rooftopAccess.trim() : null,
+        waterAvailability: isSolar && waterAvailability ? waterAvailability : null,
+        notes: isSolar ? (solarNotes.trim() || null) : (isDcc ? (dccNotes.trim() || null) : (washNotes.trim() || null)),
       });
     }
 
     return items;
   };
 
-  const persistCustomer = async () => {
+  const buildCleanedSolarInstallations = () => {
+    const out = [];
+    for (const s of solars) {
+      const pInfo = resolveSolarPanelInfo(s);
+      if (!pInfo.panelCount) continue;
+      const noteParts = [];
+      if (s.notes.trim()) noteParts.push(s.notes.trim());
+      if (pInfo.isEstimated && pInfo.kwLoad) {
+        noteParts.push(`Est. ~${pInfo.panelCount} panels from ${pInfo.kwLoad} kW (@ ${DEFAULT_SOLAR_PANEL_WATTS}W) — verify on-site`);
+      }
+      out.push({
+        siteLabel: s.siteLabel?.trim() || null,
+        panelCount: pInfo.panelCount,
+        kwLoad: pInfo.kwLoad,
+        notes: noteParts.join(' · ') || null,
+      });
+    }
+    return out;
+  };
+
+  const buildCreateCustomerPayload = () => {
     const normPhone = normalizeIndianPhoneDigits(phone);
     const normAlt = altPhone.trim() ? normalizeIndianPhoneDigits(altPhone) : null;
-
-    if (isEdit) {
-      const res = await getV1(`/api/v1/crm/customers/${encodeURIComponent(initialCustomer.id)}`, {
-        method: 'PATCH',
-        body: {
-          customerData: {
-            id: initialCustomer.id,
-            profileOnly: true,
-            customerName: name.trim(),
-            customerNumber: normPhone,
-            altPhone: normAlt || null,
-            email: email.trim() || null,
-            notes: notes.trim() || null,
-            businessUnitId: businessUnitId || null,
-            cityId: cityId || null,
-            zoneId: zoneId || null,
-            isActive,
-          },
-        },
-      });
-      if (!res || res.success === false) {
-        throw new Error(res?.error || 'Failed to update customer profile.');
-      }
-
-      const defaultLocId = existingLocations.find((l) => l.is_primary)?.id || existingLocations[0]?.id || '';
-      for (const v of vehicles) {
-        const targetLoc = v.locationId || defaultLocId;
-        if (!targetLoc) continue;
-        const cleanReg = v.platePending ? '' : String(v.registrationNo || '').trim().toUpperCase();
-        if (!cleanReg && !v.platePending) continue;
-        const combinedModel = [String(v.carMake || '').trim(), String(v.carModel || '').trim()]
-          .filter((part, idx, arr) => part && arr.indexOf(part) === idx)
-          .join(' ');
-        await getV1('/api/v1/crm/vehicles', {
-          method: 'POST',
-          body: {
-            vehicle: {
-              id: v.id || undefined,
-              customerId: initialCustomer.id,
-              locationId: targetLoc,
-              registrationNo: cleanReg || 'PLATE-PENDING',
-              carModel: combinedModel || null,
-              seaterType: v.seaterType || '5_seater',
-              carColor: String(v.carColor || '').trim() || null,
-            },
-          },
-        }).catch(() => {});
-      }
-      return { customerId: initialCustomer.id, primaryLocId: defaultLocId, createdVehicles: [], createdSolars: [] };
-    }
-
-    // Create mode: if customer was already created in an earlier attempt (e.g. partial handoff retry), reuse it!
-    if (createdCustomerId) {
-      const profRes = await getV1(`/api/v1/crm/customers/${encodeURIComponent(createdCustomerId)}/profile`).catch(() => null);
-      const prof = profRes?.profile;
-      return {
-        customerId: createdCustomerId,
-        primaryLocId: prof?.addresses?.[0]?.id || createdPrimaryLocationId || '',
-        createdVehicles: prof?.vehicles || [],
-        createdSolars: prof?.solarInstallations || [],
-      };
-    }
-
-    // Build honest preference notes ONLY for active selected domains (never fabricate bookings/assignments)
     const noteLines = [];
     if (notes.trim()) noteLines.push(notes.trim());
-    if (selectedServices.length > 0) {
-      noteLines.push(`Preferred Service(s): ${selectedServices.map((s) => s.name).join(', ')}`);
-    }
-    if (selectedPackages.length > 0) {
-      noteLines.push(`Preferred Package(s): ${selectedPackages.map((p) => p.name).join(', ')}`);
-    }
     if (domainSummary.hasDcc) {
       if (selectedRouteName) noteLines.push(`Preferred DCC Route: ${selectedRouteName}`);
       if (dccStaffObj) noteLines.push(`Preferred DCC Staff: ${formatStaffLabel(dccStaffObj)}`);
@@ -864,78 +833,82 @@ export function CustomerFormDialog({
         carColor: String(v.carColor || '').trim() || null,
       }));
 
-    const res = await getV1('/api/v1/crm/customers', {
-      method: 'POST',
+    return {
+      customerData: {
+        profileOnly: true,
+        customerName: name.trim(),
+        customerNumber: normPhone,
+        altPhone: normAlt || null,
+        email: email.trim() || null,
+        notes: noteLines.join('\n') || null,
+        businessUnitId: businessUnitId || null,
+        cityId: cityId || null,
+        zoneId: zoneId || null,
+        locations: [primaryLocPayload],
+        vehicles: cleanedVehicles,
+      },
+      solarInstallations: buildCleanedSolarInstallations(),
+    };
+  };
+
+  const persistEditCustomer = async () => {
+    const normPhone = normalizeIndianPhoneDigits(phone);
+    const normAlt = altPhone.trim() ? normalizeIndianPhoneDigits(altPhone) : null;
+    const res = await getV1(`/api/v1/crm/customers/${encodeURIComponent(initialCustomer.id)}`, {
+      method: 'PATCH',
       body: {
         customerData: {
+          id: initialCustomer.id,
           profileOnly: true,
           customerName: name.trim(),
           customerNumber: normPhone,
           altPhone: normAlt || null,
           email: email.trim() || null,
-          notes: noteLines.join('\n') || null,
+          notes: notes.trim() || null,
           businessUnitId: businessUnitId || null,
           cityId: cityId || null,
           zoneId: zoneId || null,
-          locations: [primaryLocPayload],
-          vehicles: cleanedVehicles,
+          isActive,
         },
       },
     });
     if (!res || res.success === false) {
-      throw new Error(res?.error || 'Failed to create customer.');
+      throw new Error(res?.error || 'Failed to update customer profile.');
     }
 
-    const newCustomerId = res.customerId || res.customer?.id || null;
-    setCreatedCustomerId(newCustomerId);
-
-    let primaryLocId = '';
-    let createdVehicles = [];
-    const createdSolars = [];
-
-    if (newCustomerId) {
-      try {
-        const profRes = await getV1(`/api/v1/crm/customers/${encodeURIComponent(newCustomerId)}/profile`);
-        primaryLocId = profRes?.profile?.addresses?.[0]?.id || '';
-        setCreatedPrimaryLocationId(primaryLocId);
-        createdVehicles = Array.isArray(profRes?.profile?.vehicles) ? profRes.profile.vehicles : [];
-
-        if (primaryLocId && solars.length > 0) {
-          for (const s of solars) {
-            const pInfo = resolveSolarPanelInfo(s);
-            if (!pInfo.panelCount) continue;
-            const noteParts = [];
-            if (s.notes.trim()) noteParts.push(s.notes.trim());
-            if (pInfo.isEstimated && pInfo.kwLoad) {
-              noteParts.push(`Est. ~${pInfo.panelCount} panels from ${pInfo.kwLoad} kW (@ ${DEFAULT_SOLAR_PANEL_WATTS}W) — verify on-site`);
-            }
-            const sRes = await getV1('/api/v1/crm/solar-installations', {
-              method: 'POST',
-              body: {
-                solarInstallation: {
-                  customerId: newCustomerId,
-                  locationId: primaryLocId,
-                  siteLabel: s.siteLabel?.trim() || undefined,
-                  panelCount: pInfo.panelCount,
-                  kwLoad: pInfo.kwLoad,
-                  notes: noteParts.join(' · ') || null,
-                },
-              },
-            }).catch(() => null);
-            if (sRes?.solarInstallation) createdSolars.push(sRes.solarInstallation);
-          }
-        }
-      } catch {
-        // Do not fail customer creation if optional profile/solar attachment lookup fails
+    const defaultLocId = existingLocations.find((l) => l.is_primary)?.id || existingLocations[0]?.id || '';
+    for (const v of vehicles) {
+      const targetLoc = v.locationId || defaultLocId;
+      if (!targetLoc) continue;
+      const cleanReg = v.platePending ? '' : String(v.registrationNo || '').trim().toUpperCase();
+      if (!cleanReg && !v.platePending) continue;
+      const combinedModel = [String(v.carMake || '').trim(), String(v.carModel || '').trim()]
+        .filter((part, idx, arr) => part && arr.indexOf(part) === idx)
+        .join(' ');
+      const vRes = await getV1('/api/v1/crm/vehicles', {
+        method: 'POST',
+        body: {
+          vehicle: {
+            id: v.id || undefined,
+            customerId: initialCustomer.id,
+            locationId: targetLoc,
+            registrationNo: cleanReg || 'PLATE-PENDING',
+            carModel: combinedModel || null,
+            seaterType: v.seaterType || '5_seater',
+            carColor: String(v.carColor || '').trim() || null,
+          },
+        },
+      });
+      if (!vRes || vRes.success === false) {
+        throw new Error(vRes?.error || `Failed to save vehicle ${cleanReg || 'entry'}.`);
       }
     }
-
-    return { customerId: newCustomerId, primaryLocId, createdVehicles, createdSolars };
+    return { customerId: initialCustomer.id, primaryLocId: defaultLocId };
   };
 
-  const handleSubmit = async (e, { openBookingAfterSave = false } = {}) => {
+  const handleSubmit = async (e, { createBookings = false } = {}) => {
     e?.preventDefault?.();
-    if (submitting) return;
+    if (submitting || onboardingResult?.summary?.allSucceeded) return;
     setError('');
 
     const step0Err = validateStep0();
@@ -955,25 +928,112 @@ export function CustomerFormDialog({
 
     setSubmitting(true);
     try {
-      const saved = await persistCustomer();
-      setIsDirty(false);
       if (isEdit) {
+        const saved = await persistEditCustomer();
+        setIsDirty(false);
         onSaved?.(saved.customerId, { mode: 'edit', customerName: name.trim() });
         return;
       }
-      const bookingHandoffItems = openBookingAfterSave
-        ? buildBookingHandoffItems(saved.primaryLocId, saved.createdVehicles, saved.createdSolars)
-        : [];
-      onSaved?.(saved.customerId, {
-        mode: 'create',
-        customerName: name.trim(),
-        openBooking: openBookingAfterSave,
-        bookingHandoffItems,
+
+      const { customerData, solarInstallations } = buildCreateCustomerPayload();
+      const items = createBookings ? buildOnboardingPayloadItems() : [];
+      const payload = {
+        onboardingKey,
+        existingCustomerId: createdCustomerId || undefined,
+        profileOnly: !createBookings || items.length === 0,
+        customerData: {
+          ...customerData,
+          ...(createBookings ? {} : {
+            notes: [
+              customerData.notes,
+              selectedServices.length > 0 ? `Interest Service(s) (not booked): ${selectedServices.map((s) => s.name).join(', ')}` : '',
+              selectedPackages.length > 0 ? `Interest Package(s) (not booked): ${selectedPackages.map((p) => p.name).join(', ')}` : '',
+            ].filter(Boolean).join('\n') || null,
+          }),
+        },
+        solarInstallations,
+        items,
+      };
+
+      const res = await getV1('/api/v1/crm/customers/onboard', {
+        method: 'POST',
+        body: payload,
       });
+      if (!res || res.success === false) {
+        throw new Error(res?.error || 'Failed to complete onboarding.');
+      }
+
+      setCreatedCustomerId(res.customerId);
+      setCreatedPrimaryLocationId(res.locations?.[0]?.id || null);
+      setIsDirty(false);
+
+      // Profile-only registration with zero selected items closes straight into Customer 360
+      if (!createBookings || items.length === 0) {
+        onSaved?.(res.customerId, {
+          mode: 'create',
+          customerName: name.trim(),
+          onboarded: true,
+          openCustomer360: true,
+        });
+        return;
+      }
+
+      // Show verified confirmation screen with real persisted booking/contract references
+      setOnboardingResult(res);
     } catch (err) {
       setError(err?.message || 'Failed to save customer.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleRetryFailedItems = async () => {
+    if (!onboardingResult?.customerId || retryingFailed) return;
+    const failedKeys = new Set(
+      (onboardingResult.results || [])
+        .filter((r) => r.status === 'failed' && r.retryable !== false)
+        .map((r) => r.itemKey)
+    );
+    const itemsToRetry = buildOnboardingPayloadItems().filter((it) => failedKeys.has(it.itemKey));
+    if (itemsToRetry.length === 0) return;
+
+    setRetryingFailed(true);
+    setError('');
+    try {
+      const res = await getV1(
+        `/api/v1/crm/customers/${encodeURIComponent(onboardingResult.customerId)}/onboard-items`,
+        {
+          method: 'POST',
+          body: {
+            onboardingKey: onboardingResult.onboardingKey || onboardingKey,
+            items: itemsToRetry,
+          },
+        }
+      );
+      if (!res || res.success === false) {
+        throw new Error(res?.error || 'Retry failed.');
+      }
+      const updatedByKey = new Map((res.results || []).map((r) => [r.itemKey, r]));
+      const mergedResults = (onboardingResult.results || []).map((oldRow) =>
+        updatedByKey.has(oldRow.itemKey) ? updatedByKey.get(oldRow.itemKey) : oldRow
+      );
+      const createdCount = mergedResults.filter((x) => x.status === 'created').length;
+      const failedCount = mergedResults.filter((x) => x.status === 'failed').length;
+      setOnboardingResult({
+        ...onboardingResult,
+        results: mergedResults,
+        summary: {
+          totalItems: mergedResults.length,
+          createdCount,
+          failedCount,
+          allSucceeded: failedCount === 0,
+          partialSuccess: failedCount > 0,
+        },
+      });
+    } catch (err) {
+      setError(err?.message || 'Failed to retry incomplete service bookings.');
+    } finally {
+      setRetryingFailed(false);
     }
   };
 
@@ -1045,6 +1105,39 @@ export function CustomerFormDialog({
               Save Changes
             </Button>
           </>
+        ) : onboardingResult ? (
+          <div className="flex flex-wrap items-center justify-between w-full gap-2">
+            <div className="flex items-center gap-2">
+              {onboardingResult.summary?.failedCount > 0 &&
+                onboardingResult.results?.some((r) => r.status === 'failed' && r.retryable !== false) && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    icon="refresh"
+                    loading={retryingFailed}
+                    onClick={handleRetryFailedItems}
+                  >
+                    Retry Failed ({onboardingResult.summary.failedCount})
+                  </Button>
+                )}
+            </div>
+            <Button
+              type="button"
+              variant="primary"
+              icon="person"
+              disabled={retryingFailed}
+              onClick={() => {
+                onSaved?.(onboardingResult.customerId, {
+                  mode: 'create',
+                  customerName: onboardingResult.customer?.name || name.trim(),
+                  onboarded: true,
+                  openCustomer360: true,
+                });
+              }}
+            >
+              Open Customer 360
+            </Button>
+          </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between w-full gap-2">
             <Button
@@ -1062,26 +1155,38 @@ export function CustomerFormDialog({
                 </Button>
               ) : (
                 <>
-                  <Button
-                    key="wizard-save-btn"
-                    type="button"
-                    variant={domainSummary.hasAny ? 'secondary' : 'primary'}
-                    loading={submitting}
-                    icon="person_add"
-                    onClick={(e) => handleSubmit(e, { openBookingAfterSave: false })}
-                  >
-                    {createdCustomerId ? 'Profile Saved' : 'Save Customer'}
-                  </Button>
-                  {domainSummary.hasAny && (
+                  {domainSummary.hasAny ? (
+                    <>
+                      <Button
+                        key="wizard-profile-only-btn"
+                        type="button"
+                        variant="ghost"
+                        loading={submitting}
+                        onClick={(e) => handleSubmit(e, { createBookings: false })}
+                      >
+                        Save Profile Only
+                      </Button>
+                      <Button
+                        key="wizard-save-confirm-btn"
+                        type="button"
+                        variant="primary"
+                        loading={submitting}
+                        icon="check_circle"
+                        onClick={(e) => handleSubmit(e, { createBookings: true })}
+                      >
+                        {`Save & Confirm Bookings (${selectedServices.length + selectedPackages.length})`}
+                      </Button>
+                    </>
+                  ) : (
                     <Button
-                      key="wizard-save-book-btn"
+                      key="wizard-save-btn"
                       type="button"
                       variant="primary"
                       loading={submitting}
-                      icon="event_available"
-                      onClick={(e) => handleSubmit(e, { openBookingAfterSave: true })}
+                      icon="person_add"
+                      onClick={(e) => handleSubmit(e, { createBookings: false })}
                     >
-                      {createdCustomerId ? 'Continue to Booking' : 'Save & Create Booking'}
+                      Save Customer
                     </Button>
                   )}
                 </>
@@ -1094,11 +1199,11 @@ export function CustomerFormDialog({
       <form
         id="customer-form"
         onSubmit={(e) => {
-          if (!isEdit && step < CREATE_STEPS.length - 1) {
+          if (!isEdit && (step < CREATE_STEPS.length - 1 || onboardingResult)) {
             e.preventDefault();
             return;
           }
-          handleSubmit(e, { openBookingAfterSave: false });
+          handleSubmit(e, { createBookings: domainSummary.hasAny });
         }}
         className="space-y-4"
         noValidate
@@ -2065,8 +2170,86 @@ export function CustomerFormDialog({
           </div>
         )}
 
-        {/* STEP 5: REVIEW & SAVE */}
-        {showReview && (
+        {/* STEP 5: REVIEW & SAVE / POST-SUBMISSION VERIFIED CONFIRMATION */}
+        {showReview && onboardingResult && (
+          <div className="space-y-3 text-xs">
+            {onboardingResult.summary?.allSucceeded ? (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 flex items-start gap-2.5 text-emerald-950">
+                <AppIcon name="check_circle" size={18} className="text-emerald-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold">
+                    Customer &amp; {onboardingResult.summary.createdCount} service record{onboardingResult.summary.createdCount === 1 ? '' : 's'} created successfully
+                  </p>
+                  <p className="text-[11px] text-emerald-800">
+                    {onboardingResult.customer?.name || name} · <span className="font-mono font-semibold">{onboardingResult.customerCode}</span> · {onboardingResult.vehicles?.length || 0} vehicle(s) · {onboardingResult.solarInstallations?.length || 0} solar site(s)
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 flex items-start gap-2.5 text-amber-950">
+                <AppIcon name="warning" size={18} className="text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold">
+                    Customer created successfully. {onboardingResult.summary?.failedCount || 0} service booking{(onboardingResult.summary?.failedCount || 0) === 1 ? '' : 's'} could not be created.
+                  </p>
+                  <p className="text-[11px] text-amber-900">
+                    Customer <span className="font-mono font-semibold">{onboardingResult.customerCode}</span> and all successful records are safely saved. Click <strong>Retry Failed</strong> to retry only the incomplete operation(s).
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <h4 className="font-semibold text-slate-900">Persisted Service Outcomes</h4>
+              {(onboardingResult.results || []).map((row) => (
+                <div
+                  key={row.itemKey}
+                  className={`rounded-lg border p-3 space-y-1.5 ${
+                    row.status === 'created'
+                      ? 'border-emerald-200 bg-white'
+                      : 'border-rose-200 bg-rose-50/40'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-slate-900">{row.label}</span>
+                      {row.reference && (
+                        <span className="text-[10px] font-mono bg-slate-100 border border-slate-200 text-slate-700 rounded px-1.5 py-0.5">
+                          {row.reference}
+                        </span>
+                      )}
+                      {row.entityType && (
+                        <StatusBadge
+                          label={row.entityType === 'contract' ? 'AMC Contract' : 'Booking'}
+                          tone={row.entityType === 'contract' ? 'info' : 'success'}
+                        />
+                      )}
+                    </div>
+                    <StatusBadge
+                      label={row.status === 'created' ? 'Created' : 'Failed'}
+                      tone={row.status === 'created' ? 'success' : 'danger'}
+                    />
+                  </div>
+                  {row.status === 'created' ? (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                      {row.assetLabel && <span>Asset: <strong>{row.assetLabel}</strong></span>}
+                      <span>Schedule: <strong>{row.schedulingStatus === 'pending_scheduling' ? 'Pending scheduling' : row.schedulingStatus === 'recurring_daily' ? 'Recurring daily' : row.schedulingStatus === 'visits_scheduled' ? `${row.workOccurrenceIds?.length || 0} visit(s) scheduled` : (row.scheduledDate || 'Scheduled')}</strong></span>
+                      <span>Staff: <strong>{row.assignmentStatus === 'assigned' ? 'Assigned' : 'Pending assignment'}</strong></span>
+                      {row.totalAmount != null && row.totalAmount > 0 && (
+                        <span>Amount: <strong>₹{Number(row.totalAmount).toLocaleString('en-IN')}</strong> ({row.financialStatus})</span>
+                      )}
+                      {row.idempotentReplay && <StatusBadge label="Existing record reused" tone="neutral" />}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-rose-800">{row.error || 'Could not persist this service record.'}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {showReview && !onboardingResult && (
           <div className="space-y-3 text-xs">
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
               <h4 className="font-semibold text-slate-900">1. Customer Information</h4>
@@ -2077,7 +2260,7 @@ export function CustomerFormDialog({
                 <div>
                   <dt className="text-slate-500">Primary Service Location</dt>
                   <dd className="text-slate-800">
-                    {[primaryLocationDraft.housePlotNo, primaryLocationDraft.localityArea].filter(Boolean).join(', ') || 'Configured'}
+                    {[primaryLocationDraft.houseUnitDetails, primaryLocationDraft.buildingSociety, primaryLocationDraft.locality].filter(Boolean).join(', ') || 'Configured'}
                   </dd>
                 </div>
               </dl>
@@ -2109,40 +2292,57 @@ export function CustomerFormDialog({
             </div>
 
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
-              <h4 className="font-semibold text-slate-900">3. Selected Services &amp; Packages</h4>
+              <h4 className="font-semibold text-slate-900">3. Services &amp; Packages to Create</h4>
               {!domainSummary.hasAny ? (
                 <p className="text-slate-500">Customer-only registration (no services or packages selected).</p>
               ) : (
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   {selectedServices.map((svc) => {
                     const key = `service:${svc.id}`;
                     const info = classifyService(svc);
+                    const assocVeh = info.assetType === 'vehicle' ? getAssociatedVehicle(key) : null;
+                    const assocSol = info.assetType === 'solar' ? getAssociatedSolar(key) : null;
                     const priceInfo = resolveItemPricing(svc, {
                       kind: 'service',
-                      vehicle: info.assetType === 'vehicle' ? getAssociatedVehicle(key) : null,
-                      solar: info.assetType === 'solar' ? getAssociatedSolar(key) : null,
+                      vehicle: assocVeh,
+                      solar: assocSol,
                       solarTiers,
                     });
+                    const assetText = info.assetType === 'solar'
+                      ? (assocSol ? `${assocSol.siteLabel || 'Solar Site'} (${formatSolarPanelsLabel(assocSol)})` : 'Missing solar site')
+                      : (assocVeh ? (assocVeh.platePending ? 'Plate Pending' : assocVeh.registrationNo) : 'Missing vehicle');
                     return (
-                      <div key={key} className="flex items-center justify-between gap-2 text-slate-800">
-                        <span><strong className="text-slate-900">Service:</strong> {svc.name}</span>
-                        <span className="font-semibold tabular-nums">{priceInfo.label}</span>
+                      <div key={key} className="rounded-md bg-white border border-slate-200 px-2.5 py-2 space-y-0.5">
+                        <div className="flex items-center justify-between gap-2 text-slate-800">
+                          <span><strong className="text-slate-900">Booking:</strong> {svc.name}</span>
+                          <span className="font-semibold tabular-nums">{priceInfo.label}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">Asset: {assetText} · Date: {info.domain === 'solar' ? solarStartDate : (info.domain === 'dcc' ? dccStartDate : washStartDate)}</p>
                       </div>
                     );
                   })}
                   {selectedPackages.map((pkg) => {
                     const key = `package:${pkg.id}`;
                     const info = classifyPackage(pkg);
+                    const isSolarAmc = info.hasSolar && !info.requiresVehicle && Number(pkg.validity_days || 0) >= 90;
+                    const assocVeh = info.requiresVehicle ? getAssociatedVehicle(key) : null;
+                    const assocSol = info.requiresSolar ? getAssociatedSolar(key) : null;
                     const priceInfo = resolveItemPricing(pkg, {
                       kind: 'package',
-                      vehicle: info.requiresVehicle ? getAssociatedVehicle(key) : null,
-                      solar: info.requiresSolar ? getAssociatedSolar(key) : null,
+                      vehicle: assocVeh,
+                      solar: assocSol,
                       solarTiers,
                     });
+                    const assetText = info.requiresSolar && !info.requiresVehicle
+                      ? (assocSol ? `${assocSol.siteLabel || 'Solar Site'} (${formatSolarPanelsLabel(assocSol)})` : 'Missing solar site')
+                      : (assocVeh ? (assocVeh.platePending ? 'Plate Pending' : assocVeh.registrationNo) : 'Missing vehicle');
                     return (
-                      <div key={key} className="flex items-center justify-between gap-2 text-slate-800">
-                        <span><strong className="text-slate-900">Package:</strong> {pkg.name}</span>
-                        <span className="font-semibold tabular-nums">{priceInfo.label}</span>
+                      <div key={key} className="rounded-md bg-white border border-slate-200 px-2.5 py-2 space-y-0.5">
+                        <div className="flex items-center justify-between gap-2 text-slate-800">
+                          <span><strong className="text-slate-900">{isSolarAmc ? 'AMC Contract:' : 'Package Booking:'}</strong> {pkg.name}</span>
+                          <span className="font-semibold tabular-nums">{priceInfo.label}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">Asset: {assetText} · Start: {info.hasSolar && !info.requiresVehicle ? solarStartDate : (info.hasDcc ? dccStartDate : washStartDate)}</p>
                       </div>
                     );
                   })}
@@ -2171,6 +2371,7 @@ export function CustomerFormDialog({
                     <div>
                       <span className="font-semibold text-slate-900">Solar Cleaning: </span>
                       Staff: {solarStaffObj ? `Preferred (${formatStaffLabel(solarStaffObj)})` : 'Pending (Assign later)'}
+                      {rooftopAccess ? ` · Access: ${rooftopAccess}` : ''}
                       {waterAvailability ? ` · Water: ${waterAvailability}` : ''}
                     </div>
                   )}
@@ -2179,10 +2380,13 @@ export function CustomerFormDialog({
             )}
 
             <p className="text-[11px] text-slate-500">
-              <strong>Save Customer</strong> records the profile and preferences only (no bookings, invoices, or entitlements).{' '}
-              {domainSummary.hasAny && (
+              {domainSummary.hasAny ? (
                 <>
-                  <strong>Save &amp; Create Booking</strong> saves the profile and opens the canonical booking workflow with your selected items prefilled.
+                  <strong>Save &amp; Confirm Bookings</strong> registers the customer, saves all assets, and creates the confirmed canonical booking / AMC contract records immediately with server-verified references. Use <strong>Save Profile Only</strong> only if you do not want to create bookings yet.
+                </>
+              ) : (
+                <>
+                  <strong>Save Customer</strong> records the customer profile and assets only (no bookings, invoices, or entitlements).
                 </>
               )}
             </p>
