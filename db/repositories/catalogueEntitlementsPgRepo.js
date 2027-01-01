@@ -772,6 +772,7 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     provisionedItems = [],
     addons = [],
     pricingSnapshot = null,
+    forceSnapshot = false,
     actor = 'system',
     client,
   }) {
@@ -782,7 +783,7 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     const items = (provisionedItems || []).filter((it) => it && it.service_category !== 'dcc' && Number(it.total_qty) > 0);
     const addonItems = (addons || []).filter((ad) => ad && (ad.addonId || ad.addon_id) && Number(ad.quantity || 1) > 0);
     // Retain purchase identity for DCC-only bookings with idempotency key or add-ons as well, so retries can replay.
-    if (items.length === 0 && addonItems.length === 0 && !pricingSnapshot?.clientIdempotencyKey) return { skipped: true, reason: 'no_credit_items' };
+    if (items.length === 0 && addonItems.length === 0 && !pricingSnapshot?.clientIdempotencyKey && !forceSnapshot) return { skipped: true, reason: 'no_credit_items' };
 
     const saleReference = `BOOKING:${booking.id}`;
     const existingSnap = await client.query(

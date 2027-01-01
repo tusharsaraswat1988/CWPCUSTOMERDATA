@@ -176,6 +176,7 @@ export function NewBookingModal({
     packageId: '',
     serviceId: '',
     frequency: 'monthly',
+    autoRenew: true,
     assignedDccStaffId: '',
     startDate: formatIstDate(),
     scheduledTime: '',
@@ -227,6 +228,7 @@ export function NewBookingModal({
       packageId: initialPackageId || '',
       serviceId: initialServiceId || '',
       frequency: initialFlow === 'one_time' ? 'one_time' : 'monthly',
+      autoRenew: true,
       assignedDccStaffId: initialDccStaffId || '',
       startDate: initialDate || formatIstDate(),
       scheduledTime: initialTime || '',
@@ -407,6 +409,11 @@ export function NewBookingModal({
   const packageEndDate = useMemo(() => {
     if (!selectedPackage || !form.startDate) return null;
     const days = Number(selectedPackage.validity_days || 30);
+    if(classifyPackage(selectedPackage).hasDcc && days>=28 && days<=31) {
+      const [year,month,day]=form.startDate.split('-').map(Number);
+      const nextMonthDays=new Date(Date.UTC(year,month+1,0)).getUTCDate();
+      return new Date(Date.UTC(year,month,Math.min(day,nextMonthDays))-86400000).toISOString().slice(0,10);
+    }
     return new Date(Date.parse(`${form.startDate}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
   }, [selectedPackage, form.startDate]);
 
@@ -741,6 +748,7 @@ export function NewBookingModal({
         frequency: selectedPackage?.items?.[0]?.frequency || form.frequency || undefined,
         validityDays: Number(selectedPackage?.validity_days || 30),
         assignedDccStaffId: packageHasDcc && form.assignedDccStaffId ? form.assignedDccStaffId : undefined,
+        autoRenew: packageHasDcc ? form.autoRenew : undefined,
         startDate: form.startDate || formatIstDate(),
         notes: form.notes || undefined,
         checkout: checkoutPayload,
@@ -1415,6 +1423,11 @@ export function NewBookingModal({
               ) : null}
 
               {packageHasDcc ? (
+                <div className="space-y-3">
+                {Number(selectedPackage?.validity_days || 30)>=28 && Number(selectedPackage?.validity_days || 30)<=31 ?
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.autoRenew} onChange={(e) => setForm(f => ({...f,autoRenew:e.target.checked}))} /> Auto-renew DCC each monthly cycle</label> :
+                <div className="text-xs text-slate-600">Fixed-duration DCC package; monthly auto-renew is not applicable.</div>}
+                <p className="text-xs text-slate-500">If enabled, the next cycle activates automatically unless renewal is stopped.</p>
                 <Select
                   label="Assigned DCC Staff (Optional)"
                   value={form.assignedDccStaffId}
@@ -1422,6 +1435,7 @@ export function NewBookingModal({
                   hint="Unassigned DCC vehicles appear in Route Planning (/admin/routes)."
                   onChange={(e) => setForm((f) => ({ ...f, assignedDccStaffId: e.target.value }))}
                 />
+                </div>
               ) : null}
             </div>
           ) : null}

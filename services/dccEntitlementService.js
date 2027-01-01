@@ -990,63 +990,54 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
     }
 
     const run = async (client) => {
-      const cRes = await client.query(`SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`, [contractId]);
-      const contract = cRes.rows[0];
+      const pre = (await client.query(`SELECT asset_id FROM public.contracts WHERE id = $1`, [contractId])).rows[0];
+      if (pre?.asset_id) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['cwp:dcc-vehicle:' + String(pre.asset_id).toLowerCase()]);
+      const cRes = await client.query(`SELECT * FROM public.contracts WHERE id = $1 OR (parent_contract_id=$1 AND status='renewal_pending') ORDER BY id FOR UPDATE`, [contractId]);
+      const contract = cRes.rows.find(c => String(c.id) === String(contractId));
       if (!contract) {
         throw createDccEntError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
       }
       if (typeof assertScope === 'function') {
         assertScope(contract);
       }
-      if (contract.status === 'cancelled' || contract.status === 'terminated') {
-        throw createDccEntError(`Contract is already '${contract.status}'`, 409, 'INVALID_CONTRACT_TRANSITION');
+      if (contract.contract_type !== 'dcc' || ['terminated','renewed'].includes(contract.status)) {
+        throw createDccEntError(`Cannot cancel DCC contract in '${contract.status}' status`, 409, 'INVALID_CONTRACT_TRANSITION');
       }
-
-      // Lock linked bookings if any
-      await client.query(
-        `SELECT id FROM public.bookings WHERE contract_id = $1 ORDER BY id FOR UPDATE`,
-        [contractId]
-      );
-
-      // Lock & cancel future/today auto_generated dcc_daily_jobs (never touch completed/historical rows)
-      const jobsRes = await client.query(
-        `SELECT id FROM public.dcc_daily_jobs
-         WHERE status = 'auto_generated'
-           AND job_date >= $2::date
-           AND (
-             contract_id = $1
-             OR (
-               contract_id IS NULL
-               AND booking_id IN (SELECT id FROM public.bookings WHERE contract_id = $1)
-             )
-           )
-         ORDER BY id FOR UPDATE`,
-        [contractId, todayIst]
-      );
+      const alreadyCancelled = contract.status === 'cancelled';
+      const { loadCancellationImpact } = require('./dccCancellationImpactService');
+      const impact = await loadCancellationImpact(client, contract, todayIst, {lock:true});
+      const jobsRes = { rows: impact.pendingJobIds.map(id => ({id})) };
       let cancelledDailyJobsCount = 0;
+      let relinkedDailyJobsCount=0;
+      let survivingBookingId=null, survivingContractId=null;
+      if(impact.independentCoverage){
+        if(impact.otherBookingIds.length===1 && impact.otherContractIds.length<=1) {
+          survivingBookingId=impact.otherBookingIds[0];
+          survivingContractId=impact.otherBookingLinks[0]?.contract_id||null;
+          if(impact.otherContractIds.length===1 && String(impact.otherContractIds[0])!==String(survivingContractId||'')) throw createDccEntError('Multiple surviving DCC sources require review',409,'DCC_CANCELLATION_ROUTE_AMBIGUOUS');
+        } else if(impact.otherBookingIds.length===0 && impact.otherContractIds.length===1) survivingContractId=impact.otherContractIds[0];
+        else throw createDccEntError('Multiple surviving DCC sources require review',409,'DCC_CANCELLATION_ROUTE_AMBIGUOUS');
+      }
       if (jobsRes.rows.length > 0) {
         const jobIds = jobsRes.rows.map((r) => r.id);
-        const updJobs = await client.query(
-          `UPDATE public.dcc_daily_jobs
-           SET status = 'cancelled',
-               contract_id = COALESCE(contract_id, $2),
-               cancelled_at = CURRENT_TIMESTAMP,
-               cancelled_by = $3,
-               cancellation_reason = $4,
-               updated_at = CURRENT_TIMESTAMP
-           WHERE id = ANY($1::uuid[])
-           RETURNING id`,
-          [jobIds, contractId, String(actor).trim(), String(reason).trim()]
-        );
-        cancelledDailyJobsCount = updJobs.rowCount || 0;
+        if(impact.independentCoverage){
+          const relink=await client.query(`UPDATE public.dcc_daily_jobs dj SET booking_id=$2,contract_id=$3,entitlement_account_id=(SELECT a.id FROM public.entitlement_accounts a WHERE a.contract_id=$3 AND a.entitlement_kind='dcc_daily' AND a.status='active' AND a.remaining_qty>0 AND a.valid_from<=(dj.job_date::timestamp AT TIME ZONE 'Asia/Kolkata') AND a.valid_to>=(dj.job_date::timestamp AT TIME ZONE 'Asia/Kolkata') LIMIT 1),updated_at=CURRENT_TIMESTAMP WHERE dj.id=ANY($1::uuid[]) RETURNING id`,[jobIds,survivingBookingId,survivingContractId]);
+          relinkedDailyJobsCount=relink.rowCount||0;
+        } else {
+          const updJobs = await client.query(
+            `UPDATE public.dcc_daily_jobs SET status='cancelled',contract_id=COALESCE(contract_id,$2),cancelled_at=CURRENT_TIMESTAMP,cancelled_by=$3,cancellation_reason=$4,updated_at=CURRENT_TIMESTAMP WHERE id=ANY($1::uuid[]) RETURNING id`,
+            [jobIds,contractId,String(actor).trim(),String(reason).trim()]
+          );
+          cancelledDailyJobsCount=updJobs.rowCount||0;
+        }
       }
 
       // Lock entitlement_accounts
       const eaRes = await client.query(
         `SELECT * FROM public.entitlement_accounts
-         WHERE contract_id = $1 AND status <> 'cancelled'
+         WHERE (contract_id=ANY($1::uuid[]) OR (contract_id IS NULL AND $2::uuid IS NOT NULL AND purchase_snapshot_id=$2)) AND status <> 'cancelled'
          ORDER BY id FOR UPDATE`,
-        [contractId]
+        [[contractId,...impact.pendingChildIds],contract.purchase_snapshot_id||null]
       );
 
       const cancelledAccounts = [];
@@ -1093,17 +1084,52 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
         }
       }
 
+      const openLinkedJobs=await client.query(`SELECT id,slot_reservation_id FROM public.service_jobs WHERE id=ANY($1::uuid[]) AND status IN ('scheduled','assigned','enrolled','pending','requested','booked') ORDER BY id FOR UPDATE`,[impact.pendingServiceJobIds]);
+      let cancelledServiceJobs=0;
+      if(openLinkedJobs.rows.length){
+        const scheduling=require('./schedulingPolicyService');
+        for(const job of openLinkedJobs.rows) await scheduling.releaseStaffTimeReservation(client,{sourceType:'service_job',sourceId:job.id,status:'cancelled'});
+        const slotIds=openLinkedJobs.rows.map(j=>j.slot_reservation_id).filter(Boolean);
+        if(slotIds.length) await client.query(`UPDATE public.slot_reservations SET status='released' WHERE id=ANY($1::uuid[])`,[slotIds]);
+        const stopped=await client.query(`UPDATE public.service_jobs SET status='cancelled',assigned_staff_id=NULL,notes=COALESCE(notes || E'\\n','') || $2,updated_at=CURRENT_TIMESTAMP WHERE id=ANY($1::uuid[]) RETURNING id`,[openLinkedJobs.rows.map(j=>j.id),String(reason).trim()]);
+        cancelledServiceJobs=stopped.rowCount||0;
+      }
+      const cancelledBookings = await client.query(`UPDATE public.bookings SET status='cancelled',assigned_dcc_staff_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=ANY($1::uuid[]) AND status NOT IN ('cancelled','expired','completed') RETURNING id`,[impact.bookingIds]);
+      // Keep a route for independently active DCC coverage, otherwise deactivate without deleting historical links.
+      let removedRouteStops = 0;
+      if (impact.routeStops.length) {
+        const stopIds=impact.routeStops.map(x=>x.id);
+        if (impact.independentCoverage) {
+          await client.query('UPDATE public.route_stops SET booking_id=$2,updated_at=CURRENT_TIMESTAMP WHERE id=ANY($1::uuid[])',[stopIds,survivingBookingId]);
+        } else {
+          await require('./dccStopNoticeService').captureStopNotices(client,{sourceType:'contract',sourceId:contractId,routeStopIds:stopIds,effectiveDate:todayIst,reasonType:'cancelled'});
+          const stopped=await client.query('UPDATE public.route_stops SET is_active=FALSE,updated_at=CURRENT_TIMESTAMP WHERE id=ANY($1::uuid[]) AND is_active=TRUE RETURNING id',[stopIds]);
+          removedRouteStops=stopped.rowCount||0;
+        }
+      }
+      if (impact.pendingChildIds.length) {
+        await client.query(`UPDATE public.contracts SET status='cancelled',auto_renew=FALSE,updated_by=$2,updated_at=CURRENT_TIMESTAMP WHERE id=ANY($1::uuid[]) AND status='renewal_pending'`,[impact.pendingChildIds,actor]);
+        await client.query(`UPDATE public.contract_renewal_runs SET status='cancelled',updated_at=CURRENT_TIMESTAMP WHERE child_contract_id=ANY($1::uuid[])`,[impact.pendingChildIds]);
+        for (const childId of impact.pendingChildIds) await client.query(`INSERT INTO public.contract_events (contract_id,event_type,from_status,to_status,actor,reason) VALUES ($1,'cancelled','renewal_pending','cancelled',$2,$3)`,[childId,actor,reason]);
+      }
       const updContract = await client.query(
-        `UPDATE public.contracts
-         SET status = 'cancelled',
-             updated_by = $2,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = $1
-         RETURNING *`,
-        [contractId, String(actor).trim()]
+        `UPDATE public.contracts SET status='cancelled',auto_renew=FALSE,updated_by=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$1 RETURNING *`,[contractId,String(actor).trim()]
       );
+      const financeReview=[]; const cancelledDocuments=[];
+      const billingEngine = require('./billingEngineService').createBillingEngineService({db});
+      const handledFinanceCodes = new Set(['ALLOCATED_PAYMENTS_EXIST','CREDIT_ADJUSTMENTS_EXIST','WRITE_OFF_EXISTS','LINKED_ADJUSTMENTS_EXIST','DOCUMENT_ALREADY_CANCELLED','INVALID_DOCUMENT_STATE']);
+      for(const doc of impact.documents) {
+        if(doc.disposition!=='cancel_unused_advance') { financeReview.push({documentId:doc.id,documentNumber:doc.document_number,reason:'Finance review required: used service, payments, adjustments, or non-advance bill'});continue; }
+        try {
+          const cancelled=await billingEngine.cancelDocument(client,{documentId:doc.id,reason:`DCC cancellation: ${String(reason).trim()}`,actor});
+          cancelledDocuments.push({documentId:doc.id,documentNumber:doc.document_number});
+        } catch(err) {
+          if(!handledFinanceCodes.has(err.code)) throw err;
+          financeReview.push({documentId:doc.id,documentNumber:doc.document_number,reason:err.message,code:err.code});
+        }
+      }
 
-      await client.query(
+      if (!alreadyCancelled || contract.auto_renew || cancelledDailyJobsCount || relinkedDailyJobsCount || cancelledServiceJobs || cancelledAccounts.length || cancelledBookings.rowCount || removedRouteStops || impact.pendingChildIds.length || cancelledDocuments.length) await client.query(
         `INSERT INTO public.contract_events (
            contract_id, event_type, from_status, to_status, actor, reason, metadata
          ) VALUES ($1, 'cancelled', $2, 'cancelled', $3, $4, $5::jsonb)`,
@@ -1113,21 +1139,27 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
           String(actor).trim(),
           String(reason).trim(),
           JSON.stringify({
-            cancelledDailyJobsCount,
+            cancelledDailyJobsCount, relinkedDailyJobsCount,
             cancelledEntitlementAccountIds: cancelledAccounts.map((a) => a.id),
             nonMonetaryVoid: true,
+            cancelledServiceJobs, cancelledBookingIds: cancelledBookings.rows.map(b=>b.id),
+            removedRouteStops, pendingChildIds: impact.pendingChildIds,
+            cancelledDocuments, financeReview,
           }),
         ]
       );
 
       return {
         contract: updContract.rows[0],
-        cancelledDailyJobsCount,
+        cancelledDailyJobsCount, relinkedDailyJobsCount,
         cancelledAccounts,
+        cancelledServiceJobs, cancelledBookingIds:cancelledBookings.rows.map(b=>b.id), removedRouteStops,
+        cancelledDocuments, financeReview, pendingChildIds:impact.pendingChildIds, duplicateCoverageReview:impact.independentCoverage,
+        idempotentReplay:alreadyCancelled,
       };
     };
 
-    return externalClient ? run(externalClient) : defaultDb.withTransaction(run);
+    return externalClient ? run(externalClient) : db.withTransaction(run);
   }
 
   return {

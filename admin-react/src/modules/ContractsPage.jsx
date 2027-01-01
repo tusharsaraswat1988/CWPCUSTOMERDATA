@@ -132,6 +132,14 @@ export default function ContractsPage() {
   const [cutoverPreview, setCutoverPreview] = useState(null);
   const [lifecycleAction, setLifecycleAction] = useState(null); // { contract, action: 'suspend'|'resume'|'cancel'|'renew'|'stop-renewal'|'resume-renewal' }
   const [lifecycleReason, setLifecycleReason] = useState('');
+  const isDccCancel = lifecycleAction?.action === 'cancel' && lifecycleAction?.contract?.contract_type === 'dcc';
+  const cancelImpactQuery = useQuery({
+    queryKey: ['dcc-cancel-impact', lifecycleAction?.contract?.id],
+    queryFn: () => restRequest(`/api/v1/contracts/${encodeURIComponent(lifecycleAction.contract.id)}/cancel-preview`),
+    enabled: Boolean(isDccCancel), staleTime: 0,
+  });
+  const cancelImpact = cancelImpactQuery.data?.impact;
+
   const [stopRenewalBlockedInv, setStopRenewalBlockedInv] = useState(null);
   const [renewDates, setRenewDates] = useState({ startDate: '', endDate: '' });
   const [issueModalOpen, setIssueModalOpen] = useState(false);
@@ -189,6 +197,12 @@ export default function ContractsPage() {
     queryFn: () => restRequest('/api/v1/contracts/admin/renewals/runs'),
     enabled: activeTab === 'lifecycle',
     retry: false,
+  });
+
+  const stopNoticeHistoryQuery=useQuery({
+    queryKey:['v1-dcc-stop-notices',renewalHistoryTarget?.id],
+    queryFn:()=>restRequest('/api/v1/contracts/'+encodeURIComponent(renewalHistoryTarget.id)+'/stop-notices'),
+    enabled:Boolean(renewalHistoryTarget?.id),retry:false
   });
 
   const renewalHistoryQuery = useQuery({
@@ -374,6 +388,10 @@ export default function ContractsPage() {
       }),
     onSuccess: (_res, vars) => {
       toast.success(`Contract ${vars.action} succeeded.`);
+      if (_res?.duplicateCoverageReview) toast.warning('Existing overlapping DCC records require review; the other service source is still active.');
+      if (_res?.financeReview?.length) toast.warning(`${_res.financeReview.length} billing document(s) need Finance resolution. No payment was automatically reversed.`);
+      queryClient.invalidateQueries({queryKey:['bookings']});
+      queryClient.invalidateQueries({queryKey:['routes']});
       setLifecycleAction(null);
       setLifecycleReason('');
       setStopRenewalBlockedInv(null);
@@ -939,8 +957,8 @@ export default function ContractsPage() {
                       render: (c) => (
                         <div className="text-xs space-y-1">
                           <StatusBadge
-                            label={c.auto_renew === false ? 'Stopped' : 'Auto-Renew ON'}
-                            tone={c.auto_renew === false ? 'warning' : 'success'}
+                            label={c.status === 'cancelled' ? 'Cancelled — renewal off' : c.auto_renew === false ? 'Stopped' : 'Auto-Renew ON'}
+                            tone={c.status === 'cancelled' || c.auto_renew === false ? 'warning' : 'success'}
                           />
                           {c.latest_invoice_number ? (
                             <div className="text-[11px] text-slate-600">
@@ -1013,6 +1031,9 @@ export default function ContractsPage() {
                                   Cancel
                                 </Button>
                               </>
+                            ) : null}
+                            {canManageContracts && st === 'cancelled' && c.contract_type === 'dcc' ? (
+                              <Button size="sm" variant="secondary" onClick={() => {setLifecycleAction({contract:c,action:'cancel'});setLifecycleReason('');}}>Review / Repair Cancellation</Button>
                             ) : null}
                             {canManageContracts && st === 'suspended' ? (
                               <>
@@ -1609,6 +1630,7 @@ export default function ContractsPage() {
             <Button
               variant={lifecycleAction?.action === 'cancel' ? 'danger' : 'primary'}
               loading={v1LifecycleMutation.isPending}
+              disabled={Boolean(isDccCancel && (!cancelImpact || cancelImpactQuery.isFetching || cancelImpactQuery.isError || !lifecycleReason.trim()))}
               onClick={() => {
                 const { contract, action } = lifecycleAction;
                 const body =
@@ -1643,6 +1665,19 @@ export default function ContractsPage() {
           </div>
         ) : (
           <div className="space-y-3">
+            {isDccCancel ? (
+              <div className="rounded-xl border border-slate-200 p-3 text-xs space-y-2">
+                <div className="font-semibold">Cancellation impact — {lifecycleAction.contract.customer_name} {lifecycleAction.contract.vehicle_registration_no || ''}</div>
+                {cancelImpactQuery.isFetching ? <div>Checking live impact…</div> : cancelImpactQuery.isError ? <div className="text-rose-700">Impact could not be verified. Do not cancel until it loads.</div> : cancelImpact ? <>
+                  <div>Linked bookings: {cancelImpact.bookingIds.length}; unused credits: {cancelImpact.remainingCredits}; pending cleanings to {cancelImpact.independentCoverage ? 'relink' : 'cancel'}: {cancelImpact.pendingJobIds.length}; linked planned services: {cancelImpact.pendingServiceJobIds?.length || 0}</div>
+                  <div>Route: {cancelImpact.independentCoverage ? 'Independent active coverage is preserved' : `${cancelImpact.routeStops.length} route stop(s) will be deactivated`}</div>
+                  {cancelImpact.independentCoverage ? <div className="text-amber-800 font-medium">Existing overlapping DCC records detected for this vehicle. The other source is not cancelled automatically; reconcile it separately before treating the car as fully stopped.</div> : null}
+                  <div>Upcoming renewals to stop: {cancelImpact.pendingChildIds.length}</div>
+                  {cancelImpact.documents.map(doc => <div key={doc.id}>{doc.document_number}: {formatCurrency(doc.outstanding_balance)} — {doc.disposition === 'cancel_unused_advance' ? 'Cancel unused advance' : 'Finance review (no automatic reversal)'}</div>)}
+                  <div>Completed work, other vehicles and previous cycle bills stay unchanged.</div>
+                </> : null}
+              </div>
+            ) : null}
             {stopRenewalBlockedInv ? (
               <div className="p-3 rounded-xl border border-amber-300 bg-amber-50 text-xs text-amber-900 space-y-2">
                 <div className="font-semibold">Finance Resolution Required</div>
@@ -1673,6 +1708,10 @@ export default function ContractsPage() {
         subtitle="Renewal cycles, 26-visit service credits, and advance renewal invoices"
       >
         <div className="space-y-4">
+          <section className="border border-slate-200 rounded-xl p-3 space-y-2">
+            <h3 className="text-sm font-semibold">Do not clean • Staff acknowledgments</h3>
+            {stopNoticeHistoryQuery.isLoading ? <p className="text-xs">Loading…</p> : stopNoticeHistoryQuery.isError ? <p className="text-xs text-rose-700">Unable to load staff acknowledgments.</p> : !(stopNoticeHistoryQuery.data?.notices||[]).length ? <p className="text-xs text-slate-500">No route warnings recorded.</p> : (stopNoticeHistoryQuery.data.notices||[]).map(n=><div key={n.id} className="text-xs border-t border-slate-200 pt-2"><div className="font-semibold">{n.staff_name||'Staff'} · {n.registration_no}</div><div>Effective: {formatIstDateDisplay(n.effective_date,{compact:true})}</div><div>Acknowledged: {(n.acknowledgements||[]).length}/3 working days</div>{(n.acknowledgements||[]).map(a=><div key={a.date}>{formatIstDateDisplay(a.date,{compact:true})} ✓</div>)}</div>)}
+          </section>
           {renewalHistoryQuery.isLoading ? (
             <div className="text-xs text-slate-500">Loading renewal history…</div>
           ) : (

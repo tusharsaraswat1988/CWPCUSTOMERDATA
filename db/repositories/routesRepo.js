@@ -95,7 +95,7 @@ async function getStopsByRouteIds(routeIds = [], { activeOnly = true, client = n
        AND v.deleted_at IS NULL
        AND v.is_active = TRUE
        AND c.deleted_at IS NULL
-       AND (b.id IS NULL OR b.status = 'active')
+       AND (b.id IS NULL OR b.status = 'active' AND (b.contract_id IS NULL OR EXISTS (SELECT 1 FROM public.contracts linked WHERE linked.id=b.contract_id AND linked.status='active')))
      ORDER BY rs.route_id ASC, rs.sequence_order ASC`,
     [cleanIds]
   );
@@ -219,7 +219,7 @@ async function findAll({
               WHERE rs.is_active = TRUE
                 AND v.id IS NOT NULL AND v.deleted_at IS NULL AND v.is_active = TRUE
                 AND c.id IS NOT NULL AND c.deleted_at IS NULL
-                AND (b.id IS NULL OR b.status = 'active')
+                AND (b.id IS NULL OR b.status = 'active' AND (b.contract_id IS NULL OR EXISTS (SELECT 1 FROM public.contracts linked WHERE linked.id=b.contract_id AND linked.status='active')))
             )::int AS stop_count
      FROM public.routes r
      LEFT JOIN public.staff s ON r.staff_id = s.id
@@ -585,6 +585,7 @@ async function findUnassignedDccVehicles(client = null) {
        LEFT JOIN public.services svc ON b.service_id = svc.id
        LEFT JOIN public.packages p ON b.package_id = p.id
        WHERE b.status = 'active'
+         AND b.contract_id IS NULL
          AND (
            svc.category = 'dcc'
            OR svc.name ILIKE '%Daily Car Cleaning%'

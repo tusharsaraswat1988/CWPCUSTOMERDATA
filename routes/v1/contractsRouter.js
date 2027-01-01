@@ -1071,6 +1071,30 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, result);
   }
 
+  const stopNoticeHistoryMatch=subPath.match(/^\/([^/]+)\/stop-notices$/);
+  if(method==='GET'&&stopNoticeHistoryMatch){
+    orgScopeService.assertPermission(scope,'ops.contracts.read');
+    if(!usePg)return sendError(res,'PostgreSQL required',503,'PERSISTENCE_UNAVAILABLE');
+    const contractId=decodeURIComponent(stopNoticeHistoryMatch[1]);
+    await contractsPg.getContractById(contractId,{assertScope:c=>assertPgContractScope(c,scope)});
+    const notices=await require('../../services/dccStopNoticeService').historyForSource(db,'contract',contractId);
+    return sendSuccess(res,{notices});
+  }
+
+  // Read-only impact preview: cancellation is scoped to the exact DCC contract + asset.
+  const cancelPreviewMatch = subPath.match(/^\/([^/]+)\/cancel-preview$/);
+  if (method === 'GET' && cancelPreviewMatch) {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const contractId = decodeURIComponent(cancelPreviewMatch[1]);
+    const { contract } = await contractsPg.getContractById(contractId, { assertScope: (c) => assertPgContractScope(c, scope) });
+    if (!contract || contract.contract_type !== 'dcc') return sendError(res, 'DCC contract required', 400, 'INVALID_CONTRACT_TYPE');
+    const { loadCancellationImpact } = require('../../services/dccCancellationImpactService');
+    const { toIstDateStr } = require('../../services/dccEntitlementService');
+    const impact = await loadCancellationImpact(db, contract, toIstDateStr());
+    return sendSuccess(res, { impact });
+  }
+
   // POST /api/v1/contracts/:id/cancel
   const cancelMatch = subPath.match(/^\/([^/]+)\/cancel$/);
   if (method === 'POST' && cancelMatch) {

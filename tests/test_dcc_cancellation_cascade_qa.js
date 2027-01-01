@@ -35,18 +35,18 @@ assert(bookingSvcSrc.includes('async function deallocateDccVehicleOperationalSta
 assert(bookingSvcSrc.includes('async function reconcileInactiveDccOperationalState'), 'bookingService must define reconcileInactiveDccOperationalState');
 assert(bookingSvcSrc.includes('ACTIVE_DCC_BOOKING_PREDICATE'), 'bookingService must distinguish active DCC bookings from Non-DCC bookings');
 
-const serverSrc = read('server.js');
-assert(serverSrc.includes('bookingService.deallocateBookingOperationalState'), 'server.js updateBooking must cascade operational de-allocation when status leaves active');
-assert(serverSrc.includes('repos.bookings.expireEndedBookings'), 'server.js scheduler must expire ended bookings before generating DCC jobs');
-assert(serverSrc.includes('bookingService.reconcileInactiveDccOperationalState'), 'server.js scheduler & startup catch-up must reconcile orphaned DCC operational state');
+const lifecycleSrc=read('services/bookingLifecycleService.js'); const schedulerSrc=read('services/dccSchedulerService.js');
+assert(lifecycleSrc.includes('bookingService.deallocateBookingOperationalState'), 'booking lifecycle must cascade operational de-allocation when status leaves active');
+assert(schedulerSrc.includes('repos.bookings.expireEndedBookings'), 'scheduler must expire ended bookings before generating DCC jobs');
+assert(schedulerSrc.includes('bookingService.reconcileInactiveDccOperationalState'), 'scheduler must reconcile orphaned DCC operational state');
 
 const adminSvcSrc = read('services/adminService.js');
 assert(adminSvcSrc.includes('bookingService.deallocateBookingOperationalState'), 'adminService must cascade deallocateBookingOperationalState on booking cancellations');
 assert(adminSvcSrc.includes('bookingService.deallocateDccVehicleOperationalState'), 'adminService must cascade deallocateDccVehicleOperationalState on vehicle/customer/service stops');
-assert(adminSvcSrc.includes('v.is_active = TRUE') && adminSvcSrc.includes("b.status = 'active'"), 'adminService.getDailyCleanAssignments must exclude inactive/cancelled bookings');
+assert(read('db/repositories/routesRepo.js').includes('v.is_active = TRUE') && read('db/repositories/routesRepo.js').includes('b.contract_id IS NULL'), 'canonical route queries must exclude inactive vehicles and cancelled linked bookings');
 
-const dccSvcSrc = read('services/dccService.js');
-assert(dccSvcSrc.includes('bookingService.deallocateDccVehicleOperationalState'), 'dccService stop/cancel subscription must cascade route_stops & dcc_daily_jobs cleanup');
+const dccSvcSrc = read('services/dccEntitlementService.js');
+assert(dccSvcSrc.includes('loadCancellationImpact') && dccSvcSrc.includes('auto_renew=FALSE'), 'canonical DCC cancellation must plan cascade and stop renewal');
 
 const routesRepoSrc = read('db/repositories/routesRepo.js');
 assert(routesRepoSrc.includes('v.deleted_at IS NULL') && routesRepoSrc.includes("b.status = 'active'"), 'routesRepo.getStopsByRouteId must exclude deleted vehicles and inactive bookings');
@@ -57,7 +57,7 @@ assert(!dccJobsRepoSrc.includes('`(b.id IS NULL OR (b.status = \'active\''), 'dc
 assert(dccJobsRepoSrc.includes("LOWER(COALESCE(b.status, '')) = 'active'"), 'dccDailyJobsRepo read queries must exclude auto_generated jobs for non-active bookings');
 
 const trackingRepoSrc = read('db/repositories/staffTrackingRepo.js');
-assert(trackingRepoSrc.includes("(b.id IS NULL OR b.status = 'active')"), 'staffTrackingRepo geofence stops must exclude inactive bookings');
+assert(trackingRepoSrc.includes("b.id IS NULL OR b.status = 'active'") && trackingRepoSrc.includes("linked.status='active'"), 'staffTrackingRepo geofence stops must exclude inactive bookings');
 
 const mig047 = read('migrations/047_reconcile_inactive_dcc_operational_state.sql');
 assert(mig047.includes('DELETE FROM public.route_stops') && mig047.includes('DELETE FROM public.dcc_daily_jobs'), 'Migration 047 must reconcile orphaned route_stops and pending dcc_daily_jobs');
@@ -95,7 +95,8 @@ async function runUnitTests() {
         if (sql.includes('FROM public.service_jobs')) return { rows: [{ id: 'sj-1' }], rowCount: 1 };
         if (sql.includes('FROM public.bookings b2')) return { rows: [], rowCount: 0 }; // no other active DCC booking
         if (sql.includes('UPDATE public.subscriptions')) return { rows: [{ id: 'sub-1' }], rowCount: 1 };
-        if (sql.includes('DELETE FROM public.dcc_daily_jobs')) return { rows: [], rowCount: 1 };
+        if (sql.includes("UPDATE public.dcc_daily_jobs SET status='cancelled'")) return { rows: [], rowCount: 1 };
+        if (sql.includes('UPDATE public.route_stops SET is_active=FALSE')) return { rows: [{id:'stop-18'}], rowCount: 1 };
         if (sql.includes('FROM public.route_stops')) return { rows: [{ id: 'stop-18' }], rowCount: 1 };
         return { rows: [], rowCount: 0 };
       }
@@ -111,12 +112,13 @@ async function runUnitTests() {
     }, mockClient);
 
     assert.strictEqual(res.cancelledJobs, 1);
-    assert.strictEqual(res.stoppedSubscriptions, 1);
+    assert.strictEqual(res.stoppedSubscriptions, 0); // retired subscription table is no longer mutated
     assert.strictEqual(res.cancelledDccDailyJobs, 1);
     assert.strictEqual(res.removedRouteStops, 1);
     assert.strictEqual(res.relinkedToBookingId, null);
-    assert.deepStrictEqual(removedStops, ['stop-18']);
-    assert(queries.some(q => q.sql.includes('DELETE FROM public.dcc_daily_jobs')), 'Must purge auto_generated dcc_daily_jobs');
+    assert.deepStrictEqual(removedStops, []);
+    assert(queries.some(q => q.sql.includes("UPDATE public.dcc_daily_jobs SET status='cancelled'")), 'Must cancel jobs without deleting audit history');
+    assert(queries.some(q => q.sql.includes('UPDATE public.route_stops SET is_active=FALSE')), 'Must deactivate route stop without deleting history');
   }
 
   // Case B: Cancelled DCC booking when ANOTHER active DCC booking exists for same vehicle -> re-links instead of removing

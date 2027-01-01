@@ -14,6 +14,7 @@ import { useStaffRoster } from '../hooks/useStaffRoster';
 import { Button, Card, Input, StatusBadge, useToast } from '../components/ui';
 import { WhatsAppShareDialog } from '../components/WhatsAppShareDialog';
 import StaffSolarVisitsPanel from './StaffSolarVisitsPanel';
+import StoppedDccNoticeCard from './jobs/StoppedDccNoticeCard';
 import {
   NON_DCC_CAPABILITIES,
   HISTORY_FILTERS,
@@ -322,6 +323,13 @@ export default function JobsPage() {
       `${j.customerName || ''} ${j.vehicle || ''} ${j.address || ''} ${j.parkingDetails || ''}`.toLowerCase().includes(q)
     );
   }, [dccJobs, search]);
+
+  const routeRows = useMemo(() => {
+    const q=search.trim().toLowerCase();
+    const notices=(roster?.dccStopNotices||[]).filter(n=>!q||`${n.customerName} ${n.vehicle}`.toLowerCase().includes(q)).map(n=>({...n,isStopNotice:true}));
+    const stoppedIds=new Set(notices.map(n=>String(n.vehicleId)));
+    return [...filteredDcc.filter(j=>!stoppedIds.has(String(j.vehicleId))),...notices].sort((a,b)=>(Number(a.stopOrder??a.sequenceOrder??9999)-Number(b.stopOrder??b.sequenceOrder??9999))||Number(Boolean(b.isStopNotice))-Number(Boolean(a.isStopNotice)));
+  },[filteredDcc,dccJobs,roster?.dccStopNotices,search]);
 
   const serviceCategoryCounts = useMemo(() => {
     const counts = { all: otherJobs.length, car_wash: 0, detailing: 0, solar: 0, other: 0 };
@@ -1057,11 +1065,12 @@ export default function JobsPage() {
           </div>
         </Card>
       ) : segment === 'dcc' ? (
-        filteredDcc.length === 0 ? (
+        routeRows.length === 0 ? (
           <Card title={t('jobs.noDcc')} />
         ) : (
           <div className="space-y-3">
-            {filteredDcc.map((job, idx) => {
+            {routeRows.map((job, idx) => {
+              if(job.isStopNotice)return <StoppedDccNoticeCard key={'stop-'+job.id} notice={job} isOnline={isOnline} onAcknowledged={refetch} />;
               const vehKey = String(job.vehicleId || job.id || idx);
               const queued = queueByVehicle.get(vehKey);
               const syncConflict = queued?.syncStatus === 'sync_conflict';

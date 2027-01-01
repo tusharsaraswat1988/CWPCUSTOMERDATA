@@ -218,6 +218,19 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     });
   }
 
+  const stopNoticeAckMatch=subPath.match(/^\/me\/dcc-stop-notices\/([0-9a-f-]{36})\/ack$/i);
+  if(method==='POST'&&stopNoticeAckMatch){
+    orgScopeService.assertPermission(scope,'ops.attendance.self');
+    const staffIdentity=scope.staffId||authContext.actor.staffId||authContext.actor.staffCode;
+    if(!staffIdentity) return sendError(res,'Authenticated staff identity required',403,'STAFF_IDENTITY_REQUIRED');
+    const repos=require('../../db/repositories/index');
+    const staff=/^[0-9a-f]{8}-/i.test(String(staffIdentity))?await repos.staff.findById(staffIdentity):await repos.staff.findByStaffCode(staffIdentity);
+    if(!staff?.is_active) return sendError(res,'Staff identity not active',403,'STAFF_IDENTITY_REQUIRED');
+    const body=await readJsonBody(req);
+    const result=await db.withTransaction(client=>require('../../services/dccStopNoticeService').acknowledgeStopNotice(client,{staffId:staff.id,noticeId:stopNoticeAckMatch[1],expectedDate:body.serviceDate}));
+    return sendSuccess(res,result);
+  }
+
   if (subPath === '/me/roster' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
