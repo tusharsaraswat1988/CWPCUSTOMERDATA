@@ -23,6 +23,7 @@ import {
   NotIntegratedNotice,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
+import { SecurityShieldPanels } from './security/SecurityShieldPanels';
 
 /**
  * Approved D-17 seven-role reference summary (matches services/orgScopeService.js).
@@ -295,6 +296,10 @@ export default function SecuritySettingsPage() {
 
       {activeTab === 'sessions' ? (
         <div className="space-y-4">
+          <SecurityShieldPanels
+            overview={securityQuery.data || {}}
+            onRefresh={() => queryClient.invalidateQueries({ queryKey: ['admin-security-overview'] })}
+          />
           <Card
             title="Active Admin Sessions"
             subtitle="Only masked session identifiers are displayed — passwords and access tokens are never shown."
@@ -319,7 +324,13 @@ export default function SecuritySettingsPage() {
                   { key: 'device', label: 'Device / Browser', render: (s) => (
                     <div>
                       <div className="font-semibold text-slate-900">{s.deviceLabel || 'Admin Browser'}</div>
-                      <div className="text-[11px] text-slate-500">{s.browser || 'Browser'} · {s.os || 'OS'}</div>
+                      <div className="text-[11px] text-slate-500">{s.browser || 'Browser'} · {s.os || 'OS'} · {s.authMethod || 'password'}</div>
+                    </div>
+                  )},
+                  { key: 'network', label: 'Network', render: (s) => (
+                    <div className="text-xs">
+                      <div className="font-mono text-slate-700">{s.ipMasked || '—'}</div>
+                      {s.approximateLocation && <div className="text-[11px] text-slate-500">{s.approximateLocation}</div>}
                     </div>
                   )},
                   { key: 'ref', label: 'Session ID', render: (s) => <span className="font-mono text-xs">{s.sessionRef || '—'}</span> },

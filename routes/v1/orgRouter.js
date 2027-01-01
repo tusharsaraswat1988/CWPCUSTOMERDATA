@@ -4,6 +4,7 @@
  * D-17 org.bu.manage / org.city.manage / org.zone.manage enforcement,
  * referential integrity checks, and soft-deactivation (is_active = FALSE).
  */
+const adminStepUpService = require('../../services/adminStepUpService');
 const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const orgScopeService = require('../../services/orgScopeService');
 
@@ -277,6 +278,12 @@ async function handleOrgRoute({ method, subPath, query, req, res, authContext, d
     const hours = Number(body.auto_verify_hours);
     if (!Number.isFinite(hours) || hours <= 0 || hours > 720) {
       return sendError(res, 'auto_verify_hours must be between 1 and 720', 400, 'VALIDATION_ERROR');
+    }
+    const polStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'security.policy.modify', targetResourceId: 'auto_verify_hours', payload: { mode: String(hours) },
+    });
+    if (!polStep.ok) {
+      return sendError(res, polStep.error, polStep.statusCode || 403, polStep.code || 'STEP_UP_REQUIRED', polStep.policy);
     }
     const settingsRepo = deps.settingsRepo || require('../../db/repositories').settings;
     if (settingsRepo && typeof settingsRepo.setAppSetting === 'function') {

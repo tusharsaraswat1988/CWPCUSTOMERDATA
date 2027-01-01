@@ -6,12 +6,15 @@
  */
 
 const crypto = require('crypto');
+const db = require('../db/index');
 const repos = require('../db/repositories/index');
 const staffCapabilityService = require('./staffCapabilityService');
+const passwordPolicyService = require('./passwordPolicyService');
 
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 Hours (Admin Absolute Max Lifetime)
+const SESSION_TTL_MS = Math.min(Math.max(parseInt(process.env.ADMIN_SESSION_MAX_HOURS, 10) || 12, 1), 24) * 60 * 60 * 1000;
 const STAFF_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 Days (Sliding Staff Session Lifetime)
-const ADMIN_IDLE_TIMEOUT_MS = Math.min(Math.max(parseInt(process.env.ADMIN_SESSION_IDLE_MINUTES, 10) || 30, 5), 240) * 60 * 1000;
+const ADMIN_IDLE_TIMEOUT_MS = Math.min(Math.max(parseInt(process.env.ADMIN_SESSION_IDLE_MINUTES, 10) || 15, 5), 240) * 60 * 1000;
+const MAX_ACTIVE_ADMIN_SESSIONS = Math.min(Math.max(parseInt(process.env.ADMIN_MAX_ACTIVE_SESSIONS, 10) || 3, 1), 10);
 const MAX_FAILED_ATTEMPTS = 5;
 const COOLDOWN_PERIOD_MS = 5 * 60 * 1000; // 5 Minutes
 
@@ -131,88 +134,216 @@ async function ensureAdminUser(envPassword = null) {
 }
 
 /**
- * Admin Login Handler
+ * Admin Login Handler (password verification only — MFA/passkey orchestration lives in authSessionService).
+ * Verifies passwords verbatim (NO silent trim or truncation) using Argon2id/scrypt with auto-rehash.
  */
-async function loginAdmin({ username = 'admin', password, ipAddress = null, userAgent = null, deviceLabel = null, browser = null, os = null, trustedDeviceId = null }) {
-  if (!password || !password.trim()) {
-    return { success: false, error: 'Invalid administrator credentials.' };
+async function verifyAdminCredentials({ username = 'admin', password }) {
+  if (typeof password !== 'string' || password.length === 0) {
+    return { valid: false, error: 'Invalid administrator credentials.' };
   }
 
   // Auto-seed admin if database is newly initialized
   await ensureAdminUser();
 
-  const cleanUser = (username || 'admin').trim();
-  const cleanPass = password.trim();
-  const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+  const cleanUser = String(username || '').trim();
+  if (!cleanUser) {
+    return { valid: false, error: 'Invalid administrator credentials.' };
+  }
+  const envPass = process.env.ADMIN_PASSWORD || '';
 
-  // Environment-only password enforcement for primary 'admin' account when ADMIN_PASSWORD is set
+  // Environment password fallback for primary 'admin' account when configured
   if (cleanUser.toLowerCase() === 'admin' && envPass) {
-    const inBuf = Buffer.from(cleanPass);
-    const envBuf = Buffer.from(envPass);
+    const inBuf = Buffer.from(password, 'utf8');
+    const envBuf = Buffer.from(envPass, 'utf8');
     const isEnvMatch = inBuf.length === envBuf.length && crypto.timingSafeEqual(inBuf, envBuf);
-    if (!isEnvMatch) {
-      return { success: false, error: 'Invalid administrator credentials.' };
-    }
     let user = await repos.adminUsers.findByUsername('admin');
-    if (!user) {
-      const hash = hashPasswordScrypt(envPass);
-      user = await repos.adminUsers.createAdmin({
-        username: 'admin',
-        passwordHash: hash,
-        role: 'superadmin'
-      });
+    if (isEnvMatch) {
+      if (!user) {
+        const hashed = passwordPolicyService.hashPassword(envPass);
+        user = await repos.adminUsers.createAdmin({
+          username: 'admin',
+          passwordHash: hashed.hash,
+          passwordAlgo: hashed.algo,
+          passwordChangedAt: new Date().toISOString(),
+          role: 'superadmin'
+        });
+      }
+      if (!user.is_active) {
+        return { valid: false, inactive: true, error: 'Admin account is deactivated.' };
+      }
+      return { valid: true, user, source: 'env' };
     }
-    if (!user.is_active) {
-      return { success: false, error: 'Admin account is deactivated.' };
+    // If DB hash was changed explicitly via password rotation, allow DB hash verification below
+    if (!user || !user.password_hash || user.password_algo === 'scrypt') {
+      // Only fall through if user explicitly has a newer password_changed_at set
+      if (!user || !user.password_changed_at) {
+        return { valid: false, error: 'Invalid administrator credentials.' };
+      }
     }
-    await repos.adminUsers.updateLastLogin(user.id);
-    return issueAdminSession(user, ipAddress, userAgent, { deviceLabel, browser, os, trustedDeviceId });
   }
 
   const user = await repos.adminUsers.findByUsername(cleanUser);
   if (!user) {
-    return { success: false, error: 'Invalid administrator credentials.' };
+    return { valid: false, error: 'Invalid administrator credentials.' };
   }
-
   if (!user.is_active) {
-    return { success: false, error: 'Admin account is deactivated.' };
+    return { valid: false, inactive: true, error: 'Admin account is deactivated.' };
   }
 
-  const isValid = verifyPasswordScrypt(cleanPass, user.password_hash);
+  const isValid = passwordPolicyService.verifyPassword(password, user.password_hash);
   if (!isValid) {
-    return { success: false, error: 'Invalid administrator credentials.' };
+    return { valid: false, error: 'Invalid administrator credentials.' };
   }
 
-  await repos.adminUsers.updateLastLogin(user.id);
-  return issueAdminSession(user, ipAddress, userAgent, { deviceLabel, browser, os, trustedDeviceId });
+  // Opportunistic upgrade from legacy scrypt to Argon2id on successful login
+  if (passwordPolicyService.needsPasswordRehash(user.password_hash)) {
+    try {
+      const upgraded = passwordPolicyService.hashPassword(password);
+      await repos.adminUsers.updatePassword(user.id, upgraded.hash, { passwordAlgo: upgraded.algo });
+      user.password_hash = upgraded.hash;
+      user.password_algo = upgraded.algo;
+    } catch (_) {}
+  }
+
+  return { valid: true, user, source: 'db' };
+}
+
+async function loginAdmin({
+  username = 'admin',
+  password,
+  ipAddress = null,
+  userAgent = null,
+  deviceLabel = null,
+  browser = null,
+  os = null,
+  trustedDeviceId = null,
+  approximateLocation = null,
+  authMethod = 'password',
+  mfaVerified = false,
+  rotatedFromHash = null
+}) {
+  const check = await verifyAdminCredentials({ username, password });
+  if (!check.valid) {
+    return { success: false, inactive: Boolean(check.inactive), error: check.error };
+  }
+
+  await repos.adminUsers.updateLastLogin(check.user.id);
+  return issueAdminSession(check.user, ipAddress, userAgent, {
+    deviceLabel,
+    browser,
+    os,
+    trustedDeviceId,
+    approximateLocation,
+    authMethod,
+    mfaVerified,
+    rotatedFromHash
+  });
 }
 
 async function issueAdminSession(user, ipAddress, userAgent, deviceMeta = {}) {
-  const token = 'adm_' + crypto.randomBytes(32).toString('hex');
-  const tokenHash = hashToken(token);
-  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+  const enforceLimit = deviceMeta.enforceSessionLimit !== false;
+  const maxSessions = Number(deviceMeta.maxActiveSessions) || MAX_ACTIVE_ADMIN_SESSIONS;
 
-  await repos.authSessions.createSession({
-    tokenHash,
-    userType: 'admin',
-    adminId: user.id,
-    expiresAt,
-    ipAddress,
-    userAgent,
-    deviceLabel: deviceMeta.deviceLabel || null,
-    browser: deviceMeta.browser || null,
-    os: deviceMeta.os || null,
-    trustedDeviceId: deviceMeta.trustedDeviceId || null
+  return db.withTransaction(async (client) => {
+    // Check concurrent active session limit atomically
+    if (enforceLimit && typeof repos.authSessions.listActiveAdminSessionsForUpdate === 'function') {
+      const active = await repos.authSessions.listActiveAdminSessionsForUpdate(user.id, ADMIN_IDLE_TIMEOUT_MS, client);
+      const excludingRotated = deviceMeta.rotatedFromHash
+        ? active.filter((s) => s.token_hash !== deviceMeta.rotatedFromHash)
+        : active;
+      if (excludingRotated.length >= maxSessions) {
+        return {
+          success: false,
+          sessionLimitReached: true,
+          maxSessions,
+          activeCount: excludingRotated.length,
+          activeSessions: excludingRotated.map((s) => ({
+            tokenHash: s.token_hash,
+            deviceLabel: s.device_label || 'Unknown Device',
+            browser: s.browser || 'Unknown Browser',
+            os: s.os || 'Unknown OS',
+            createdAt: s.created_at,
+            lastActivityAt: s.last_activity_at || s.created_at,
+            approximateLocation: s.approximate_location || null,
+          })),
+          error: `Maximum active session limit (${maxSessions}) reached. Revoke an existing session to sign in.`
+        };
+      }
+    }
+
+    const token = 'adm_' + crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashToken(token);
+    const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+
+    await repos.authSessions.createSession({
+      tokenHash,
+      userType: 'admin',
+      adminId: user.id,
+      expiresAt,
+      ipAddress,
+      userAgent,
+      deviceLabel: deviceMeta.deviceLabel || null,
+      browser: deviceMeta.browser || null,
+      os: deviceMeta.os || null,
+      trustedDeviceId: deviceMeta.trustedDeviceId || null,
+      sessionEpoch: Number(user.security_epoch || 1),
+      authMethod: deviceMeta.authMethod || 'password',
+      mfaVerified: Boolean(deviceMeta.mfaVerified),
+      mfaVerifiedAt: deviceMeta.mfaVerified ? new Date() : null,
+      approximateLocation: deviceMeta.approximateLocation || null,
+      rotatedFromHash: deviceMeta.rotatedFromHash || null
+    }, client);
+
+    return {
+      success: true,
+      token,
+      tokenHash,
+      role: user.role,
+      username: user.username,
+      adminId: user.id,
+      authMethod: deviceMeta.authMethod || 'password',
+      mfaVerified: Boolean(deviceMeta.mfaVerified),
+      sessionEpoch: Number(user.security_epoch || 1),
+      expiresIn: SESSION_TTL_MS / 1000
+    };
   });
+}
 
-  return {
-    success: true,
-    token,
-    role: user.role,
-    username: user.username,
-    adminId: user.id,
-    expiresIn: SESSION_TTL_MS / 1000
-  };
+async function rotateAdminSession(oldToken, {
+  ipAddress = null,
+  userAgent = null,
+  deviceLabel = null,
+  browser = null,
+  os = null,
+  trustedDeviceId = null,
+  approximateLocation = null,
+  authMethod = 'password',
+  mfaVerified = false
+} = {}) {
+  const oldHash = oldToken ? hashToken(oldToken) : null;
+  const oldSess = oldHash ? await repos.authSessions.findActiveSession(oldHash) : null;
+  if (!oldSess || oldSess.user_type !== 'admin' || !oldSess.admin_id) {
+    return { success: false, error: 'Session not found or expired.' };
+  }
+  const user = await repos.adminUsers.findById(oldSess.admin_id);
+  if (!user || !user.is_active) {
+    return { success: false, error: 'Admin account is deactivated.' };
+  }
+  const issued = await issueAdminSession(user, ipAddress || oldSess.ip_address, userAgent || oldSess.user_agent, {
+    deviceLabel: deviceLabel || oldSess.device_label,
+    browser: browser || oldSess.browser,
+    os: os || oldSess.os,
+    trustedDeviceId: trustedDeviceId || oldSess.trusted_device_id,
+    approximateLocation: approximateLocation || oldSess.approximate_location,
+    authMethod: authMethod || oldSess.auth_method,
+    mfaVerified: Boolean(mfaVerified || oldSess.mfa_verified),
+    rotatedFromHash: oldHash,
+    enforceSessionLimit: false
+  });
+  if (issued.success && oldHash) {
+    await repos.authSessions.revokeSession(oldHash, 'session_rotation');
+  }
+  return issued;
 }
 
 /**
@@ -359,7 +490,7 @@ async function loginStaff({ identifier, pin, ipAddress = null, userAgent = null,
 /**
  * Validate Token & Session Recovery Middleware
  */
-async function validateSession(token) {
+async function validateSession(token, { skipIdleTouch = false } = {}) {
   if (!token) return { valid: false, error: 'Missing token' };
   const tokenHash = hashToken(token);
   const sess = await repos.authSessions.findActiveSession(tokenHash);
@@ -377,7 +508,7 @@ async function validateSession(token) {
     }
     const lastAct = sess.last_activity_at ? new Date(sess.last_activity_at).getTime() : new Date(sess.created_at).getTime();
     const nextExpiresAt = new Date(Date.now() + STAFF_SESSION_TTL_MS);
-    if (Date.now() - lastAct > 60 * 60 * 1000) {
+    if (!skipIdleTouch && Date.now() - lastAct > 60 * 60 * 1000) {
       repos.authSessions.extendStaffSession(tokenHash, nextExpiresAt).catch(() => {});
     }
     return {
@@ -397,12 +528,25 @@ async function validateSession(token) {
       await repos.authSessions.revokeSession(tokenHash, 'system_admin_deactivated');
       return { valid: false, error: 'Admin account is deactivated' };
     }
+    // Fail-closed: missing role MUST NOT hydrate privileged identity
+    if (!sess.admin_role || !String(sess.admin_role).trim()) {
+      await repos.authSessions.revokeSession(tokenHash, 'system_missing_role');
+      return { valid: false, error: 'Admin role configuration is missing' };
+    }
+    // Security epoch check: invalidated when password/privilege/lockdown bumps epoch
+    const userEpoch = Number(sess.admin_security_epoch || 1);
+    const sessEpoch = Number(sess.session_epoch || 1);
+    if (sessEpoch < userEpoch) {
+      await repos.authSessions.revokeSession(tokenHash, 'security_epoch_revoked');
+      return { valid: false, expiredReason: 'security_epoch', error: 'Session invalidated by security update. Please sign in again.' };
+    }
     const lastAct = sess.last_activity_at ? new Date(sess.last_activity_at).getTime() : new Date(sess.created_at).getTime();
     if (Date.now() - lastAct > ADMIN_IDLE_TIMEOUT_MS) {
       await repos.authSessions.revokeSession(tokenHash, 'session_expired_idle');
       return { valid: false, expiredReason: 'idle', error: 'Session expired due to inactivity' };
     }
-    if (Date.now() - lastAct > 60000) {
+    // Only genuine user activity extends idle timeout — background polling MUST NOT keep session alive
+    if (!skipIdleTouch && Date.now() - lastAct > 60000) {
       repos.authSessions.touchAdminSession(tokenHash).catch(() => {});
     }
     return {
@@ -411,12 +555,17 @@ async function validateSession(token) {
       adminId: sess.admin_id,
       adminUsername: sess.admin_username,
       adminRole: sess.admin_role,
+      authMethod: sess.auth_method || 'password',
+      mfaVerified: Boolean(sess.mfa_verified),
+      mfaVerifiedAt: sess.mfa_verified_at || null,
+      sessionEpoch: sessEpoch,
       createdAt: sess.created_at,
       lastActivityAt: sess.last_activity_at || sess.created_at,
       expiresAt: sess.expires_at,
       deviceLabel: sess.device_label,
       browser: sess.browser,
       os: sess.os,
+      approximateLocation: sess.approximate_location || null,
       tokenHash
     };
   }
@@ -442,12 +591,49 @@ async function revokeAllStaffSessions(staffId, reason = 'admin_action', client =
 }
 
 /**
- * Update Admin Password (DISABLED: Environment-only admin password policy)
+ * Change Admin Password (NIST SP 800-63B policy + Argon2id + revoke other sessions + epoch bump)
+ */
+async function changeAdminPassword({ adminId, currentPassword, newPassword, currentTokenHash = null, username = '' }) {
+  const user = await repos.adminUsers.findById(adminId);
+  if (!user || !user.is_active) {
+    return { success: false, statusCode: 404, error: 'Administrator account not found or inactive.' };
+  }
+  const verifyCurrent = await verifyAdminCredentials({ username: user.username, password: currentPassword });
+  if (!verifyCurrent.valid) {
+    return { success: false, statusCode: 401, error: 'Current password is incorrect.' };
+  }
+  const policyRes = await passwordPolicyService.validatePasswordPolicy(newPassword, {
+    username: username || user.username,
+    email: user.email || '',
+  });
+  if (!policyRes.valid) {
+    return { success: false, statusCode: 400, code: policyRes.code, error: policyRes.error };
+  }
+
+  const hashed = passwordPolicyService.hashPassword(newPassword);
+  await db.withTransaction(async (client) => {
+    await repos.adminUsers.updatePassword(user.id, hashed.hash, {
+      passwordAlgo: hashed.algo,
+      passwordChangedAt: new Date().toISOString(),
+      updatedBy: user.username,
+    }, client);
+    await repos.adminUsers.incrementSecurityEpoch(user.id, user.username, client);
+    if (currentTokenHash) {
+      await repos.authSessions.revokeOtherAdminSessions(currentTokenHash, 'password_changed', user.id, client);
+    } else {
+      await repos.authSessions.revokeAllForAdmin(user.id, 'password_changed', client);
+    }
+  });
+  return { success: true, message: 'Password updated and other active sessions revoked.' };
+}
+
+/**
+ * Update Admin Password (legacy stub kept safe)
  */
 async function updateAdminPassword() {
   return {
     success: false,
-    error: 'Admin password management is disabled. The administrator password is configured exclusively via server environment variables.'
+    error: 'Use the authenticated password change endpoint (/api/v1/auth/admin/password/change).'
   };
 }
 
@@ -528,6 +714,8 @@ async function unlockStaff({ staffCodeOrId, adminUser = 'admin', clearSessions =
 
 module.exports = {
   SESSION_TTL_MS,
+  ADMIN_IDLE_TIMEOUT_MS,
+  MAX_ACTIVE_ADMIN_SESSIONS,
   STAFF_SESSION_TTL_MS,
   MAX_FAILED_ATTEMPTS,
   COOLDOWN_PERIOD_MS,
@@ -538,6 +726,10 @@ module.exports = {
   verifyPin,
   needsPinRehash,
   ensureAdminUser,
+  verifyAdminCredentials,
+  issueAdminSession,
+  rotateAdminSession,
+  changeAdminPassword,
   loginAdmin,
   loginStaff,
   validateSession,

@@ -7,6 +7,7 @@ import { ThemeProvider } from './lib/themeContext';
 import { ToastProvider, ErrorBoundary, Card, AppIcon, LoadingState } from './components/ui';
 import { AdminShell } from './shell/AdminShell';
 import { LoginGate } from './shell/LoginGate';
+import { IdleWarningBanner } from './components/SessionLockModal';
 import { ROUTE_REGISTRY, preloadRouteModule } from './shell/routeRegistry';
 
 const AiMobileApprovalPage = React.lazy(() => import('./modules/ai/AiMobileApprovalPage'));
@@ -194,7 +195,12 @@ function AuthGate() {
     return <LoginGate />;
   }
 
-  return <AuthenticatedWorkspace />;
+  return (
+    <>
+      <AuthenticatedWorkspace />
+      <IdleWarningBanner />
+    </>
+  );
 }
 
 export default function App() {

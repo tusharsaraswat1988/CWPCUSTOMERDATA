@@ -7,6 +7,7 @@
  */
 'use strict';
 
+const adminStepUpService = require('../../services/adminStepUpService');
 const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const orgScopeService = require('../../services/orgScopeService');
 const compensationService = require('../../services/compensationService');
@@ -99,6 +100,12 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
   if (method === 'POST' && subPath === '/compensation-rules') {
     orgScopeService.assertPermission(scope, 'workforce.compensation.manage');
     const body = await readJsonBody(req);
+    const compStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'payroll.salary.modify', targetResourceId: String(body.staffId || body.designationCode || 'rule'), payload: body,
+    });
+    if (!compStep.ok) {
+      return sendError(res, compStep.error, compStep.statusCode || 403, compStep.code || 'STEP_UP_REQUIRED', compStep.policy);
+    }
     if (usePg) {
       const buId = body.businessUnitId || (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1')).rows[0]?.id;
       if (buId) orgScopeService.assertBusinessUnitAccess(scope, buId);
@@ -469,6 +476,10 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
   if (method === 'POST' && subPath.startsWith('/runs/') && subPath.endsWith('/approve')) {
     orgScopeService.assertPermission(scope, 'workforce.payroll.approve');
     const payrollRunId = subPath.slice('/runs/'.length, -'/approve'.length);
+    const prStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'payroll.run.finalize', targetResourceId: payrollRunId, payload: { action: 'approve' },
+    });
+    if (!prStep.ok) return sendError(res, prStep.error, prStep.statusCode || 403, prStep.code || 'STEP_UP_REQUIRED', prStep.policy);
     if (usePg) {
       if (!scope.isSuperadmin) {
         const existingRun = await wfPg.getPayrollRunSummaryPg(payrollRunId);
@@ -484,6 +495,10 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
   if (method === 'POST' && subPath.startsWith('/runs/') && subPath.endsWith('/finalize')) {
     orgScopeService.assertPermission(scope, 'workforce.payroll.finalize');
     const payrollRunId = subPath.slice('/runs/'.length, -'/finalize'.length);
+    const prStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'payroll.run.finalize', targetResourceId: payrollRunId, payload: { action: 'finalize' },
+    });
+    if (!prStep.ok) return sendError(res, prStep.error, prStep.statusCode || 403, prStep.code || 'STEP_UP_REQUIRED', prStep.policy);
     if (usePg) {
       if (!scope.isSuperadmin) {
         const existingRun = await wfPg.getPayrollRunSummaryPg(payrollRunId);
@@ -500,6 +515,10 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'workforce.payroll.reverse');
     const payrollRunId = subPath.slice('/runs/'.length, -'/reverse'.length);
     const body = await readJsonBody(req);
+    const prStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'payroll.run.finalize', targetResourceId: payrollRunId, payload: { ...body, action: 'reverse' },
+    });
+    if (!prStep.ok) return sendError(res, prStep.error, prStep.statusCode || 403, prStep.code || 'STEP_UP_REQUIRED', prStep.policy);
     if (usePg) {
       if (!scope.isSuperadmin) {
         const existingRun = await wfPg.getPayrollRunSummaryPg(payrollRunId);
@@ -516,6 +535,10 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'workforce.payroll.settle');
     const payrollRunId = subPath.slice('/runs/'.length, -'/settle'.length);
     const body = await readJsonBody(req);
+    const prStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'payroll.run.finalize', targetResourceId: payrollRunId, payload: { ...body, action: 'settle' },
+    });
+    if (!prStep.ok) return sendError(res, prStep.error, prStep.statusCode || 403, prStep.code || 'STEP_UP_REQUIRED', prStep.policy);
     if (usePg) {
       if (!scope.isSuperadmin) {
         const existingRun = await wfPg.getPayrollRunSummaryPg(payrollRunId);

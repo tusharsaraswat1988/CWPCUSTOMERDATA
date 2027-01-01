@@ -66,7 +66,7 @@ function applyCorsHeaders(req, res) {
     res.setHeader('Access-Control-Allow-Origin', originHeader);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token, X-CWP-Portal, X-CWP-Platform, Idempotency-Key');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token, X-Step-Up-Token, X-CWP-Portal, X-CWP-Platform, X-CWP-Background-Poll, Idempotency-Key');
     return { originPresent: true, allowed: true, origin: originHeader };
   }
 
@@ -782,7 +782,19 @@ async function enforcePostApiPolicy(req, payload, resolvers) {
   }
 
   if (auth.actor === 'admin' && Array.isArray(policy.requiredPermissions) && policy.requiredPermissions.length > 0) {
-    const rawRole = (auth.adminSess && (auth.adminSess.adminRole || auth.adminSess.role)) || 'superadmin';
+    // Fail-closed: missing role MUST NEVER default to superadmin
+    const rawRole = auth.adminSess && (auth.adminSess.adminRole || auth.adminSess.role);
+    if (!rawRole || !String(rawRole).trim()) {
+      return {
+        allowed: false,
+        status: 403,
+        body: {
+          success: false,
+          code: 'ROLE_MISSING',
+          error: 'Forbidden: Administrator role is missing from session.'
+        }
+      };
+    }
     const normRole = orgScopeService.normalizeRole(rawRole);
     if (normRole !== 'superadmin') {
       const rolePerms = orgScopeService.D17_ROLE_PERMISSIONS[normRole] || {};

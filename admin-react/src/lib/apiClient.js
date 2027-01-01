@@ -98,7 +98,15 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 /**
  * RESTful /api/v1/* transport with deterministic timeout and error normalization.
  */
-export async function restRequest(path, { method = 'GET', body, signal, timeoutMs = DEFAULT_TIMEOUT_MS, skipUnauthorizedHandler = false } = {}) {
+export async function restRequest(path, {
+  method = 'GET',
+  body,
+  signal,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  skipUnauthorizedHandler = false,
+  stepUpToken = '',
+  isBackgroundPoll = false,
+} = {}) {
   const headers = {};
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -106,6 +114,12 @@ export async function restRequest(path, { method = 'GET', body, signal, timeoutM
   if (method !== 'GET' && method !== 'HEAD') {
     const csrf = getCsrfToken();
     if (csrf) headers['X-CSRF-Token'] = csrf;
+  }
+  if (stepUpToken) {
+    headers['X-Step-Up-Token'] = stepUpToken;
+  }
+  if (isBackgroundPoll) {
+    headers['X-CWP-Background-Poll'] = '1';
   }
 
   const controller = new AbortController();
@@ -132,6 +146,7 @@ export async function restRequest(path, { method = 'GET', body, signal, timeoutM
     res = await fetch(path, {
       method,
       credentials: 'same-origin',
+      cache: 'no-store',
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller.signal,

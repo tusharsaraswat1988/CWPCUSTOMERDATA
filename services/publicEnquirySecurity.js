@@ -4,15 +4,17 @@
  * Security & Anti-Bot Protection Service for Public Service Enquiry Endpoints.
  *
  * Controls:
- *  - Trusted-proxy-aware client IP extraction
+ *  - Trusted-proxy-aware client IP extraction via proxyTrustService
  *  - Multi-instance PostgreSQL-backed rate limiting (reuses public.auth_rate_limits)
- *  - Cloudflare Turnstile server-side verification + SHA-256 replay protection
+ *  - Cloudflare Turnstile server-side verification + SHA-256 replay protection (turnstileService)
  *  - Explicit non-production dev challenge token (HMAC-signed, expiring, single-use)
- *  - Fails closed in production if Turnstile secret is missing
+ *  - Fails closed in production if Turnstile secret is missing or test keys are used
  */
 
 const crypto = require('node:crypto');
 const authRateLimitsRepo = require('../db/repositories/authRateLimitsRepo');
+const proxyTrustService = require('./proxyTrustService');
+const turnstileService = require('./turnstileService');
 const logger = require('../lib/logger');
 
 const DEFAULT_LIMITS = Object.freeze({
@@ -25,29 +27,18 @@ const DEFAULT_LIMITS = Object.freeze({
 });
 
 function sha256(value) {
-  return crypto.createHash('sha256').update(String(value || '')).digest('hex');
+  return turnstileService.sha256(value);
 }
 
 function getTurnstileConfig() {
-  const siteKey = String(
-    process.env.TURNSTILE_SITE_KEY ||
-    process.env.CLOUDFLARE_TURNSTILE_SITE_KEY ||
-    ''
-  ).trim();
-  const secretKey = String(
-    process.env.TURNSTILE_SECRET_KEY ||
-    process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY ||
-    ''
-  ).trim();
-  const isProd = process.env.NODE_ENV === 'production';
-  const configured = Boolean(siteKey && secretKey);
-  const devBypassAllowed = !isProd && String(process.env.PUBLIC_ENQUIRY_DEV_CAPTCHA_BYPASS || '').toLowerCase() === 'true';
+  const base = turnstileService.getTurnstileConfig();
+  const devBypassAllowed = !base.isProd && String(process.env.PUBLIC_ENQUIRY_DEV_CAPTCHA_BYPASS || '').toLowerCase() === 'true';
   return {
-    provider: configured ? 'turnstile' : (isProd ? 'unconfigured_prod' : 'dev_challenge'),
-    configured,
-    siteKey: configured ? siteKey : null,
-    secretKey: configured ? secretKey : null,
-    isProd,
+    provider: base.provider,
+    configured: base.configured,
+    siteKey: base.siteKey,
+    secretKey: base.secretKey,
+    isProd: base.isProd,
     devBypassAllowed,
   };
 }
@@ -98,26 +89,8 @@ function verifyDevChallengeToken(token) {
   return { ok: true, tokenHash: sha256(token) };
 }
 
-function isTrustedProxyEnabled() {
-  if (String(process.env.TRUST_PROXY || '').toLowerCase() === 'true') return true;
-  if (String(process.env.TRUST_PROXY || '').toLowerCase() === 'false') return false;
-  return Boolean(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PUBLIC_DOMAIN);
-}
-
 function getClientIp(req) {
-  if (isTrustedProxyEnabled()) {
-    const xff = req?.headers?.['x-forwarded-for'];
-    if (xff) {
-      const parts = String(xff).split(',').map((s) => s.trim()).filter(Boolean);
-      if (parts.length > 0) {
-        // Railway / standard single reverse proxy appends real client IP at the front or right
-        return parts[0].slice(0, 64);
-      }
-    }
-    const cfIp = req?.headers?.['cf-connecting-ip'];
-    if (cfIp) return String(cfIp).trim().slice(0, 64);
-  }
-  return String(req?.socket?.remoteAddress || req?.connection?.remoteAddress || 'unknown').slice(0, 64);
+  return String(proxyTrustService.getClientIp(req) || 'unknown').slice(0, 64);
 }
 
 /**
@@ -145,7 +118,6 @@ async function checkAndConsumeBucket(bucketKey, { maxAttempts, windowMs, repo = 
     return { allowed: true, count, retryAfterSec: 0 };
   } catch (err) {
     logger.warn('public_enquiry_rate_limit_error', { error: err?.message || 'db_error' });
-    // Fail open only for autocomplete reads in non-prod; callers handle critical paths
     return { allowed: true, count: 0, retryAfterSec: 0, degraded: true };
   }
 }
@@ -157,6 +129,14 @@ async function checkAndConsumeBucket(bucketKey, { maxAttempts, windowMs, repo = 
 async function reserveTokenNonce(tokenHash, ttlMs = 10 * 60_000, repo = authRateLimitsRepo) {
   const key = `enq_nonce:${tokenHash.slice(0, 48)}`;
   try {
+    if (repo && typeof repo.reserveNonce === 'function') {
+      return await repo.reserveNonce({
+        bucketKey: key,
+        bucketType: 'public_enq_nonce',
+        ttlMs,
+        metadata: { purpose: 'anti_bot_replay' },
+      });
+    }
     const existing = await repo.getBucket(key);
     if (existing) {
       return false;
@@ -184,50 +164,15 @@ async function verifyChallengeToken(token, remoteIp, { repo = authRateLimitsRepo
   const cfg = getTurnstileConfig();
 
   if (cfg.configured) {
-    const cleanToken = String(token || '').trim();
-    if (!cleanToken) {
-      return { ok: false, statusCode: 400, error: 'Security verification is required. Please complete the check and try again.', code: 'CAPTCHA_REQUIRED' };
-    }
-    const tokenHash = sha256(cleanToken);
-    const fresh = await reserveTokenNonce(tokenHash, 10 * 60_000, repo);
-    if (!fresh) {
-      return { ok: false, statusCode: 400, error: 'Security verification has already been used. Please refresh and try again.', code: 'CAPTCHA_REPLAY' };
-    }
-    try {
-      const form = new URLSearchParams();
-      form.set('secret', cfg.secretKey);
-      form.set('response', cleanToken);
-      if (remoteIp && remoteIp !== 'unknown') {
-        form.set('remoteip', remoteIp);
-      }
-      const verifyRes = await fetchImpl('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: form.toString(),
-      });
-      const data = await verifyRes.json();
-      if (!data || data.success !== true) {
-        logger.warn('public_enquiry_turnstile_failed', { ipHash: sha256(remoteIp).slice(0, 12), codes: data?.['error-codes'] || [] });
-        return { ok: false, statusCode: 400, error: 'Security verification failed or expired. Please try again.', code: 'CAPTCHA_INVALID' };
-      }
-      // Optional hostname & action binding when returned by Turnstile Siteverify
-      if (data.action && data.action !== 'public_service_enquiry') {
-        logger.warn('public_enquiry_turnstile_action_mismatch', { action: String(data.action).slice(0, 40) });
-        return { ok: false, statusCode: 400, error: 'Security verification action mismatch. Please refresh and try again.', code: 'CAPTCHA_INVALID' };
-      }
-      const allowedHostsEnv = String(process.env.TURNSTILE_ALLOWED_HOSTNAMES || '').trim();
-      const allowedHosts = allowedHostsEnv
-        ? allowedHostsEnv.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
-        : [process.env.CUSTOM_DOMAIN, process.env.RAILWAY_PUBLIC_DOMAIN].filter(Boolean).map((h) => String(h).trim().toLowerCase());
-      if (allowedHosts.length > 0 && data.hostname && !allowedHosts.includes(String(data.hostname).trim().toLowerCase())) {
-        logger.warn('public_enquiry_turnstile_hostname_mismatch', { hostname: String(data.hostname).slice(0, 80) });
-        return { ok: false, statusCode: 400, error: 'Security verification hostname mismatch. Please try again.', code: 'CAPTCHA_INVALID' };
-      }
-      return { ok: true, provider: 'turnstile' };
-    } catch (err) {
-      logger.error('public_enquiry_turnstile_error', { error: err?.message || 'verify_error' });
-      return { ok: false, statusCode: 503, error: 'Security verification service is temporarily unavailable. Please retry.', code: 'CAPTCHA_UNAVAILABLE' };
-    }
+    return turnstileService.verifyTurnstileToken({
+      token,
+      remoteIp,
+      expectedAction: 'public_service_enquiry',
+      fetchImpl,
+      repo,
+      noncePrefix: 'enq_nonce',
+      ttlMs: 10 * 60_000,
+    });
   }
 
   // Production MUST NEVER silently disable anti-bot verification

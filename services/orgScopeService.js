@@ -50,6 +50,9 @@ const D17_ROLE_PERMISSIONS = Object.freeze({
     'org.zone.manage': 'global',
     'org.read': 'global',
     'admin.users.manage': 'global',
+    'security.policy.manage': 'global',
+    'security.lockdown.execute': 'global',
+    'security.sessions.manage_all': 'global',
     'staff.manage': 'global',
     'staff.pin.reset': 'global',
     'crm.leads.read': 'global',
@@ -115,7 +118,8 @@ const D17_ROLE_PERMISSIONS = Object.freeze({
     'comm.inbox.write': 'global',
     'comm.otp.security.read': 'global',
     'comm.otp.security.manage': 'global',
-    'comm.worker.manage': 'global'
+    'comm.worker.manage': 'global',
+    'comm.campaign.bulk': 'global'
   }),
   business_unit_admin: Object.freeze({
     'org.zone.manage': 'bu',
@@ -158,7 +162,8 @@ const D17_ROLE_PERMISSIONS = Object.freeze({
     'comm.consent.write': 'bu',
     'comm.inbox.read': 'bu',
     'comm.inbox.write': 'bu',
-    'comm.otp.security.read': 'bu'
+    'comm.otp.security.read': 'bu',
+    'comm.campaign.bulk': 'bu'
   }),
   city_manager: Object.freeze({
     'org.zone.manage': 'city',

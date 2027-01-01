@@ -7,6 +7,7 @@
  * credit notes, write-offs, and reconciliation.
  */
 const crypto = require('crypto');
+const adminStepUpService = require('../../services/adminStepUpService');
 const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const orgScopeService = require('../../services/orgScopeService');
 const financialLedgerService = require('../../services/financialLedgerService');
@@ -419,6 +420,13 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     }
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
 
+    const raCreateStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.receiving_account.modify', targetResourceId: 'new', payload: body,
+    });
+    if (!raCreateStep.ok) {
+      return sendError(res, raCreateStep.error, raCreateStep.statusCode || 403, raCreateStep.code || 'STEP_UP_REQUIRED', raCreateStep.policy);
+    }
+
     if (usePg) {
       let resolvedBuId = businessUnitId;
       if (!resolvedBuId) {
@@ -505,6 +513,13 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.gst.policy.manage');
     const accountId = decodeURIComponent(raPatchMatch[1]);
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+
+    const raPatchStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.receiving_account.modify', targetResourceId: accountId, payload: body,
+    });
+    if (!raPatchStep.ok) {
+      return sendError(res, raPatchStep.error, raPatchStep.statusCode || 403, raPatchStep.code || 'STEP_UP_REQUIRED', raPatchStep.policy);
+    }
 
     if (usePg) {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountId)) {
@@ -780,6 +795,12 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const invoiceId = decodeURIComponent(cnMatch[1]);
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    const cnStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.credit_note.issue', targetResourceId: invoiceId, payload: body,
+    });
+    if (!cnStep.ok) {
+      return sendError(res, cnStep.error, cnStep.statusCode || 403, cnStep.code || 'STEP_UP_REQUIRED', cnStep.policy);
+    }
     if (usePg) {
       const invRes = await db.query('SELECT id, business_unit_id FROM public.billing_documents WHERE id = $1 LIMIT 1', [invoiceId]);
       const inv = invRes.rows[0];
@@ -805,6 +826,12 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const invoiceId = decodeURIComponent(woMatch[1]);
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    const woStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.invoice.cancel', targetResourceId: invoiceId, payload: body,
+    });
+    if (!woStep.ok) {
+      return sendError(res, woStep.error, woStep.statusCode || 403, woStep.code || 'STEP_UP_REQUIRED', woStep.policy);
+    }
     if (usePg) {
       const invRes = await db.query('SELECT id, business_unit_id FROM public.billing_documents WHERE id = $1 LIMIT 1', [invoiceId]);
       const inv = invRes.rows[0];
@@ -1742,6 +1769,12 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.allocation.reverse');
     const allocationId = decodeURIComponent(revAllocMatch[1]);
     const body = await readJsonBody(req);
+    const revAllocStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.allocation.reverse', targetResourceId: allocationId, payload: body,
+    });
+    if (!revAllocStep.ok) {
+      return sendError(res, revAllocStep.error, revAllocStep.statusCode || 403, revAllocStep.code || 'STEP_UP_REQUIRED', revAllocStep.policy);
+    }
     if (usePg) {
       const crSvc = deps.creditAndRefundService || createCreditAndRefundService({ db });
       const resData = await db.withTransaction(client => crSvc.reverseAllocationV23(client, { allocationId, reason: body.reason, actor: actorName, scope }));

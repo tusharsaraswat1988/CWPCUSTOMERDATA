@@ -13,6 +13,7 @@
 
 const crypto = require('crypto');
 const repos = require('../db/repositories/index');
+const proxyTrustService = require('./proxyTrustService');
 
 // -------------------------------------------------------------------------
 // Validated Policy Configuration
@@ -23,10 +24,14 @@ function parseClampedInt(val, def, min, max) {
   return Math.min(Math.max(n, min), max);
 }
 
-const IDLE_MINUTES = parseClampedInt(process.env.ADMIN_SESSION_IDLE_MINUTES, 30, 5, 240);
+const IDLE_MINUTES = parseClampedInt(process.env.ADMIN_SESSION_IDLE_MINUTES, 15, 5, 240);
+const IDLE_WARNING_MINUTES = parseClampedInt(process.env.ADMIN_SESSION_IDLE_WARNING_MINUTES, 2, 1, 15);
 const MAX_HOURS = parseClampedInt(process.env.ADMIN_SESSION_MAX_HOURS, 12, 1, 24);
+const MAX_ACTIVE_SESSIONS = parseClampedInt(process.env.ADMIN_MAX_ACTIVE_SESSIONS, 3, 1, 10);
+const AUDIT_RETENTION_DAYS = parseClampedInt(process.env.ADMIN_AUDIT_RETENTION_DAYS, 365, 30, 1825);
 
-const ADMIN_IDLE_TIMEOUT_MS = IDLE_MINUTES * 60 * 1000; // Default 30 minutes
+const ADMIN_IDLE_TIMEOUT_MS = IDLE_MINUTES * 60 * 1000; // Default 15 minutes
+const ADMIN_IDLE_WARNING_MS = IDLE_WARNING_MINUTES * 60 * 1000; // Default 2 minutes before expiry
 const ADMIN_ABSOLUTE_TTL_MS = MAX_HOURS * 60 * 60 * 1000; // Default 12 hours
 const TRUSTED_DEVICE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const CAPTCHA_TTL_MS = 3 * 60 * 1000; // 3 minutes
@@ -46,8 +51,30 @@ const COOKIE_SESSION = 'cwp_adm_sess';
 const COOKIE_DEVICE = 'cwp_adm_dev';
 const COOKIE_CSRF = 'cwp_csrf';
 
-// Ephemeral HMAC key for opaque UI references (never exposes DB UUIDs or token hashes)
-const REF_HMAC_KEY = crypto.randomBytes(32);
+// Stable multi-instance HMAC key derived from configured secret material.
+// Falls back to ephemeral CSPRNG only when zero env secrets exist (isolated unit tests).
+function resolveRefHmacKey() {
+  const seed = String(
+    process.env.ADMIN_SECURITY_HMAC_SECRET ||
+    process.env.AUTH_SECRET ||
+    process.env.SESSION_SECRET ||
+    process.env.ADMIN_MFA_ENCRYPTION_KEY ||
+    process.env.DATABASE_URL_UNPOOLED ||
+    process.env.ADMIN_PASSWORD ||
+    ''
+  ).trim();
+  if (!seed) return crypto.randomBytes(32);
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(seed, 'utf8'),
+      Buffer.from('cwp-admin-security-shield-v1', 'utf8'),
+      Buffer.from('opaque-ui-ref-v1', 'utf8'),
+      32
+    )
+  );
+}
+const REF_HMAC_KEY = resolveRefHmacKey();
 
 function makeOpaqueRef(prefix, rawId) {
   const sig = crypto.createHmac('sha256', REF_HMAC_KEY).update(String(rawId)).digest('hex').slice(0, 16);
@@ -83,12 +110,7 @@ function parseCookies(req) {
 }
 
 function isHttpsRequest(req) {
-  if (!req) return false;
-  if (req.socket && req.socket.encrypted) return true;
-  const rawProto = req.headers && (req.headers['x-forwarded-proto'] || req.headers['x-forwarded-protocol']);
-  const proto = Array.isArray(rawProto) ? rawProto[0] : rawProto;
-  if (proto && String(proto).toLowerCase().split(',')[0].trim() === 'https') return true;
-  return false;
+  return proxyTrustService.isHttpsRequest(req);
 }
 
 function buildCookieHeader(name, value, opts = {}) {
@@ -144,18 +166,7 @@ function parseUserAgent(ua) {
 }
 
 function maskIp(ip) {
-  if (!ip || ip === 'unknown') return 'Unknown';
-  const s = String(ip).trim();
-  if (s === '::1' || s === '127.0.0.1') return 'Localhost';
-  if (s.includes('.')) {
-    const segs = s.split('.');
-    if (segs.length === 4) return `${segs[0]}.${segs[1]}.*.*`;
-  }
-  if (s.includes(':')) {
-    const segs = s.split(':');
-    return `${segs.slice(0, 2).join(':')}:*`;
-  }
-  return 'Masked';
+  return proxyTrustService.maskIp(ip);
 }
 
 // -------------------------------------------------------------------------
@@ -493,23 +504,55 @@ function pushMemoryEvent(evt) {
   }
 }
 
+function sanitizeAuditMetadata(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const blocked = /(password|token|secret|cookie|authorization|recovery|pin|otp|ciphertext|key)/i;
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (blocked.test(k)) continue;
+    if (typeof v === 'string') {
+      out[k] = v.replace(/\b(adm|stf|dev|su|rec|cap)_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]').slice(0, 200);
+    } else if (typeof v === 'number' || typeof v === 'boolean' || v === null) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 async function logSecurityEvent({
   eventType,
   actor = 'admin',
+  actorAdminId = null,
   ipAddress = null,
+  approximateLocation = null,
   userAgent = null,
   summary,
+  severity = 'info',
+  correlationId = null,
+  metadata = {},
   isNeon = false
 }) {
   const { browser, os } = parseUserAgent(userAgent);
-  const safeSummary = String(summary || eventType).slice(0, 300);
+  const safeSummary = String(summary || eventType)
+    .replace(/\b(adm|stf|dev|su|rec|cap)_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
+    .slice(0, 300);
+  const maskedIp = maskIp(ipAddress);
+  const safeSeverity = ['info', 'warning', 'high', 'critical'].includes(severity) ? severity : 'info';
+  const safeMeta = sanitizeAuditMetadata(metadata);
+  const corrId = correlationId || ('corr_' + crypto.randomBytes(6).toString('hex'));
   const evt = {
     event_type: eventType,
     actor: String(actor || 'admin').slice(0, 80),
+    actor_admin_id: actorAdminId || null,
     ip_address: ipAddress ? String(ipAddress).slice(0, 45) : null,
+    ip_masked: maskedIp,
+    approximate_location: approximateLocation || null,
     browser,
     os,
     summary: safeSummary,
+    severity: safeSeverity,
+    correlation_id: corrId,
+    metadata: safeMeta,
     created_at: new Date().toISOString()
   };
 
@@ -520,10 +563,17 @@ async function logSecurityEvent({
       await repos.adminSecurity.logSecurityEvent({
         eventType: evt.event_type,
         actor: evt.actor,
+        actorAdminId: evt.actor_admin_id,
         ipAddress: evt.ip_address,
+        ipMasked: evt.ip_masked,
+        approximateLocation: evt.approximate_location,
         browser: evt.browser,
         os: evt.os,
-        summary: evt.summary
+        summary: evt.summary,
+        severity: evt.severity,
+        correlationId: evt.correlation_id,
+        metadata: evt.metadata,
+        retentionDays: AUDIT_RETENTION_DAYS
       });
     } catch (e) {
       // Never fail auth flow if audit log write has transient issue
@@ -532,27 +582,50 @@ async function logSecurityEvent({
   return evt;
 }
 
-async function listSecurityEventsForUI({ limit = 50, isNeon = false } = {}) {
+async function listSecurityEventsForUI({
+  limit = 50,
+  offset = 0,
+  eventType = null,
+  severity = null,
+  actor = null,
+  search = null,
+  isNeon = false
+} = {}) {
   let rows = [];
+  let total = 0;
   if (isNeon) {
     try {
-      rows = await repos.adminSecurity.listSecurityEvents(limit);
+      const filters = { limit, offset, eventType, severity, actor, search };
+      rows = await repos.adminSecurity.listSecurityEvents(filters);
+      total = typeof repos.adminSecurity.countSecurityEvents === 'function'
+        ? await repos.adminSecurity.countSecurityEvents(filters)
+        : rows.length;
     } catch (e) {
-      rows = memorySecurityEvents.slice(0, limit);
+      rows = memorySecurityEvents.slice(offset, offset + limit);
+      total = memorySecurityEvents.length;
     }
   } else {
-    rows = memorySecurityEvents.slice(0, limit);
+    rows = memorySecurityEvents.slice(offset, offset + limit);
+    total = memorySecurityEvents.length;
   }
 
-  return rows.map(r => ({
+  const events = rows.map(r => ({
+    id: r.id ? makeOpaqueRef('evt', r.id) : null,
     eventType: r.event_type,
+    severity: r.severity || 'info',
     actor: r.actor,
     browser: r.browser || 'Unknown',
     os: r.os || 'Unknown',
-    ipMasked: maskIp(r.ip_address),
+    ipMasked: r.ip_masked || maskIp(r.ip_address),
+    approximateLocation: r.approximate_location || null,
+    correlationId: r.correlation_id || null,
     summary: r.summary,
+    metadata: r.metadata || {},
     createdAt: r.created_at
   }));
+  // Preserve array compatibility when called directly as a list
+  events.total = total;
+  return events;
 }
 
 // -------------------------------------------------------------------------
@@ -589,20 +662,26 @@ async function registerOrTouchTrustedDevice({
   req,
   adminId = null,
   ipAddress = null,
+  approximateLocation = null,
   userAgent = null,
+  enrolledVia = 'login',
   isNeon = false
 } = {}) {
   const recognition = await recognizeTrustedDevice({ req, isNeon });
   const { browser, os, deviceLabel } = parseUserAgent(userAgent);
+  const ipMasked = maskIp(ipAddress);
+  const approxLoc = approximateLocation || proxyTrustService.getApproximateLocation(req, ipAddress);
 
-  if (recognition.recognized && recognition.device) {
+  if (recognition.recognized && recognition.device && (!adminId || !recognition.device.admin_id || String(recognition.device.admin_id) === String(adminId))) {
     if (isNeon) {
       try {
-        await repos.adminSecurity.touchTrustedDevice(recognition.device.id, ipAddress);
+        await repos.adminSecurity.touchTrustedDevice(recognition.device.id, ipAddress, { ipMasked, approximateLocation: approxLoc });
       } catch (e) {}
     } else {
       recognition.device.last_used_at = new Date().toISOString();
       recognition.device.ip_address = ipAddress || recognition.device.ip_address;
+      recognition.device.last_ip_masked = ipMasked;
+      recognition.device.approximate_location = approxLoc;
     }
     return {
       isNew: false,
@@ -612,7 +691,7 @@ async function registerOrTouchTrustedDevice({
     };
   }
 
-  // Issue new cryptographically random device token
+  // Issue new cryptographically random device token bound to adminId
   const rawToken = 'dev_' + crypto.randomBytes(32).toString('hex');
   const tokenHash = hashToken(rawToken);
   const trustExpiresAt = new Date(Date.now() + TRUSTED_DEVICE_TTL_MS);
@@ -625,7 +704,10 @@ async function registerOrTouchTrustedDevice({
       browser,
       os,
       trustExpiresAt,
-      ipAddress
+      ipAddress,
+      ipMasked,
+      approximateLocation: approxLoc,
+      enrolledVia
     });
     return { isNew: true, rawToken, tokenHash, device: dev };
   }
@@ -641,7 +723,11 @@ async function registerOrTouchTrustedDevice({
     last_used_at: new Date().toISOString(),
     trust_expires_at: trustExpiresAt.toISOString(),
     revoked_at: null,
-    ip_address: ipAddress
+    ip_address: ipAddress,
+    ip_masked: ipMasked,
+    last_ip_masked: ipMasked,
+    approximate_location: approxLoc,
+    enrolled_via: enrolledVia
   };
   memoryTrustedDevices.set(tokenHash, memDev);
   return { isNew: true, rawToken, tokenHash, device: memDev };
@@ -663,6 +749,9 @@ async function listTrustedDevicesForUI({ adminId = null, currentDeviceHash = nul
     deviceLabel: d.device_label,
     browser: d.browser,
     os: d.os,
+    ipMasked: d.last_ip_masked || d.ip_masked || null,
+    approximateLocation: d.approximate_location || null,
+    enrolledVia: d.enrolled_via || null,
     firstRegisteredAt: d.first_registered_at,
     lastUsedAt: d.last_used_at,
     trustExpiresAt: d.trust_expires_at,
@@ -989,7 +1078,10 @@ function createPersistentRateLimitStore(rateLimitsRepo = require('../db/reposito
 
 module.exports = {
   ADMIN_IDLE_TIMEOUT_MS,
+  ADMIN_IDLE_WARNING_MS,
   ADMIN_ABSOLUTE_TTL_MS,
+  MAX_ACTIVE_SESSIONS,
+  AUDIT_RETENTION_DAYS,
   TRUSTED_DEVICE_TTL_MS,
   CAPTCHA_TTL_MS,
   COOKIE_SESSION,

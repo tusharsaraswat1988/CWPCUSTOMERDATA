@@ -46,6 +46,17 @@ async function assertExecutionAuthorized(client, {
     deny('Security epoch changed; authorization invalidated', 'EPOCH_INVALIDATED', 403);
   }
 
+  // 1b. Enforce platform-wide emergency lockdown (Security Shield v1.0)
+  const shieldRes = await client.query(
+    `SELECT lockdown_active FROM public.platform_security_state WHERE singleton = TRUE LIMIT 1`
+  ).catch((err) => {
+    if (err && err.code === '42P01') return { rows: [] };
+    throw err;
+  });
+  if (shieldRes.rows.length > 0 && shieldRes.rows[0].lockdown_active === true) {
+    deny('Platform is in emergency security lockdown; AI write execution is suspended.', 'PLATFORM_LOCKDOWN_ACTIVE', 423);
+  }
+
   // 2. If tied to a specific passkey credential, verify it is still unrevoked and owned by ownerId
   if (approvalCredentialId !== null && approvalCredentialId !== undefined) {
     const credRes = await client.query(

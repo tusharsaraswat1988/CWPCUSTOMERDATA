@@ -6,6 +6,7 @@
  */
 'use strict';
 
+const adminStepUpService = require('../../services/adminStepUpService');
 const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const orgScopeService = require('../../services/orgScopeService');
 const workforceMasterService = require('../../services/workforceMasterService');
@@ -992,6 +993,12 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
       }
     }
     const body = await readJsonBody(req);
+    const pinStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'api.credentials.modify', targetResourceId: staffId, payload: { entityType: 'staff_pin', action: 'reset' },
+    });
+    if (!pinStep.ok) {
+      return sendError(res, pinStep.error, pinStep.statusCode || 403, pinStep.code || 'STEP_UP_REQUIRED', pinStep.policy);
+    }
     const authService = deps.authService || require('../../services/authService');
     const result = await authService.resetStaffPin({
       staffId,

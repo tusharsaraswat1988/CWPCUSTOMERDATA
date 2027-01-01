@@ -504,8 +504,65 @@ function revokeAllStaffSessionsForId(staffId) {
   }
 }
 
-async function getSessionInfo(token, { rethrowOnDbError = false } = {}) {
+async function getSessionInfo(token, { rethrowOnDbError = false, skipIdleTouch = false } = {}) {
   if (!token) return null;
+
+  // Authoritative PostgreSQL check FIRST whenever Neon is configured so
+  // session revocation, security_epoch bumps, idle timeout, and lockdown take
+  // immediate effect across restarts and multiple replicas.
+  if (isNeonConfigured()) {
+    try {
+      const sess = await authService.validateSession(token, { skipIdleTouch });
+      if (sess && sess.valid) {
+        if (sess.userType === 'admin') {
+          if (!sess.adminRole || !String(sess.adminRole).trim()) {
+            adminSessions.delete(token);
+            return null;
+          }
+          recordAdminSession(token, {
+            createdAt: sess.createdAt ? new Date(sess.createdAt).getTime() : Date.now(),
+            lastActivityAt: sess.lastActivityAt ? new Date(sess.lastActivityAt).getTime() : Date.now(),
+            expiresAt: sess.expiresAt ? new Date(sess.expiresAt).getTime() : (Date.now() + SESSION_TTL_MS),
+            adminId: sess.adminId || null,
+            username: sess.adminUsername || 'admin',
+            role: sess.adminRole
+          });
+        } else if (sess.userType === 'staff') {
+          const parsedExp = sess.expiresAt ? new Date(sess.expiresAt).getTime() : NaN;
+          recordStaffSession(token, {
+            staffId: sess.staffId,
+            staffCode: sess.staffCode || sess.staffId,
+            staffName: sess.staffName,
+            staffPhone: sess.staffPhone,
+            createdAt: Date.now(),
+            expiresAt: Number.isFinite(parsedExp) ? parsedExp : (Date.now() + STAFF_SESSION_TTL_MS)
+          });
+        }
+        return sess;
+      }
+      // Explicitly revoked/expired in DB -> evict any local cache entry immediately
+      adminSessions.delete(token);
+      staffSessions.delete(token);
+      if (sess && sess.inactive) {
+        return {
+          valid: false,
+          userType: 'staff',
+          inactive: true,
+          error: sess.error || 'Staff account has been deactivated'
+        };
+      }
+      return null;
+    } catch (e) {
+      console.warn('[Session] Neon session validation warning:', e.message);
+      if (rethrowOnDbError) {
+        const transientErr = new Error('Session store temporarily unavailable');
+        transientErr.isTransientSessionError = true;
+        throw transientErr;
+      }
+      return null;
+    }
+  }
+
   if (isValidAdminSession(token)) {
     const s = adminSessions.get(token) || {};
     return { userType: 'admin', token, ...s };
@@ -523,57 +580,14 @@ async function getSessionInfo(token, { rethrowOnDbError = false } = {}) {
     };
   }
 
-  if (isNeonConfigured()) {
-    try {
-      const sess = await authService.validateSession(token);
-      if (sess && sess.valid) {
-        if (sess.userType === 'admin') {
-          recordAdminSession(token, {
-            createdAt: Date.now(),
-            expiresAt: Date.now() + SESSION_TTL_MS,
-            adminId: sess.adminId || null,
-            username: sess.adminUsername || 'admin',
-            role: sess.adminRole || 'superadmin'
-          });
-        } else if (sess.userType === 'staff') {
-          const parsedExp = sess.expiresAt ? new Date(sess.expiresAt).getTime() : NaN;
-          recordStaffSession(token, {
-            staffId: sess.staffId,
-            staffCode: sess.staffCode || sess.staffId,
-            staffName: sess.staffName,
-            staffPhone: sess.staffPhone,
-            createdAt: Date.now(),
-            expiresAt: Number.isFinite(parsedExp) ? parsedExp : (Date.now() + STAFF_SESSION_TTL_MS)
-          });
-        }
-        return sess;
-      }
-      if (sess && sess.inactive) {
-        return {
-          valid: false,
-          userType: 'staff',
-          inactive: true,
-          error: sess.error || 'Staff account has been deactivated'
-        };
-      }
-    } catch (e) {
-      console.warn('[Session] Neon session validation warning:', e.message);
-      if (rethrowOnDbError) {
-        const transientErr = new Error('Session store temporarily unavailable');
-        transientErr.isTransientSessionError = true;
-        throw transientErr;
-      }
-    }
-  }
-
   return null;
 }
 
-async function resolveAdminSession(token) {
+async function resolveAdminSession(token, opts = {}) {
   if (!token) return null;
-  const sess = await getSessionInfo(token, { rethrowOnDbError: true });
-  if (sess && sess.userType === 'admin') return sess;
-  if (isValidAdminSession(token)) {
+  const sess = await getSessionInfo(token, { rethrowOnDbError: true, skipIdleTouch: Boolean(opts.skipIdleTouch) });
+  if (sess && sess.userType === 'admin' && sess.valid !== false) return sess;
+  if (!isNeonConfigured() && isValidAdminSession(token)) {
     return { userType: 'admin', token };
   }
   return null;
@@ -2575,6 +2589,10 @@ async function handleHttpRequest(req, res) {
   if (pathname.startsWith('/api/v1/')) {
     const isPreAuthV1 = pathname === '/api/v1/auth/admin/captcha' ||
       pathname === '/api/v1/auth/admin/login' ||
+      pathname === '/api/v1/auth/admin/mfa/verify' ||
+      pathname === '/api/v1/auth/admin/passkeys/login/options' ||
+      pathname === '/api/v1/auth/admin/passkeys/login/verify' ||
+      pathname === '/api/v1/auth/admin/lockdown/recover' ||
       pathname === '/api/v1/auth/staff/login' ||
       pathname === '/api/v1/branding/public' ||
       pathname === '/api/v1/public-enquiry/config' ||
@@ -2590,11 +2608,22 @@ async function handleHttpRequest(req, res) {
       pathname === '/api/v1/communications/otp/resend';
     const isLogoutV1 = pathname === '/api/v1/auth/admin/logout' ||
       pathname === '/api/v1/auth/staff/logout';
+    // Enforce no-store on all /api/v1/* protected endpoints
+    if (!pathname.startsWith('/api/v1/branding/public')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.setHeader('Pragma', 'no-cache');
+    }
     const handledV1 = await handleApiV1Request(req, res, parsedUrl, {
       resolveAuthContext: async (request) => {
         if (isPreAuthV1) {
           return null;
         }
+        const isBackgroundPoll =
+          String(request.headers?.['x-cwp-background-poll'] || '').trim() === '1' ||
+          String(request.headers?.['x-cwp-background-poll'] || '').trim().toLowerCase() === 'true' ||
+          pathname === '/api/v1/auth/session' ||
+          pathname.startsWith('/api/v1/notifications/');
+        const scopedResolveAdmin = (tok) => resolveAdminSession(tok, { skipIdleTouch: isBackgroundPoll });
         const isReadOnly = request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS';
         const requestedActorHint = pathname === '/api/v1/auth/session'
           ? String(parsedUrl?.searchParams?.get('actor') || '').trim().toLowerCase()
@@ -2607,7 +2636,7 @@ async function handleHttpRequest(req, res) {
               request,
               { actor: 'staff', readOnly: isReadOnly },
               null,
-              { resolveAdminSession, resolveStaffSession }
+              { resolveAdminSession: scopedResolveAdmin, resolveStaffSession }
             )
           : null;
         if (!isStaffSessionProbe && (!auth || (!auth.ok && auth.status === 401 && !auth.inactive && !hasBearerHeader))) {
@@ -2615,7 +2644,7 @@ async function handleHttpRequest(req, res) {
             request,
             { actor: isStaffSelfRoute ? 'admin' : 'admin_or_staff', readOnly: isReadOnly },
             null,
-            { resolveAdminSession, resolveStaffSession }
+            { resolveAdminSession: scopedResolveAdmin, resolveStaffSession }
           );
         }
         if (!auth.ok) {

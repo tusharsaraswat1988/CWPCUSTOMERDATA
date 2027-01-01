@@ -1,6 +1,7 @@
 /**
  * /api/v1/crm Domain Router (Packages A, C & D)
  */
+const adminStepUpService = require('../../services/adminStepUpService');
 const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const defaultCrmService = require('../../services/crmService');
 const orgScopeService = require('../../services/orgScopeService');
@@ -224,6 +225,10 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
   if (method === 'DELETE' && deleteVehicleMatch) {
     orgScopeService.assertPermission(scope, 'crm.asset.delete');
     const vehicleId = decodeURIComponent(deleteVehicleMatch[1]);
+    const dvStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'ops.bulk_destructive', targetResourceId: vehicleId, payload: { entityType: 'vehicle', operation: 'delete' },
+    });
+    if (!dvStep.ok) return sendError(res, dvStep.error, dvStep.statusCode || 403, dvStep.code || 'STEP_UP_REQUIRED', dvStep.policy);
     const result = await crmService.deleteVehicleGuarded(vehicleId, {
       scope,
       actor: actorName,
@@ -237,6 +242,10 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
   if (method === 'DELETE' && deleteSolarMatch) {
     orgScopeService.assertPermission(scope, 'crm.asset.delete');
     const solarId = decodeURIComponent(deleteSolarMatch[1]);
+    const dsStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'ops.bulk_destructive', targetResourceId: solarId, payload: { entityType: 'solar_installation', operation: 'delete' },
+    });
+    if (!dsStep.ok) return sendError(res, dsStep.error, dsStep.statusCode || 403, dsStep.code || 'STEP_UP_REQUIRED', dsStep.policy);
     const result = await crmService.deleteSolarInstallationGuarded(solarId, {
       scope,
       actor: actorName,
@@ -466,6 +475,10 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     const body = await readJsonBody(req);
     orgScopeService.assertPermission(scope, 'crm.asset.delete');
     await assertTargetCustomerScope(scope, 'crm.asset.delete', custId, repos);
+    const caStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'ops.bulk_destructive', targetResourceId: custId, payload: { entityType: 'customer', operation: 'archive' },
+    });
+    if (!caStep.ok) return sendError(res, caStep.error, caStep.statusCode || 403, caStep.code || 'STEP_UP_REQUIRED', caStep.policy);
     const resObj = await adminService.archiveCustomer(custId, {
       reason: body.reason || 'Archived by administrator',
       adminUser: actorName

@@ -9,6 +9,7 @@
 
 const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const orgScopeService = require('../../services/orgScopeService');
+const adminStepUpService = require('../../services/adminStepUpService');
 const defaultReportsExportService = require('../../services/reportsExportService');
 const defaultDb = require('../../db');
 
@@ -43,6 +44,16 @@ async function handleReportsRoute({ method, subPath, req, res, authContext, deps
   if (method === 'POST' && subPath === '/export') {
     const rawBody = req ? await readJsonBody(req) : {};
     const body = orgScopeService.stripEscalationFields(rawBody);
+    const stepCheck = await adminStepUpService.checkStepUpForRequest({
+      req,
+      authContext,
+      actionKey: 'reports.bulk_export',
+      targetResourceId: String(body.reportId || body.reportKey || body.report || 'export'),
+      payload: body,
+    });
+    if (!stepCheck.ok) {
+      return sendError(res, stepCheck.error, stepCheck.statusCode || 403, stepCheck.code || 'STEP_UP_REQUIRED', stepCheck.policy);
+    }
     const format = String(body.format || 'csv').trim().toLowerCase();
     const result = await exportSvc.streamOrCollectReportExport({
       payload: body,
