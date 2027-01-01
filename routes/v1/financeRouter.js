@@ -98,6 +98,115 @@ function assertRecordBuAccess(scope, record, entityLabel = 'Record') {
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function enrichPaymentsWithAllocationDetails(db, rows = []) {
+  if (!Array.isArray(rows) || rows.length === 0 || !db || typeof db.query !== 'function') return rows;
+  const invIds = new Set();
+  const bookIds = new Set();
+  for (const row of rows) {
+    const reqs = Array.isArray(row?.requested_allocations) ? row.requested_allocations : [];
+    for (const a of reqs) {
+      const iId = a?.invoiceId || a?.invoice_id || a?.documentId || a?.document_id;
+      const bId = a?.bookingId || a?.booking_id;
+      if (iId && UUID_RE.test(String(iId))) invIds.add(String(iId));
+      if (bId && UUID_RE.test(String(bId))) bookIds.add(String(bId));
+    }
+  }
+  if (invIds.size === 0 && bookIds.size === 0) return rows;
+
+  const [invRes, bookRes] = await Promise.all([
+    invIds.size > 0
+      ? db.query(
+          `SELECT bd.id, bd.document_number, bd.doc_type, bd.document_status,
+                  bd.total_amount, bd.outstanding_balance, bd.issue_date, bd.due_date,
+                  bd.billing_cycle_start, bd.billing_cycle_end, bd.cycle_number,
+                  bk.start_date AS booking_start_date, bk.end_date AS booking_end_date,
+                  bk.status AS booking_status, pkg.name AS package_name, srv.name AS service_name,
+                  ct.contract_number
+           FROM public.billing_documents bd
+           LEFT JOIN public.bookings bk ON bk.id = bd.booking_id
+           LEFT JOIN public.packages pkg ON pkg.id = bk.package_id
+           LEFT JOIN public.services srv ON srv.id = bk.service_id
+           LEFT JOIN public.contracts ct ON ct.id = COALESCE(bd.contract_id, bk.contract_id)
+           WHERE bd.id = ANY($1::uuid[])`,
+          [Array.from(invIds)]
+        )
+      : Promise.resolve({ rows: [] }),
+    bookIds.size > 0
+      ? db.query(
+          `SELECT bk.id, bk.status AS booking_status, bk.start_date AS booking_start_date,
+                  bk.end_date AS booking_end_date, bk.total_amount, bk.due_amount,
+                  bk.asset_type, pkg.name AS package_name, srv.name AS service_name,
+                  ct.contract_number
+           FROM public.bookings bk
+           LEFT JOIN public.packages pkg ON pkg.id = bk.package_id
+           LEFT JOIN public.services srv ON srv.id = bk.service_id
+           LEFT JOIN public.contracts ct ON ct.id = bk.contract_id
+           WHERE bk.id = ANY($1::uuid[])`,
+          [Array.from(bookIds)]
+        ).catch(() => ({ rows: [] }))
+      : Promise.resolve({ rows: [] }),
+  ]);
+
+  const invMap = new Map(invRes.rows.map((r) => [String(r.id), r]));
+  const bookMap = new Map(bookRes.rows.map((r) => [String(r.id), r]));
+
+  return rows.map((row) => {
+    const reqs = Array.isArray(row?.requested_allocations) ? row.requested_allocations : [];
+    if (reqs.length === 0) return row;
+    const resolved = reqs.map((a) => {
+      const iId = a?.invoiceId || a?.invoice_id || a?.documentId || a?.document_id || null;
+      const bId = a?.bookingId || a?.booking_id || null;
+      const amount = Number(a?.amount ?? a?.allocatedAmount ?? 0);
+      if (iId) {
+        const inv = invMap.get(String(iId));
+        return inv
+          ? {
+              kind: 'invoice',
+              id: String(iId),
+              amount,
+              found: true,
+              document_number: inv.document_number || null,
+              doc_type: inv.doc_type || null,
+              status: inv.document_status || null,
+              total_amount: inv.total_amount,
+              due_amount: inv.outstanding_balance,
+              issue_date: inv.issue_date || null,
+              due_date: inv.due_date || null,
+              billing_cycle_start: inv.billing_cycle_start || null,
+              billing_cycle_end: inv.billing_cycle_end || null,
+              cycle_number: inv.cycle_number || null,
+              booking_start_date: inv.booking_start_date || inv.billing_cycle_start || null,
+              booking_end_date: inv.booking_end_date || inv.billing_cycle_end || null,
+              booking_status: inv.booking_status || null,
+              package_name: inv.package_name || inv.service_name || null,
+              contract_number: inv.contract_number || null,
+            }
+          : { kind: 'invoice', id: String(iId), amount, found: false };
+      }
+      const bk = bId ? bookMap.get(String(bId)) : null;
+      return bk
+        ? {
+            kind: 'booking',
+            id: String(bId),
+            amount,
+            found: true,
+            status: bk.booking_status || null,
+            total_amount: bk.total_amount,
+            due_amount: bk.due_amount,
+            booking_start_date: bk.booking_start_date || null,
+            booking_end_date: bk.booking_end_date || null,
+            booking_status: bk.booking_status || null,
+            package_name: bk.package_name || bk.service_name || null,
+            contract_number: bk.contract_number || null,
+          }
+        : { kind: 'booking', id: bId ? String(bId) : null, amount, found: false };
+    });
+    return { ...row, resolved_requested_allocations: resolved };
+  });
+}
+
 async function autoAllocateConfirmedPayment(client, {
   payment,
   crSvc,
@@ -1091,17 +1200,22 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
                 bk.end_date AS booking_end_date,
                 bk.total_amount AS booking_total_amount,
                 bk.due_amount AS booking_due_amount,
-                bk.asset_type AS booking_asset_type
+                bk.asset_type AS booking_asset_type,
+                pkg.name AS booking_package_name,
+                srv.name AS booking_service_name
          FROM public.v_payments_effective vpe
          LEFT JOIN public.payments p_cust ON p_cust.id = vpe.id
          LEFT JOIN public.staff st ON st.id = p_cust.collected_by_staff_id
          LEFT JOIN public.bookings bk ON bk.id = p_cust.booking_id
+         LEFT JOIN public.packages pkg ON pkg.id = bk.package_id
+         LEFT JOIN public.services srv ON srv.id = bk.service_id
          WHERE ${conds.join(' AND ')}
          ORDER BY vpe.effective_payment_date DESC, vpe.recorded_at DESC
          LIMIT $${params.length - 1} OFFSET $${params.length}`,
         params
       );
-      return sendSuccess(res, { payments: r.rows, total: r.rows.length });
+      const enriched = await enrichPaymentsWithAllocationDetails(db, r.rows);
+      return sendSuccess(res, { payments: enriched, total: enriched.length });
     }
     const list = receivables.listPayments({
       businessUnitId,
@@ -1137,19 +1251,24 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
                 bk.end_date AS booking_end_date,
                 bk.total_amount AS booking_total_amount,
                 bk.due_amount AS booking_due_amount,
-                bk.asset_type AS booking_asset_type
+                bk.asset_type AS booking_asset_type,
+                pkg.name AS booking_package_name,
+                srv.name AS booking_service_name
          FROM public.payments p
          LEFT JOIN public.customers cust ON cust.id = p.customer_id
          LEFT JOIN public.bookings bk ON bk.id = p.booking_id
+         LEFT JOIN public.packages pkg ON pkg.id = bk.package_id
+         LEFT JOIN public.services srv ON srv.id = bk.service_id
          WHERE ${conds.join(' AND ')}
          ORDER BY p.recorded_at DESC
          LIMIT 250`,
         params
       );
-      const totalAmount = r.rows.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      const enriched = await enrichPaymentsWithAllocationDetails(db, r.rows);
+      const totalAmount = enriched.reduce((sum, p) => sum + Number(p.amount || 0), 0);
       return sendSuccess(res, {
-        payments: r.rows,
-        count: r.rows.length,
+        payments: enriched,
+        count: enriched.length,
         totalAmount: Math.round((totalAmount + Number.EPSILON) * 100) / 100
       });
     }
@@ -1176,16 +1295,17 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const payment = await paymentsRepo.findEffectivePaymentById(paymentId);
     if (!payment) return sendError(res, 'Payment not found', 404, 'NOT_FOUND');
     if (payment.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
-    const [allocations, events, customerBookings, rcptRes] = await Promise.all([
+    const [allocations, events, customerBookings, rcptRes, enrichedPaymentArr] = await Promise.all([
       paymentsRepo.listAllocations({ paymentId: payment.id, includeReversed: true }),
       paymentsRepo.listPaymentEvents(payment.id),
       bookingsRepo.findByCustomerId(payment.customer_id),
-      db.query(`SELECT * FROM public.billing_documents WHERE payment_id = $1 AND doc_type = 'payment_receipt' LIMIT 1`, [payment.id]).catch(() => ({ rows: [] }))
+      db.query(`SELECT * FROM public.billing_documents WHERE payment_id = $1 AND doc_type = 'payment_receipt' LIMIT 1`, [payment.id]).catch(() => ({ rows: [] })),
+      enrichPaymentsWithAllocationDetails(db, [payment]).catch(() => [payment])
     ]);
     const verificationEvents = events.filter((e) => e.kind === 'verification');
     const correctionEvents = events.filter((e) => e.kind === 'correction');
     return sendSuccess(res, {
-      payment,
+      payment: enrichedPaymentArr[0] || payment,
       allocations,
       events,
       verificationEvents,

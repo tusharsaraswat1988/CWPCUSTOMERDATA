@@ -337,11 +337,11 @@ async function listAllocations({ paymentId = null, bookingId = null, invoiceId =
   const res = await runner.query(
     `SELECT pa.*, p.receipt_number, p.payment_mode, p.payment_date, p.verification_status,
             b.total_amount AS booking_total_amount, b.status AS booking_status,
-            inv.document_number AS invoice_number, inv.outstanding_balance AS invoice_outstanding_balance
+            inv.document_number AS invoice_number, inv.doc_type AS invoice_doc_type, inv.outstanding_balance AS invoice_outstanding_balance, b.start_date AS booking_start_date, b.end_date AS booking_end_date, pkg.name AS package_name, srv.name AS service_name, ct.contract_number
      FROM public.payment_allocations pa
      JOIN public.payments p ON pa.payment_id = p.id
      LEFT JOIN public.bookings b ON pa.booking_id = b.id
-     LEFT JOIN public.billing_documents inv ON pa.invoice_id = inv.id
+     LEFT JOIN public.billing_documents inv ON pa.invoice_id = inv.id LEFT JOIN public.packages pkg ON pkg.id = b.package_id LEFT JOIN public.services srv ON srv.id = b.service_id LEFT JOIN public.contracts ct ON ct.id = COALESCE(pa.contract_id, inv.contract_id, b.contract_id)
      ${where}
      ORDER BY pa.allocated_at DESC`,
     params

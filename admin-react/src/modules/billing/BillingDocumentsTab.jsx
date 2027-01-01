@@ -1184,11 +1184,11 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
                       <div>
                         <span className="font-mono font-semibold">{a.receipt_number}</span>
                         <span className="ml-2 text-slate-500">
-                          {formatIstDateDisplay(a.payment_date || a.allocated_at, { compact: true })} · {a.payment_mode} · {a.receiving_account_name || 'Account'}
+                          {formatIstDateDisplay(a.payment_date || a.allocated_at, { compact: true })} · {String(a.payment_mode || 'payment').replace(/_/g, ' ').toUpperCase()} · {a.receiving_account_name || 'Account'}
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <StatusBadge label={a.status} tone={a.status === 'active' ? 'success' : 'danger'} />
+                        <StatusBadge label={formatBusinessStatus(a.status)} tone={a.status === 'active' ? 'success' : 'danger'} />
                         <span className="font-semibold">{formatCurrency(a.allocated_amount)}</span>
                       </div>
                     </div>
@@ -1210,7 +1210,10 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
                           <button type="button" className="font-mono font-semibold text-blue-700 hover:underline" onClick={() => setSelectedDocId(ld.id)}>
                             {ld.document_number}
                           </button>
-                          <div className="text-[11px] text-slate-500">{String(ld.doc_type).replace(/_/g, ' ')} {ld.adjustment_direction ? `(${ld.adjustment_direction})` : ''}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {formatDocTypeLabel(ld.doc_type)}
+                            {ld.adjustment_direction ? ` (${ld.adjustment_direction === 'credit' ? 'Reduced' : 'Added'})` : ''}
+                          </div>
                         </div>
                         <span className="font-semibold">{formatCurrency(ld.total_amount)}</span>
                       </div>
@@ -1254,7 +1257,7 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
             </div>
           </div>
         ) : null}
-        {activeDoc?.customer_id && <details className="mt-4 rounded-xl border border-slate-200 p-3"><summary className="cursor-pointer font-semibold">Customer credits and refunds</summary><CustomerCreditsAndRefundsTab key={activeDoc.customer_id} customerId={activeDoc.customer_id} businessUnitId={activeDoc.business_unit_id || businessUnitId} businessUnits={businessUnits} /></details>}
+        {activeDoc?.customer_id && <details className="mt-4 rounded-xl border border-slate-200 p-3"><summary className="cursor-pointer font-semibold">Customer Credits &amp; Refunds</summary><CustomerCreditsAndRefundsTab key={activeDoc.customer_id} customerId={activeDoc.customer_id} businessUnitId={activeDoc.business_unit_id || businessUnitId} businessUnits={businessUnits} /></details>}
       </Drawer>
 
       {/* Print Preview Modal */}

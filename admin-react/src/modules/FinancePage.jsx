@@ -506,9 +506,9 @@ export default function FinancePage() {
       { value: '', label: list.length ? 'Select a contract...' : 'No matching contracts found' },
       ...list.map((c) => {
         const cust = c.customer_name || c.customerName || 'Customer';
-        const num = c.contract_number || c.contractNumber || String(c.id).slice(0, 8);
+        const num = c.contract_number || c.contractNumber || 'Contract';
         const type = String(c.contract_type || '').toUpperCase();
-        const status = String(c.status || '').replace(/_/g, ' ');
+        const status = formatBusinessStatus(c.status || '');
         return {
           value: c.id,
           label: `${num} · ${cust}${type ? ` (${type})` : ''}${status ? ` [${status}]` : ''}`,
@@ -1759,7 +1759,7 @@ export default function FinancePage() {
                       <div className="text-[11px] font-mono text-slate-500">
                         {(() => {
                           const raw = e.payment_receipt_number || e.bill_document_number || e.source_ref_label || '';
-                          if (!raw || /^(?:BILL|CANC|CCF|PAY|PAY-VER)-[0-9a-f]{8}-\d+/i.test(raw)) {
+                          if (!raw || /^[A-Z][A-Z0-9-]*-[0-9a-f]{8}-\d{10,}/i.test(raw)) {
                             return formatBusinessStatus(e.source_document_type || 'transaction');
                           }
                           return raw;
@@ -1796,7 +1796,7 @@ export default function FinancePage() {
                       <div>
                         <div className="text-xs font-medium text-slate-900">{l.customer_name || 'Payment'}</div>
                         <div className="text-[11px] font-mono text-slate-500">
-                          {l.receipt_number || String(l.entity_id || l.entityId || '—').slice(0, 8)}
+                          {l.receipt_number || 'Payment record'}
                           {l.payment_amount !== undefined ? ` · ${formatCurrency(l.payment_amount)}` : ''}
                         </div>
                       </div>
@@ -2050,11 +2050,26 @@ export default function FinancePage() {
                 <div className="space-y-2">
                   {activeAllocations.map((a) => (
                     <div key={a.id} className="p-2.5 rounded-xl border border-slate-200 text-xs space-y-1.5">
-                      <div className="flex justify-between">
-                        <span className="font-medium text-slate-800">
-                          {a.invoice_number || a.document_number || (a.booking_id ? `Booking (${String(a.booking_id).slice(0, 8)}…)` : 'Bill Adjustment')}
-                        </span>
-                        <span className="font-semibold tabular-nums">{formatCurrency(a.allocated_amount ?? a.amount)}</span>
+                      <div className="flex justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-medium text-slate-800 block">
+                            {a.invoice_number || a.document_number
+                              ? `${formatDocTypeLabel(a.invoice_doc_type || 'standard_service_bill', { short: true })} · ${a.invoice_number || a.document_number}`
+                              : a.package_name || a.service_name
+                                ? `${a.package_name || a.service_name}${a.booking_start_date ? ` (${formatIstDateDisplay(a.booking_start_date, { compact: true })}${a.booking_end_date ? ` – ${formatIstDateDisplay(a.booking_end_date, { compact: true })}` : ''})` : ''}`
+                                : a.booking_start_date
+                                  ? `Booking (${formatIstDateDisplay(a.booking_start_date, { compact: true })}${a.booking_end_date ? ` – ${formatIstDateDisplay(a.booking_end_date, { compact: true })}` : ''})`
+                                  : a.contract_number
+                                    ? `Contract ${a.contract_number}`
+                                    : 'Bill Adjustment'}
+                          </span>
+                          {a.allocated_at ? (
+                            <span className="text-[11px] text-slate-500">
+                              Linked {formatIstDateDisplay(a.allocated_at, { compact: true })}
+                            </span>
+                          ) : null}
+                        </div>
+                        <span className="font-semibold tabular-nums shrink-0">{formatCurrency(a.allocated_amount ?? a.amount)}</span>
                       </div>
                       {a.status === 'reversed' || a.is_reversed ? (
                         <StatusBadge label="Reversed" tone="danger" />
@@ -2445,10 +2460,21 @@ export default function FinancePage() {
         }
       >
         {reviewTarget ? (() => {
-          const reqAllocs = Array.isArray(reviewTarget.requested_allocations) ? reviewTarget.requested_allocations : [];
+          const resolvedAllocs = Array.isArray(reviewTarget.resolved_requested_allocations)
+            ? reviewTarget.resolved_requested_allocations
+            : [];
+          const rawReqAllocs = Array.isArray(reviewTarget.requested_allocations) ? reviewTarget.requested_allocations : [];
+          const reqAllocs = resolvedAllocs.length > 0
+            ? resolvedAllocs
+            : rawReqAllocs.map((a) => ({
+                kind: a.invoiceId || a.invoice_id ? 'invoice' : 'booking',
+                amount: Number(a.amount ?? a.allocatedAmount ?? 0),
+                found: false,
+              }));
           const hasExplicitAllocs = reqAllocs.length > 0;
           const hasLinkedBooking = Boolean(reviewTarget.booking_id);
           const isLinkedBookingCancelled = String(reviewTarget.booking_status || '').toLowerCase() === 'cancelled';
+          const linkedServiceName = reviewTarget.booking_package_name || reviewTarget.booking_service_name || '';
           const bookingRange = reviewTarget.booking_start_date
             ? `${formatIstDateDisplay(reviewTarget.booking_start_date, { compact: true })}${reviewTarget.booking_end_date ? ` – ${formatIstDateDisplay(reviewTarget.booking_end_date, { compact: true })}` : ''}`
             : '';
@@ -2477,27 +2503,93 @@ export default function FinancePage() {
               {hasExplicitAllocs ? (
                 <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-950">
                   <p className="font-semibold">Will adjust against:</p>
-                  {reqAllocs.map((a, i) => (
-                    <div key={i} className="flex justify-between gap-2">
-                      <span>{a.invoiceId || a.invoice_id ? 'Bill / Invoice' : 'Booking'} ({String(a.invoiceId || a.invoice_id || a.bookingId || a.booking_id).slice(0, 8)}…)</span>
-                      <span className="font-semibold tabular-nums">{formatCurrency(a.amount)}</span>
-                    </div>
-                  ))}
+                  <div className="space-y-2">
+                    {reqAllocs.map((a, i) => {
+                      const period = a.booking_start_date
+                        ? `${formatIstDateDisplay(a.booking_start_date, { compact: true })}${a.booking_end_date ? ` – ${formatIstDateDisplay(a.booking_end_date, { compact: true })}` : ''}`
+                        : '';
+                      const isTargetCancelled = String(a.status || '').toLowerCase() === 'cancelled' || String(a.booking_status || '').toLowerCase() === 'cancelled';
+                      const targetDue = a.due_amount !== undefined && a.due_amount !== null ? Number(a.due_amount) : null;
+                      const dueMismatch = a.found && targetDue !== null && targetDue + 0.01 < Number(a.amount || 0);
+                      const title = a.kind === 'invoice'
+                        ? (a.document_number
+                            ? `${formatDocTypeLabel(a.doc_type || 'standard_service_bill', { short: true })} · ${a.document_number}`
+                            : a.found
+                              ? formatDocTypeLabel(a.doc_type || 'standard_service_bill')
+                              : 'Bill details unavailable')
+                        : (a.package_name || 'Customer Booking');
+
+                      return (
+                        <div
+                          key={i}
+                          className={`rounded-lg border p-2.5 space-y-1 ${
+                            !a.found || isTargetCancelled || dueMismatch
+                              ? 'border-amber-300 bg-amber-50 text-amber-950'
+                              : 'border-blue-200 bg-white text-slate-900'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold">{title}</div>
+                              {a.kind === 'invoice' && a.package_name ? (
+                                <div className="text-[11px] text-slate-600">{a.package_name}</div>
+                              ) : null}
+                              {period ? (
+                                <div className="text-[11px] text-slate-600">Service period: <strong>{period}</strong></div>
+                              ) : a.issue_date ? (
+                                <div className="text-[11px] text-slate-600">Bill date: <strong>{formatIstDateDisplay(a.issue_date, { compact: true })}</strong></div>
+                              ) : null}
+                              {a.found && targetDue !== null ? (
+                                <div className="text-[11px] text-slate-600">
+                                  Current due: <strong>{formatCurrency(targetDue)}</strong>
+                                  {a.total_amount !== undefined && a.total_amount !== null ? ` of ${formatCurrency(a.total_amount)}` : ''}
+                                  {a.status ? ` · ${formatBusinessStatus(a.status)}` : ''}
+                                </div>
+                              ) : !a.found ? (
+                                <div className="text-[11px] text-amber-900">
+                                  We could not load details for this linked {a.kind === 'invoice' ? 'bill' : 'booking'}. Check the <strong>Customer Advance Balance</strong> option below or verify in the Bills tab before confirming.
+                                </div>
+                              ) : null}
+                              {isTargetCancelled ? (
+                                <div className="text-[11px] font-medium text-rose-700">
+                                  This {a.kind === 'invoice' ? 'bill' : 'booking'} is Cancelled — this payment will not be applied to it.
+                                </div>
+                              ) : dueMismatch ? (
+                                <div className="text-[11px] font-medium text-amber-900">
+                                  Pending due ({formatCurrency(targetDue)}) is less than {formatCurrency(a.amount)}.
+                                </div>
+                              ) : null}
+                            </div>
+                            <span className="font-bold tabular-nums shrink-0">{formatCurrency(a.amount)}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                   <label className="mt-2 flex items-start gap-2 pt-2 border-t border-blue-200 cursor-pointer">
                     <input type="checkbox" checked={leaveUnallocated} onChange={(e) => setLeaveUnallocated(e.target.checked)} className="mt-0.5" />
-                    <span>Do not adjust against this bill yet — keep the full {formatCurrency(reviewTarget.amount)} in Customer Advance Balance instead.</span>
+                    <span>
+                      Do not adjust against this bill yet — keep the full {formatCurrency(reviewTarget.amount)} in Customer Advance Balance instead.
+                      <span className="block text-[11px] text-blue-800/80 mt-0.5">
+                        Leave unchecked to apply this payment right away. Tick only if you want to keep it as advance for a different bill or booking.
+                      </span>
+                    </span>
                   </label>
                 </div>
               ) : hasLinkedBooking && isLinkedBookingCancelled ? (
                 <div className="space-y-1.5 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-950">
-                  <p className="font-semibold">Linked booking is Cancelled{bookingRange ? ` (${bookingRange})` : ''}</p>
+                  <p className="font-semibold">
+                    Linked booking is Cancelled{linkedServiceName ? ` — ${linkedServiceName}` : ''}{bookingRange ? ` (${bookingRange})` : ''}
+                  </p>
                   <p>
                     Confirming will <strong>not</strong> apply this payment to the cancelled booking. The full <strong>{formatCurrency(reviewTarget.amount)}</strong> will be saved in <strong>Customer Advance Balance</strong> so you can adjust it against another bill/booking (e.g., an earlier period&apos;s due) or issue a refund from the <strong>Payments</strong> tab.
                   </p>
                 </div>
               ) : hasLinkedBooking ? (
                 <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
-                  <p className="font-semibold">Linked to active booking{bookingRange ? ` (${bookingRange})` : ''}</p>
+                  <p className="font-semibold">
+                    Linked to active booking{linkedServiceName ? ` — ${linkedServiceName}` : ''}{bookingRange ? ` (${bookingRange})` : ''}
+                  </p>
                   <p>
                     Confirming will automatically reduce the pending due on this booking{reviewTarget.booking_due_amount !== undefined && reviewTarget.booking_due_amount !== null ? ` (current due: ${formatCurrency(reviewTarget.booking_due_amount)})` : ''}.
                   </p>

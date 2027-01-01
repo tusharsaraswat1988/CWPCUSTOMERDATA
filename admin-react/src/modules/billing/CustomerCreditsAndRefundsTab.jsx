@@ -111,7 +111,7 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
   const paymentsQuery = useQuery({
     queryKey: ['billing-v23-payments-for-refund', businessUnitId],
     enabled: requestRefundDialog.open && requestRefundDialog.sourceType === 'unallocated_payment',
-    queryFn: () => restRequest(`/api/v1/finance/payments${buQuery}`),
+    queryFn: () => restRequest(`/api/v1/finance/payments${buQuery ? `${buQuery}&` : '?'}verificationStatus=confirmed&limit=250`),
   });
 
   const credits = (creditsQuery.data?.credits || []).filter(c => !customerId || String(c.customer_id) === String(customerId));
@@ -412,7 +412,7 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
       render: (r) => (
         <div>
           <p className="font-medium text-slate-900">{r.customer_name || 'Customer'}</p>
-          <p className="text-[11px] text-slate-500">{r.customer_phone || r.customer_id?.slice(0, 8)}</p>
+          {r.customer_phone ? <p className="text-[11px] text-slate-500">{r.customer_phone}</p> : null}
         </div>
       ),
     },
@@ -599,7 +599,7 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
                       <StatusBadge label={ev.event_type} tone={ev.credit_balance_id ? 'info' : 'neutral'} />
                       <span className="font-semibold text-slate-900">{formatCurrency(ev.amount)}</span>
                       <span className="text-[11px] text-slate-500">
-                        {ev.credit_balance_id ? 'Pool-Level Event' : 'Document-Level Event (pool NULL)'}
+                        {ev.credit_balance_id ? 'Extra Credit' : 'Direct Bill Adjustment'}
                       </span>
                     </div>
                     {ev.target_document_number && (
@@ -738,7 +738,7 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
       <Dialog
         open={requestRefundDialog.open}
         onClose={() => setRequestRefundDialog({ open: false, sourceType: 'customer_credit', sourceId: '', amount: '', reason: '' })}
-        title="Request Refund (Isolated Source)"
+        title="Request Refund"
         size="md"
         footer={
           <>
@@ -759,18 +759,18 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
           </div>
 
           <Select
-            label="Refund Source Type *"
+            label="Refund From *"
             value={requestRefundDialog.sourceType}
             onChange={(e) => setRequestRefundDialog((p) => ({ ...p, sourceType: e.target.value, sourceId: '', amount: '' }))}
             options={[
-              { value: 'customer_credit', label: 'Customer Credit Pool (Excess Credit Only)' },
-              { value: 'unallocated_payment', label: 'Unallocated Payment Balance' },
+              { value: 'customer_credit', label: 'Extra Customer Credit' },
+              { value: 'unallocated_payment', label: 'Customer Advance Payment' },
             ]}
           />
 
           {requestRefundDialog.sourceType === 'customer_credit' ? (
             <Select
-              label="Source Customer Credit Pool *"
+              label="Select Extra Credit *"
               value={requestRefundDialog.sourceId}
               onChange={(e) => {
                 const match = credits.find((c) => c.id === e.target.value);
@@ -781,18 +781,18 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
                 }));
               }}
               options={[
-                { value: '', label: 'Select open credit pool...' },
+                { value: '', label: 'Select available extra credit...' },
                 ...credits
                   .filter((c) => Number(c.remaining_unapplied_credit || 0) > 0)
                   .map((c) => ({
                     value: c.id,
-                    label: `${c.source_credit_document_number} — ${c.customer_name} (Avail: ${formatCurrency(c.remaining_unapplied_credit)})`,
+                    label: `${c.source_credit_document_number} — ${c.customer_name} (Available: ${formatCurrency(c.remaining_unapplied_credit)})`,
                   })),
               ]}
             />
           ) : (
             <Select
-              label="Source Confirmed Unallocated Payment *"
+              label="Select Advance Payment *"
               value={requestRefundDialog.sourceId}
               onChange={(e) => {
                 const match = unallocatedPayments.find((pay) => pay.id === e.target.value);
@@ -803,10 +803,17 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
                 }));
               }}
               options={[
-                { value: '', label: 'Select unallocated payment...' },
+                {
+                  value: '',
+                  label: paymentsQuery.isLoading
+                    ? 'Loading advance payments...'
+                    : unallocatedPayments.length === 0
+                      ? 'No confirmed advance payments available'
+                      : 'Select advance payment...',
+                },
                 ...unallocatedPayments.map((pay) => ({
                   value: pay.id,
-                  label: `${pay.receipt_number || pay.id.slice(0, 8)} — ${pay.customer_name || 'Customer'} (Unallocated: ${formatCurrency(pay.unallocated_credit_amount ?? pay.unallocated_amount ?? pay.amount)})`,
+                  label: `${pay.receipt_number || 'Advance Payment'} — ${pay.customer_name || 'Customer'} (Available: ${formatCurrency(pay.unallocated_credit_amount ?? pay.unallocated_amount ?? pay.amount)})`,
                 })),
               ]}
             />
@@ -821,7 +828,7 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
             onChange={(e) => setRequestRefundDialog((p) => ({ ...p, amount: e.target.value }))}
           />
           <Textarea
-            label="Refund Reason *"
+            label="Refund Reason"
             required
             placeholder="Reason for refund..."
             value={requestRefundDialog.reason}
