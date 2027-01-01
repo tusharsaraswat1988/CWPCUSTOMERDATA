@@ -407,7 +407,8 @@ async function createBooking({
   actor = 'system',
   idempotencyKey = null,
   pricingSnapshot = null,
-  autoRenew = true
+  autoRenew = true,
+  eligibleVehicleIds = null
 }, addons = [], client = null) {
   const execute = async (runner) => {
     if (!customerId || !locationId || !assetType) {
@@ -595,7 +596,7 @@ async function createBooking({
 
     if (isDcc) {
       const { linkNewDccBooking } = require('../../services/dccBookingContractService');
-      await linkNewDccBooking({db,client:runner,booking,snapshot:issuance.snapshot,pricingSnapshot:basePricingSnap,frequency,autoRenew,actor,location:locRes.rows[0]});
+      await linkNewDccBooking({db,client:runner,booking,snapshot:issuance.snapshot,pricingSnapshot:basePricingSnap,frequency,autoRenew,eligibleVehicleIds,actor,location:locRes.rows[0]});
     }
     return findById(booking.id, runner);
   };

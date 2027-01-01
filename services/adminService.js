@@ -396,7 +396,8 @@ async function hydrateCustomerRows(customers, { category = null, staffId = null 
   // Fetch related entities for all fetched customers in parallel (single DB round-trip)
   const custIds = customers.map(c => c.id);
 
-  const [locsRes, vehsRes, solarsRes, bookingsRes, jobsRes, orgLookups, contractRes] = await Promise.all([
+  const todayIstForHydrate = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const [locsRes, vehsRes, solarsRes, bookingsRes, jobsRes, orgLookups, contractRes, dccNextRes, solarNextRes] = await Promise.all([
     db.query(
       'SELECT * FROM public.service_locations WHERE customer_id = ANY($1) AND deleted_at IS NULL ORDER BY is_primary DESC',
       [custIds]
@@ -478,12 +479,51 @@ async function hydrateCustomerRows(customers, { category = null, staffId = null 
     ),
     getCachedOrgLookups(),
     db.query(
-      `SELECT customer_id, COUNT(*) FILTER (WHERE status = 'active')::int AS active_count
-       FROM public.contracts
-       WHERE customer_id = ANY($1)
-       GROUP BY customer_id`,
+      `SELECT cnt.id, cnt.customer_id, cnt.contract_type, cnt.service_frequency,
+              cnt.start_date, cnt.end_date, cnt.asset_id, cnt.asset_sharing_mode,
+              p.name AS package_name,
+              st.name AS staff_name, st.staff_code,
+              r_info.route_id, r_info.route_name
+       FROM public.contracts cnt
+       LEFT JOIN public.packages p ON p.id = cnt.package_id
+       LEFT JOIN public.staff st ON st.id = cnt.assigned_staff_id
+       LEFT JOIN LATERAL (
+         SELECT r.id AS route_id, r.name AS route_name
+         FROM public.route_stops rs
+         JOIN public.routes r ON r.id = rs.route_id AND r.is_active = TRUE
+         WHERE rs.is_active = TRUE
+           AND (
+             rs.vehicle_id = cnt.asset_id
+             OR EXISTS (
+               SELECT 1 FROM public.contract_assets ca
+               WHERE ca.contract_id = cnt.id AND ca.is_active = TRUE AND ca.asset_id = rs.vehicle_id
+             )
+           )
+         ORDER BY rs.updated_at DESC NULLS LAST
+         LIMIT 1
+       ) r_info ON TRUE
+       WHERE cnt.customer_id = ANY($1) AND cnt.status = 'active'
+       ORDER BY CASE WHEN cnt.contract_type = 'dcc' THEN 0 ELSE 1 END, cnt.start_date DESC`,
       [custIds]
-    ).catch(() => ({ rows: [] }))
+    ).catch(() => ({ rows: [] })),
+    db.query(
+      `SELECT customer_id, MIN(job_date) AS next_job_date
+       FROM public.dcc_daily_jobs
+       WHERE customer_id = ANY($1)
+         AND status = 'auto_generated'
+         AND job_date >= $2::date
+       GROUP BY customer_id`,
+      [custIds, todayIstForHydrate]
+    ).catch(() => ({ rows: [] })),
+    db.query(
+      `SELECT customer_id, MIN(scheduled_date) AS next_visit_date
+       FROM public.work_occurrences
+       WHERE customer_id = ANY($1)
+         AND work_status IN ('unassigned', 'assigned', 'scheduled', 'in_progress', 'pending')
+         AND scheduled_date >= $2::date
+       GROUP BY customer_id`,
+      [custIds, todayIstForHydrate]
+    ).catch(() => ({ rows: [] })),
   ]);
 
   const locsByCust = new Map();
@@ -519,7 +559,16 @@ async function hydrateCustomerRows(customers, { category = null, staffId = null 
   const hybridByCust = new Map();
   const seeByCust = new Map();
   const { buById, cityById, zoneById } = orgLookups;
-  const activeContractsByCust = new Map(contractRes.rows.map(r => [String(r.customer_id), Number(r.active_count || 0)]));
+  const activeContractsListByCust = new Map();
+  for (const cr of (contractRes.rows || [])) {
+    const key = String(cr.customer_id);
+    if (!activeContractsListByCust.has(key)) activeContractsListByCust.set(key, []);
+    activeContractsListByCust.get(key).push(cr);
+  }
+  const activeContractsByCust = new Map();
+  for (const [k, list] of activeContractsListByCust.entries()) activeContractsByCust.set(k, list.length);
+  const dccNextByCust = new Map((dccNextRes.rows || []).map(r => [String(r.customer_id), r.next_job_date]));
+  const solarNextByCust = new Map((solarNextRes.rows || []).map(r => [String(r.customer_id), r.next_visit_date]));
 
   // Format into rich view model compatible with frontend expectations
   const results = [];
@@ -565,11 +614,20 @@ async function hydrateCustomerRows(customers, { category = null, staffId = null 
     const activeJob = jobs.find(j => ['pending', 'requested', 'booked', 'assigned', 'in_progress'].includes(j.status)) || null;
     const latestJob = activeJob || jobs[0] || null;
 
+    const activeContractsForCust = activeContractsListByCust.get(String(c.id)) || [];
+    const primaryActiveDccContract = activeContractsForCust.find(ct => ct.contract_type === 'dcc') || null;
+    const primaryActiveContract = primaryActiveDccContract || activeContractsForCust[0] || null;
+
     if (activeSub) {
       serviceCategory = 'Daily Car Cleaning';
       serviceStatus = 'active';
-      staffName = activeSub.staff_name || '';
-      assignedStaffId = activeSub.staff_code || (activeSub.staff_id ? 'STF01' : '');
+      staffName = activeSub.staff_name || primaryActiveDccContract?.staff_name || '';
+      assignedStaffId = activeSub.staff_code || primaryActiveDccContract?.staff_code || (activeSub.staff_id ? 'STF01' : '');
+    } else if (primaryActiveDccContract) {
+      serviceCategory = 'Daily Car Cleaning';
+      serviceStatus = 'active';
+      staffName = primaryActiveDccContract.staff_name || '';
+      assignedStaffId = primaryActiveDccContract.staff_code || '';
     } else if (stoppedSub) {
       serviceCategory = 'Daily Car Cleaning';
       serviceStatus = 'stopped';
@@ -639,8 +697,14 @@ async function hydrateCustomerRows(customers, { category = null, staffId = null 
       resolvedPackageName = activeHybrid.package_name;
       planSource = 'hybrid';
     } else if (activeSub) {
-      resolvedPackageName = activeSub.package_name || 'Daily Car Cleaning';
+      resolvedPackageName = activeSub.package_name || primaryActiveDccContract?.package_name || 'Daily Car Cleaning';
       planSource = 'dcc';
+    } else if (primaryActiveDccContract) {
+      resolvedPackageName = primaryActiveDccContract.package_name || 'Daily Car Cleaning';
+      planSource = 'dcc_contract';
+    } else if (primaryActiveContract && !activeCentralBooking) {
+      resolvedPackageName = primaryActiveContract.package_name || (primaryActiveContract.contract_type === 'solar_amc' ? 'Solar AMC' : serviceCategory);
+      planSource = 'contract';
     } else if (activeCentralBooking) {
       resolvedPackageName = activeCentralBooking.package_name || serviceCategory;
       planSource = 'booking';
@@ -788,7 +852,7 @@ async function hydrateCustomerRows(customers, { category = null, staffId = null 
       rotationNotes: activeSub?.rotation_notes || '',
       staffName: staffName,
       staffId: assignedStaffId,
-      routeName: activeSub?.route_name || '',
+      routeName: activeSub?.route_name || primaryActiveDccContract?.route_name || '',
       panelCount: solars[0]?.panel_count || c.panel_count || jobs[0]?.panel_count || null,
       panel_count: solars[0]?.panel_count || c.panel_count || jobs[0]?.panel_count || null,
       seaterType: vehs[0]?.seater_type || c.preferred_seater_type || jobs[0]?.seater_type || '5_seater',
@@ -807,21 +871,53 @@ async function hydrateCustomerRows(customers, { category = null, staffId = null 
       solarCount: solars.length,
       activeBookingsCount: subs.filter(s => s.status === 'active').length,
       activeContractsCount: activeContractsByCust.get(String(c.id)) || 0,
-      routeId: activeSub?.route_id || null,
+      hasActiveRecurringDcc: Boolean(activeSub || primaryActiveDccContract),
+      dccFrequency: primaryActiveDccContract?.service_frequency || activeSub?.frequency || null,
+      routeId: activeSub?.route_id || primaryActiveDccContract?.route_id || null,
       locality: primaryLoc?.locality || '',
       nextServiceDate: (() => {
-        const todayIso = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
-        const upcoming = jobs
+        const candidates = [];
+        const sjUpcoming = jobs
           .filter(j => ['pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress'].includes(String(j.status || '').toLowerCase()) && j.scheduled_date)
-          .map(j => ({
-            dateStr: String(j.scheduled_date).slice(0, 10),
-            raw: j.scheduled_date,
-            time: j.scheduled_time || null,
-            status: j.status
-          }))
-          .filter(j => j.dateStr >= todayIso)
-          .sort((a, b) => a.dateStr.localeCompare(b.dateStr));
-        return upcoming[0]?.raw || null;
+          .map(j => ({ dateStr: String(j.scheduled_date).slice(0, 10), raw: j.scheduled_date }))
+          .filter(j => j.dateStr >= todayIstForHydrate);
+        candidates.push(...sjUpcoming);
+        const dccNext = dccNextByCust.get(String(c.id));
+        if (dccNext) {
+          const ds = dccNext instanceof Date
+            ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(dccNext)
+            : String(dccNext).slice(0, 10);
+          if (ds >= todayIstForHydrate) candidates.push({ dateStr: ds, raw: ds });
+        }
+        const solNext = solarNextByCust.get(String(c.id));
+        if (solNext) {
+          const ds = solNext instanceof Date
+            ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(solNext)
+            : String(solNext).slice(0, 10);
+          if (ds >= todayIstForHydrate) candidates.push({ dateStr: ds, raw: ds });
+        }
+        if (candidates.length === 0 && (primaryActiveDccContract || activeSub)) {
+          const cStart = primaryActiveDccContract?.start_date
+            ? (primaryActiveDccContract.start_date instanceof Date
+              ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(primaryActiveDccContract.start_date)
+              : String(primaryActiveDccContract.start_date).slice(0, 10))
+            : todayIstForHydrate;
+          const nextD = cStart > todayIstForHydrate ? cStart : todayIstForHydrate;
+          return nextD;
+        }
+        candidates.sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+        return candidates[0]?.raw || null;
+      })(),
+      nextServiceSource: (() => {
+        const hasSj = jobs.some(j =>
+          ['pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress'].includes(String(j.status || '').toLowerCase()) &&
+          j.scheduled_date && String(j.scheduled_date).slice(0, 10) >= todayIstForHydrate
+        );
+        if (hasSj) return 'service_job';
+        if (dccNextByCust.get(String(c.id))) return 'dcc_daily_job';
+        if (solarNextByCust.get(String(c.id))) return 'solar_amc';
+        if (primaryActiveDccContract || activeSub) return 'dcc_recurring';
+        return null;
       })(),
       nextServiceTime: (() => {
         const todayIso = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -932,11 +1028,33 @@ async function listCustomersPaginated({
     conditions.push('c.is_active = FALSE');
   } else if (normStatus === 'upcoming_service') {
     params.push(todayIst);
-    conditions.push(`EXISTS (
-      SELECT 1 FROM public.service_jobs sj
-      WHERE sj.customer_id = c.id
-        AND sj.status IN ('pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress')
-        AND sj.scheduled_date >= $${params.length}::date
+    const tsIdx = params.length;
+    conditions.push(`(
+      EXISTS (
+        SELECT 1 FROM public.service_jobs sj
+        WHERE sj.customer_id = c.id
+          AND sj.status IN ('pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress')
+          AND sj.scheduled_date >= $${tsIdx}::date
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.dcc_daily_jobs dj
+        WHERE dj.customer_id = c.id
+          AND dj.status = 'auto_generated'
+          AND dj.job_date >= $${tsIdx}::date
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.contracts ct
+        WHERE ct.customer_id = c.id
+          AND ct.contract_type = 'dcc'
+          AND ct.status = 'active'
+          AND ct.end_date >= $${tsIdx}::date
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.work_occurrences wo
+        WHERE wo.customer_id = c.id
+          AND wo.work_status IN ('unassigned', 'assigned', 'scheduled', 'in_progress', 'pending')
+          AND wo.scheduled_date >= $${tsIdx}::date
+      )
     )`);
   }
 
@@ -1134,6 +1252,25 @@ async function listCustomersPaginated({
                  WHERE sj.customer_id = c.id
                    AND sj.status IN ('pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress')
                    AND sj.scheduled_date >= $${todaySummaryIdx}::date
+               )
+               OR EXISTS (
+                 SELECT 1 FROM public.dcc_daily_jobs dj
+                 WHERE dj.customer_id = c.id
+                   AND dj.status = 'auto_generated'
+                   AND dj.job_date >= $${todaySummaryIdx}::date
+               )
+               OR EXISTS (
+                 SELECT 1 FROM public.contracts ct
+                 WHERE ct.customer_id = c.id
+                   AND ct.contract_type = 'dcc'
+                   AND ct.status = 'active'
+                   AND ct.end_date >= $${todaySummaryIdx}::date
+               )
+               OR EXISTS (
+                 SELECT 1 FROM public.work_occurrences wo
+                 WHERE wo.customer_id = c.id
+                   AND wo.work_status IN ('unassigned', 'assigned', 'scheduled', 'in_progress', 'pending')
+                   AND wo.scheduled_date >= $${todaySummaryIdx}::date
                )
              )::int AS upcoming_service_count,
              (

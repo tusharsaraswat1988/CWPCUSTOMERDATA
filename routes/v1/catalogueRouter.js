@@ -1101,6 +1101,101 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, result);
   }
 
+  // GET /api/v1/catalogue/entitlements/customer/:customerId/exceptions
+  const custExcMatch = subPath.match(/^\/entitlements\/customer\/([^/]+)\/exceptions$/);
+  if (method === 'GET' && custExcMatch) {
+    orgScopeService.assertPermission(scope, 'crm.customers.read');
+    const customerId = decodeURIComponent(custExcMatch[1]);
+    if (!usePg) return sendSuccess(res, { exceptions: [] });
+    const custRes = await db.query(
+      'SELECT id, business_unit_id, city_id FROM public.customers WHERE id = $1 LIMIT 1',
+      [customerId]
+    );
+    const customer = custRes.rows[0];
+    if (!customer) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
+    if (customer.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, customer.business_unit_id);
+    if (customer.city_id) orgScopeService.assertCityAccess(scope, customer.city_id, customer.business_unit_id || null);
+    const { createEntitlementExceptionService } = require('../../services/entitlementExceptionService');
+    const excSvc = createEntitlementExceptionService({ db });
+    const exceptions = await excSvc.listExpiredPeriodExceptions({ customerId });
+    return sendSuccess(res, { exceptions });
+  }
+
+  // POST /api/v1/catalogue/entitlements/:accountId/exception
+  const entExcMatch = subPath.match(/^\/entitlements\/([^/]+)\/exception$/);
+  if (method === 'POST' && entExcMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    orgScopeService.assertPermission(scope, 'ops.work.verify');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const accountId = decodeURIComponent(entExcMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const adminStepUpService = require('../../services/adminStepUpService');
+    const stepUp = await adminStepUpService.checkStepUpForRequest({
+      req,
+      authContext,
+      actionKey: 'entitlement.exception.use',
+      targetResourceId: accountId,
+      payload: {
+        entitlementAccountId: accountId,
+        operation: body.operation,
+        assetId: body.assetId,
+        actualServiceDate: body.actualServiceDate,
+        staffId: body.staffId,
+        reason: body.reason,
+      },
+    });
+    if (!stepUp.ok) {
+      return sendError(res, stepUp.error, stepUp.statusCode || 403, stepUp.code || 'STEP_UP_REQUIRED', stepUp.policy);
+    }
+    const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey;
+    const { createEntitlementExceptionService } = require('../../services/entitlementExceptionService');
+    const excSvc = createEntitlementExceptionService({ db });
+    const result = await excSvc.executeEntitlementException({
+      entitlementAccountId: accountId,
+      operation: body.operation,
+      assetType: body.assetType || null,
+      assetId: body.assetId || null,
+      locationId: body.locationId || null,
+      actualServiceDate: body.actualServiceDate,
+      scheduledTime: body.scheduledTime || null,
+      staffId: body.staffId || null,
+      reason: body.reason,
+      remarks: body.remarks || null,
+      idempotencyKey,
+      actor: actorName,
+      approvalRef: stepUp.id || body.approvalRef || null,
+      assertScope: (rec) => {
+        if (rec.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, rec.business_unit_id);
+        if (rec.city_id) orgScopeService.assertCityAccess(scope, rec.city_id, rec.business_unit_id || null);
+      },
+    });
+    return sendSuccess(res, result, result.idempotentReplay ? 200 : 201);
+  }
+
+  // POST /api/v1/catalogue/entitlements/exceptions/:serviceJobId/reverse
+  const revExcMatch = subPath.match(/^\/entitlements\/exceptions\/([^/]+)\/reverse$/);
+  if (method === 'POST' && revExcMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    orgScopeService.assertPermission(scope, 'ops.work.verify');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const serviceJobId = decodeURIComponent(revExcMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey;
+    const { createEntitlementExceptionService } = require('../../services/entitlementExceptionService');
+    const excSvc = createEntitlementExceptionService({ db });
+    const result = await excSvc.reverseEntitlementException({
+      serviceJobId,
+      reason: body.reason,
+      idempotencyKey,
+      actor: actorName,
+      assertScope: (rec) => {
+        if (rec.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, rec.business_unit_id);
+        if (rec.city_id) orgScopeService.assertCityAccess(scope, rec.city_id, rec.business_unit_id || null);
+      },
+    });
+    return sendSuccess(res, result);
+  }
+
   return false;
 }
 

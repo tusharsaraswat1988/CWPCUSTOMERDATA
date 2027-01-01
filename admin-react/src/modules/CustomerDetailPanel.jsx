@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'wouter';
 import {
   AppIcon,
@@ -39,6 +39,8 @@ import {
   groupEntitlementsByPackage,
   toIstYmd,
 } from '../components/EntitlementAssignDialog';
+import { EntitlementExceptionDialog } from '../components/EntitlementExceptionDialog';
+import { SharedContractAssetsDialog } from '../components/SharedContractAssetsDialog';
 import {
   CustomerAddressForm,
   createEmptyAddressDraft,
@@ -93,9 +95,24 @@ export function CustomerDetailPanel({
   onProfileMutated,
   bookingRefreshVersion = 0,
   hideCloseButton = false,
+  isSuspended = false,
 }) {
   const [, navigate] = useLocation();
   const toast = useToast();
+  const bodyScrollRef = useRef(null);
+  const savedScrollTopRef = useRef(0);
+
+  // Preserve & restore Customer 360 scroll position when booking dialog suspends/closes
+  useEffect(() => {
+    const el = bodyScrollRef.current;
+    if (isSuspended) {
+      if (el) savedScrollTopRef.current = el.scrollTop;
+    } else if (el && savedScrollTopRef.current > 0) {
+      requestAnimationFrame(() => {
+        if (bodyScrollRef.current) bodyScrollRef.current.scrollTop = savedScrollTopRef.current;
+      });
+    }
+  }, [isSuspended]);
 
   const customerId = customerSummary?.id || null;
   const [activeTab, setActiveTab] = useState(initialTab || 'overview');
@@ -125,6 +142,10 @@ export function CustomerDetailPanel({
   const [solarModal, setSolarModal] = useState({ open: false, editing: null, locationId: '', siteLabel: '', panelCount: '', kwLoad: '', notes: '', saving: false, error: '' });
   const [deleteConfirm, setDeleteConfirm] = useState({ open: false, kind: '', item: null, deleting: false, error: '' });
   const [assignEntModal, setAssignEntModal] = useState({ open: false, account: null });
+  const [exceptionModal, setExceptionModal] = useState({ open: false, entitlement: null });
+  const [sharedAssetsModal, setSharedAssetsModal] = useState({ open: false, contract: null });
+  const [plansView, setPlansView] = useState('current');
+  const [expandedPkgKeys, setExpandedPkgKeys] = useState(() => new Set());
   const [ledgerModal, setLedgerModal] = useState({ open: false, account: null, loading: false, entries: [], error: '' });
 
   const loadProfile = useCallback(async () => {
@@ -413,23 +434,140 @@ export function CustomerDetailPanel({
   }, [allScheduledVisits, bookings, auditData.logs]);
 
   const groupedPackages = groupEntitlementsByPackage(entitlementData.entitlements);
-  const purchaseSections = [
-    { key: 'dcc', title: 'Daily cleaning subscriptions', matches: (ea) => getEntitlementKindMeta(ea).key === 'dcc_daily' },
-    { key: 'wash', title: 'Car wash packages & credits', matches: (ea) => getEntitlementKindMeta(ea).key === 'wash_credit' },
-    { key: 'detail', title: 'Detailing & add-on services', matches: (ea) => ['detailing_visit','addon_credit'].includes(getEntitlementKindMeta(ea).key) },
-    { key: 'solar', title: 'Solar cleaning visits', matches: (ea) => getEntitlementKindMeta(ea).key === 'solar_visit' },
-    { key: 'other', title: 'Other purchased services', matches: (ea) => !['dcc_daily','wash_credit','detailing_visit','addon_credit','solar_visit'].includes(getEntitlementKindMeta(ea).key) },
-  ].map((section) => ({ ...section, purchases: groupedPackages.flatMap((pkg) => { const items = pkg.items.filter(section.matches); return items.length ? [{...pkg, items, key: section.key + '-' + pkg.key}] : []; }) })).filter((section) => section.purchases.length);
+
+  // Build unified commercial package cards keyed by canonical purchase/contract identity
+  // (NEVER merges unrelated purchases sharing a name or calendar month, and NEVER duplicates DCC Gold!)
+  const unifiedPackages = useMemo(() => {
+    const contractById = new Map((contracts || []).map((c) => [String(c.id), c]));
+    const byKey = new Map();
+
+    for (const ea of entitlementData.entitlements || []) {
+      const cId = ea.contract_id ? String(ea.contract_id) : null;
+      const key = cId
+        ? `contract:${cId}`
+        : (ea.purchase_snapshot_id ? `snap:${ea.purchase_snapshot_id}` : `ref:${ea.sale_reference || ea.id}`);
+      const linkedContract = cId ? contractById.get(cId) : null;
+      if (!byKey.has(key)) {
+        const contractAssets = Array.isArray(linkedContract?.contract_assets) && linkedContract.contract_assets.length > 0
+          ? linkedContract.contract_assets
+          : [];
+        const assetLabels = contractAssets.length > 0
+          ? contractAssets.map((a) => a.registration_no || a.car_model || 'Vehicle')
+          : (ea.vehicle_registration_no ? [ea.vehicle_registration_no] : []);
+        byKey.set(key, {
+          key,
+          contractId: cId,
+          contractNumber: linkedContract?.contract_number || ea.contract_number || null,
+          contractStatus: linkedContract?.status ? String(linkedContract.status).toLowerCase() : null,
+          packageName: linkedContract?.package_name || ea.package_name || ea.snapshot_package_name || ea.service_name || 'Package',
+          validFrom: toIstYmd(linkedContract?.start_date || ea.valid_from) || null,
+          validTo: toIstYmd(linkedContract?.end_date || ea.valid_to || ea.valid_until) || null,
+          purchasedAt: ea.snapshot_purchased_at || ea.purchased_at || linkedContract?.created_at || ea.created_at || null,
+          cycleNumber: Number(linkedContract?.cycle_number || ea.cycle_number || 1),
+          assetSharingMode: linkedContract?.asset_sharing_mode || 'single',
+          dailySlotCount: Number(linkedContract?.daily_slot_count || 1),
+          rotationPolicy: linkedContract?.rotation_policy || 'none',
+          assetLabels,
+          assignedStaffName: linkedContract?.assigned_staff_name || null,
+          routeName: linkedContract?.route_name || null,
+          serviceFrequency: linkedContract?.service_frequency || null,
+          items: [],
+        });
+      }
+      const card = byKey.get(key);
+      if (ea.vehicle_registration_no && !card.assetLabels.includes(ea.vehicle_registration_no)) {
+        card.assetLabels.push(ea.vehicle_registration_no);
+      }
+      const f = toIstYmd(ea.valid_from);
+      const t = toIstYmd(ea.valid_to || ea.valid_until);
+      if (f && (!card.validFrom || f < card.validFrom)) card.validFrom = f;
+      if (t && (!card.validTo || t > card.validTo)) card.validTo = t;
+      card.items.push(ea);
+    }
+
+    // Include any contracts that have NO entitlement accounts yet (e.g., upcoming renewal_pending cycles)
+    for (const c of contracts || []) {
+      const key = `contract:${c.id}`;
+      if (byKey.has(key)) continue;
+      const contractAssets = Array.isArray(c.contract_assets) && c.contract_assets.length > 0
+        ? c.contract_assets
+        : [];
+      byKey.set(key, {
+        key,
+        contractId: String(c.id),
+        contractNumber: c.contract_number || null,
+        contractStatus: String(c.status || '').toLowerCase(),
+        packageName: c.package_name || c.plan_name || (c.contract_type === 'solar_amc' ? 'Solar AMC' : 'DCC Plan'),
+        validFrom: toIstYmd(c.start_date) || null,
+        validTo: toIstYmd(c.end_date) || null,
+        purchasedAt: c.created_at || null,
+        cycleNumber: Number(c.cycle_number || 1),
+        assetSharingMode: c.asset_sharing_mode || 'single',
+        dailySlotCount: Number(c.daily_slot_count || 1),
+        rotationPolicy: c.rotation_policy || 'none',
+        assetLabels: contractAssets.map((a) => a.registration_no || a.car_model || 'Vehicle'),
+        assignedStaffName: c.assigned_staff_name || null,
+        routeName: c.route_name || null,
+        serviceFrequency: c.service_frequency || null,
+        items: [],
+      });
+    }
+
+    return Array.from(byKey.values()).map((card) => {
+      const st = card.contractStatus;
+      const itemStatuses = card.items.map((i) => String(i.status || '').toLowerCase());
+      const isFuture = Boolean(card.validFrom && card.validFrom > todayIst);
+      const isPast = Boolean(card.validTo && card.validTo < todayIst);
+
+      let lifecycleBucket = 'current';
+      let displayStatus = 'active';
+
+      if (st === 'renewal_pending' || (isFuture && st !== 'cancelled')) {
+        lifecycleBucket = 'upcoming';
+        displayStatus = st === 'renewal_pending' ? 'renewal_scheduled' : 'upcoming';
+      } else if (['expired', 'renewed', 'completed', 'cancelled'].includes(st)) {
+        lifecycleBucket = 'history';
+        displayStatus = st;
+      } else if (isPast && !itemStatuses.includes('active')) {
+        lifecycleBucket = 'history';
+        displayStatus = 'expired';
+      } else if (card.items.length > 0 && !itemStatuses.includes('active')) {
+        lifecycleBucket = 'history';
+        displayStatus = itemStatuses.includes('expired') ? 'expired' : (itemStatuses[0] || 'expired');
+      }
+
+      const periodLabel = card.validFrom
+        ? new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(`${card.validFrom}T12:00:00+05:30`))
+        : 'Earlier';
+
+      return { ...card, lifecycleBucket, displayStatus, periodLabel };
+    }).sort((a, b) => String(b.validFrom || b.purchasedAt || '').localeCompare(String(a.validFrom || a.purchasedAt || '')));
+  }, [entitlementData.entitlements, contracts, todayIst]);
+
+  const currentPackages = useMemo(() => unifiedPackages.filter((p) => p.lifecycleBucket === 'current'), [unifiedPackages]);
+  const upcomingPackages = useMemo(() => unifiedPackages.filter((p) => p.lifecycleBucket === 'upcoming'), [unifiedPackages]);
+  const historyPackages = useMemo(() => unifiedPackages.filter((p) => p.lifecycleBucket === 'history'), [unifiedPackages]);
+  const historyByPeriod = useMemo(() => {
+    const groups = new Map();
+    for (const pkg of historyPackages) {
+      const k = pkg.periodLabel || 'Earlier';
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(pkg);
+    }
+    return Array.from(groups.entries());
+  }, [historyPackages]);
 
   const overdueVisits = openServiceJobs.filter(j => j.scheduled_date && safeIsoDay(j.scheduled_date) < todayIst && j._statusNorm !== 'in_progress');
   const unassignedVisits = openServiceJobs.filter(j => !j.assigned_staff_id && !j.assigned_staff_name && !j.staff_name && ['pending','requested','booked','scheduled','unassigned'].includes(j._statusNorm));
   const expiringBookings = activeBookings.filter(b => b.end_date && safeIsoDay(b.end_date) >= todayIst && (Date.parse(safeIsoDay(b.end_date)) - Date.parse(todayIst)) / 86400000 <= 7);
 
+  // Strictly count genuinely ACTIVE periods only (upcoming renewals are shown separately!)
+  const activeCommercialCount = currentPackages.length;
   const tabs = [
     { id: 'overview', label: 'Overview', icon: 'person' },
     { id: 'assets', label: 'Assets', icon: 'directions_car', badge: totalAssets || null },
     { id: 'locations', label: 'Locations', icon: 'location_on', badge: addresses.length || null },
-    { id: 'plans', label: 'Service purchases', icon: 'loyalty', badge: (groupedPackages.length + activeContracts.length) || null },
+    { id: 'plans', label: 'Packages & Services', icon: 'loyalty', badge: activeCommercialCount || null },
     { id: 'history', label: 'Bookings & visits', icon: 'history', badge: (bookings.length + allScheduledVisits.length) || null },
     ...(canViewFinance ? [{ id: 'financial', label: 'Financials', icon: 'account_balance_wallet' }] : []),
     { id: 'audit', label: 'Audit', icon: 'fact_check' },
@@ -808,7 +946,7 @@ export function CustomerDetailPanel({
       </div>
 
       {/* Body (Scrolls independently inside the pinned panel) */}
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4 bg-slate-50/50">
+      <div ref={bodyScrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4 bg-slate-50/50">
         {loading && !profile ? (
           <div className="py-10 text-center text-xs text-slate-500">Loading customer details...</div>
         ) : error && !profile ? (
@@ -861,12 +999,12 @@ export function CustomerDetailPanel({
                       </div>
                     )}
                   </div>
-                  <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Active bookings & contracts</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('plans')}>Service purchases</Button></div>{activeBookings.length + activeContracts.length === 0 ? <p className="text-xs text-slate-600">No active bookings or contracts recorded.</p> : <ul className="space-y-2">{activeBookings.slice(0,4).map(b => <li key={'b'+b.id} className="flex justify-between gap-2 text-sm"><span>{b.package_name || b.service_name || b.service_type || 'Booking'}</span><span className="text-xs text-slate-600">{b.end_date ? fmtDate(b.end_date) : 'Active'}</span></li>)}{activeContracts.slice(0,4).map(c => <li key={'c'+c.id} className="text-sm">{c.contract_number || c.contract_type || 'Active contract'}</li>)}</ul>}</div>
+                  <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Active bookings & contracts</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('plans')}>Packages &amp; Services</Button></div>{activeBookings.length + activeContracts.length === 0 ? <p className="text-xs text-slate-600">No active bookings or contracts recorded.</p> : <ul className="space-y-2">{activeBookings.slice(0,4).map(b => <li key={'b'+b.id} className="flex justify-between gap-2 text-sm"><span>{b.package_name || b.service_name || b.service_type || 'Booking'}</span><span className="text-xs text-slate-600">{b.end_date ? fmtDate(b.end_date) : 'Active'}</span></li>)}{activeContracts.slice(0,4).map(c => <li key={'c'+c.id} className="text-sm">{c.contract_number || c.contract_type || 'Active contract'}</li>)}</ul>}</div>
                   {canViewFinance && <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Financial position</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('financial')}>Financials</Button></div>{financeData.loading ? <p className="text-xs text-slate-500">Loading balance...</p> : financeData.error ? <div role="alert" className="text-xs text-rose-700 space-y-1"><p>Unable to load balance: {financeData.error}</p><Button size="xs" variant="secondary" onClick={() => setFinanceData((p) => ({ ...p, loaded: false }))}>Retry</Button></div> : financeData.summary?.totalOutstanding == null ? <p className="text-xs text-slate-600">Balance unavailable</p> : <><p className="text-xs text-slate-600">Outstanding</p><p className="text-xl font-semibold tabular-nums">{fmtMoney(financeData.summary.totalOutstanding)}</p></>}</div>}
                 </section>
                 {/* Customer summary: one destination per entity */}
                 <section aria-label="Customer records" className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {[{label:'Vehicles',count:vehicles.length,tab:'assets'},{label:'Solar installations',count:solars.length,tab:'assets'},{label:'Service purchases',count:groupedPackages.length + activeContracts.length,tab:'plans'},{label:'Locations',count:addresses.length,tab:'locations'}].map(item => (
+                  {[{label:'Vehicles',count:vehicles.length,tab:'assets'},{label:'Solar installations',count:solars.length,tab:'assets'},{label:'Active packages',count:activeCommercialCount,tab:'plans'},{label:'Locations',count:addresses.length,tab:'locations'}].map(item => (
                     <button key={item.label} type="button" onClick={() => setActiveTab(item.tab)} className="cwp-metric-link rounded-lg border border-slate-200 bg-white px-3 py-3 text-left hover:border-blue-400 focus-visible:outline-2 focus-visible:outline-blue-600">
                       <span className="block text-xs font-medium text-slate-600">{item.label}</span>
                       <span className="flex items-center justify-between gap-2"><strong className="text-xl font-semibold tabular-nums text-slate-900">{item.count}</strong><AppIcon name="chevron_right" size={16} /></span>
@@ -1213,78 +1351,287 @@ export function CustomerDetailPanel({
               </div>
             )}
 
-            {activeTab === 'plans' && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold text-slate-800">Service purchases &amp; subscriptions</h3>
-                  {canShowPlanAction ? (
-                    <Button size="sm" variant="primary" icon="inventory_2" onClick={() => onAssignJob(customerSummary || customer, 'package')}>
-                      Purchase a Package
-                    </Button>
-                  ) : null}
-                </div>
-                {entitlementData.loading ? (
-                  <p className="text-xs text-slate-500">Loading service purchases...</p>
-                ) : entitlementData.error ? (
-                  <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">Unable to load service purchases. <Button size="sm" variant="secondary" onClick={refreshEntitlements}>Retry</Button></div>
-                ) : groupedPackages.length === 0 && activeContracts.length === 0 ? (
-                  <p className="text-xs text-slate-500 rounded-lg border border-dashed border-slate-200 p-3">
-                    No service purchases or active contracts recorded. Add a package to get started.
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {purchaseSections.map((section) => (
-                      <section key={section.key} aria-label={section.title} className="space-y-2">
-                        <h4 className="text-sm font-semibold text-slate-800">{section.title} ({section.purchases.length})</h4>
-                        {section.purchases.map((pkg) => (
-                      <div key={pkg.key} className="rounded-lg border border-slate-200 overflow-hidden bg-white">
-                        <div className="bg-slate-50 border-b border-slate-200 px-3 py-2 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-  <p className="text-sm font-semibold text-slate-900">{pkg.packageName}</p>
-  <p className="text-xs text-slate-600">{[pkg.vehicleRegistrationNo && 'Vehicle: ' + pkg.vehicleRegistrationNo, pkg.purchasedAt && 'Purchased: ' + fmtDate(pkg.purchasedAt), pkg.validTo && 'Valid until: ' + fmtDate(pkg.validTo)].filter(Boolean).join(' | ') || 'Purchase details unavailable'}</p>
-</div>
-                          <StatusBadge label={formatActivityLabel(pkg.overallStatus)} tone={statusToneFor(pkg.overallStatus)} />
+            {activeTab === 'plans' && (() => {
+              const toggleExpanded = (key) => {
+                setExpandedPkgKeys((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(key)) next.delete(key);
+                  else next.add(key);
+                  return next;
+                });
+              };
+
+              const renderPackageCard = (pkg, { isHistory = false } = {}) => {
+                const isExpanded = expandedPkgKeys.has(pkg.key);
+                const dccItem = pkg.items.find((ea) => getEntitlementKindMeta(ea).key === 'dcc_daily');
+                const nonDccItems = pkg.items.filter((ea) => getEntitlementKindMeta(ea).key !== 'dcc_daily');
+                const statusLabel = pkg.displayStatus === 'renewal_scheduled'
+                  ? 'Renewal scheduled'
+                  : pkg.displayStatus === 'upcoming'
+                    ? 'Upcoming'
+                    : formatActivityLabel(pkg.displayStatus);
+                const statusTone = pkg.displayStatus === 'renewal_scheduled' || pkg.displayStatus === 'upcoming'
+                  ? 'info'
+                  : statusToneFor(pkg.displayStatus);
+                const periodStr = [pkg.validFrom ? fmtDate(pkg.validFrom) : null, pkg.validTo ? fmtDate(pkg.validTo) : null].filter(Boolean).join(' – ');
+
+                return (
+                  <div key={pkg.key} className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                    <div className="px-3 py-2.5 flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-semibold text-slate-900">{pkg.packageName}</span>
+                          <StatusBadge label={statusLabel} tone={statusTone} dot={pkg.displayStatus === 'active'} />
+                          {pkg.assetSharingMode === 'shared_multi_asset' && (
+                            <StatusBadge label={`Shared · ${pkg.assetLabels.length || 2} vehicles`} tone="info" />
+                          )}
                         </div>
-                        <div className="divide-y divide-slate-100">
-                          {pkg.items.map((ea) => {
-                            const meta = getEntitlementKindMeta(ea);
-                            const remaining = Number(ea.remaining_qty || 0);
-                            const validToYmd = toIstYmd(ea.valid_to || ea.valid_until);
-                            const isExpired = Boolean(validToYmd && todayIst > validToYmd);
-                            const canAssign = meta.isOneTimeConsumable && canBook && String(ea.status || '').toLowerCase() === 'active' && remaining > 0 && !isExpired;
-                            return (
-                              <div key={ea.id} className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
-                                <div className="min-w-0">
-                                  <p className="font-medium text-slate-900">{meta.headLabel === pkg.packageName ? (meta.key === 'dcc_daily' ? 'Daily cleaning' : meta.key === 'solar_visit' ? 'Solar cleaning visits' : 'Included services') : meta.headLabel}</p>
-                                  <p className="text-[11px] text-slate-600 tabular-nums">
-                                    {meta.key === 'dcc_daily' ? 'Recurring cleaning schedule (not prepaid wash credits)' : 'Purchased: ' + (ea.purchased_qty ?? 'Not recorded') + ' ? Used: ' + (ea.consumed_qty ?? 'Not recorded') + ' ? Available: ' + (ea.remaining_qty ?? 'Not recorded')}
-                                  </p>
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  {canAssign && (
-                                    <Button size="sm" variant="primary" onClick={() => setAssignEntModal({ open: true, account: ea })}>
-                                      Schedule visit
-                                    </Button>
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-600">
+                          {periodStr && <span className="tabular-nums">{periodStr}</span>}
+                          {pkg.assetLabels.length > 0 && (
+                            <span className="font-mono text-slate-700">
+                              {pkg.assetLabels.join(', ')}
+                            </span>
+                          )}
+                          {(dccItem || pkg.serviceFrequency) && (
+                            <span className="text-indigo-700 font-medium">
+                              {pkg.serviceFrequency === 'alternate' ? 'Alternate-day clean' : 'Daily cleaning'}
+                              {pkg.assignedStaffName ? ` · ${pkg.assignedStaffName}` : ''}
+                              {pkg.routeName ? ` (${pkg.routeName})` : ''}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Compact credit summary chips on the card */}
+                        {nonDccItems.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            {nonDccItems.map((ea) => {
+                              const meta = getEntitlementKindMeta(ea);
+                              const purchased = Number(ea.purchased_qty ?? 0);
+                              const used = Number(ea.consumed_qty ?? 0);
+                              const reserved = Number(ea.reserved_qty ?? 0);
+                              const expired = Number(ea.expired_qty ?? 0);
+                              const avail = Number(ea.remaining_qty ?? 0);
+                              const unconsumedExpired = expired > 0 ? expired : (isHistory ? Math.max(0, purchased - used - reserved) : 0);
+                              const canBookCredit = !isHistory && meta.isOneTimeConsumable && canBook && String(ea.status || '').toLowerCase() === 'active' && avail > 0;
+                              const canException = isHistory && canBook && meta.key !== 'dcc_daily' && unconsumedExpired > 0 && String(ea.status || '').toLowerCase() !== 'cancelled';
+
+                              return (
+                                <div key={ea.id} className="inline-flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] tabular-nums">
+                                  <span className="font-semibold text-slate-800">{meta.headLabel}:</span>
+                                  <span className="text-slate-600">
+                                    {[
+                                      `Purchased: ${purchased}`,
+                                      `Used: ${used}`,
+                                      reserved > 0 ? `Reserved: ${reserved}` : null,
+                                      isHistory && unconsumedExpired > 0 ? `Unused/Expired: ${unconsumedExpired}` : null,
+                                      `Available: ${avail}`,
+                                    ].filter(Boolean).join(' · ')}
+                                  </span>
+                                  {canBookCredit && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setAssignEntModal({ open: true, account: ea })}
+                                      className="font-semibold text-blue-700 hover:underline cursor-pointer"
+                                    >
+                                      Schedule
+                                    </button>
                                   )}
-                                  <Button size="sm" variant="ghost" onClick={() => openEntitlementLedger(ea)}>
+                                  {canException && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setExceptionModal({
+                                        open: true,
+                                        entitlement: {
+                                          ...ea,
+                                          package_name: pkg.packageName,
+                                          contract_number: pkg.contractNumber,
+                                          exception_eligible_qty: unconsumedExpired,
+                                          eligible_asset_ids: pkg.assetLabels.length > 0 && linkedVehiclesFromPkg(pkg, vehicles) || [],
+                                        },
+                                      })}
+                                      className="font-semibold text-amber-800 hover:underline cursor-pointer"
+                                    >
+                                      Use Previous-Period Credit
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!isHistory && pkg.displayStatus === 'active' && canShowAssignJob && (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => onAssignJob?.(customerSummary || customer, 'existing')}
+                          >
+                            Book Service
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => toggleExpanded(pkg.key)}
+                          aria-expanded={isExpanded}
+                        >
+                          {isExpanded ? 'Hide Details' : 'View Details'}
+                        </Button>
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 space-y-2 text-[11px]">
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-600">
+                          {pkg.contractNumber && (
+                            <span><strong className="text-slate-800">Contract Ref:</strong> <span className="font-mono">{pkg.contractNumber}</span></span>
+                          )}
+                          <span><strong className="text-slate-800">Cycle:</strong> #{pkg.cycleNumber}</span>
+                          {pkg.purchasedAt && <span><strong className="text-slate-800">Purchased:</strong> {fmtDate(pkg.purchasedAt)}</span>}
+                          {pkg.assetSharingMode === 'shared_multi_asset' && (
+                            <span className="inline-flex items-center gap-2">
+                              <span><strong className="text-slate-800">Rotation:</strong> {pkg.rotationPolicy.replace(/_/g, ' ')} ({pkg.dailySlotCount} daily slot{pkg.dailySlotCount === 1 ? '' : 's'})</span>
+                              {!isHistory && pkg.contractId && canBook && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const full = (contracts || []).find((c) => String(c.id) === String(pkg.contractId));
+                                    if (full) setSharedAssetsModal({ open: true, contract: full });
+                                  }}
+                                  className="font-semibold text-indigo-700 hover:underline cursor-pointer"
+                                >
+                                  Manage Shared Vehicles
+                                </button>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                        {pkg.items.length > 0 ? (
+                          <div className="divide-y divide-slate-200/70 rounded-md border border-slate-200 bg-white">
+                            {pkg.items.map((ea) => {
+                              const meta = getEntitlementKindMeta(ea);
+                              const purchased = Number(ea.purchased_qty ?? 0);
+                              const used = Number(ea.consumed_qty ?? 0);
+                              const reserved = Number(ea.reserved_qty ?? 0);
+                              const expired = Number(ea.expired_qty ?? 0);
+                              const avail = Number(ea.remaining_qty ?? 0);
+                              return (
+                                <div key={ea.id} className="px-2.5 py-2 flex flex-wrap items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="font-medium text-slate-900">{meta.headLabel}</p>
+                                    <p className="text-slate-500 tabular-nums">
+                                      {meta.key === 'dcc_daily'
+                                        ? `Recurring daily cycle · Logged credits: ${used}/${purchased} used · ${avail} left`
+                                        : `Purchased: ${purchased} · Used: ${used}${reserved > 0 ? ` · Reserved: ${reserved}` : ''}${expired > 0 ? ` · Expired: ${expired}` : ''} · Available: ${avail}`}
+                                    </p>
+                                  </div>
+                                  <Button size="xs" variant="ghost" onClick={() => openEntitlementLedger(ea)}>
                                     Usage history
                                   </Button>
                                 </div>
-                              </div>
-                            );
-                          })}
-                        </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-slate-500">
+                            {pkg.displayStatus === 'renewal_scheduled'
+                              ? `Entitlements activate automatically on ${pkg.validFrom ? fmtDate(pkg.validFrom) : 'cycle start'}.`
+                              : 'No separate entitlement rows linked to this contract.'}
+                          </p>
+                        )}
                       </div>
-                        ))}
-                      </section>
-                    ))}
-                    {canViewContracts && contractData.error && <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Contracts could not be refreshed. Showing available customer data.</div>}
-                    {canViewContracts && activeContracts.length > 0 && <section aria-label="Active service contracts" className="space-y-2"><h4 className="text-sm font-semibold text-slate-800">Active service contracts ({activeContracts.length})</h4>{activeContracts.map((contract) => <div key={contract.id} className="cwp-surface rounded-lg border border-slate-200 bg-white p-3 flex flex-wrap justify-between gap-3"><div className="space-y-1"><p className="font-semibold text-sm text-slate-900">{contract.package_name || contract.plan_name || contract.contract_type || 'Service contract'}</p><p className="text-xs text-slate-600">{[contract.contract_number && 'Contract: ' + contract.contract_number, contract.start_date && 'From: ' + fmtDate(contract.start_date), contract.end_date && 'Until: ' + fmtDate(contract.end_date)].filter(Boolean).join(' | ') || 'Contract dates not recorded'}</p></div><StatusBadge label="Active" tone="success" /></div>)}</section>}
-                    {canViewContracts && upcomingRenewalContracts.length > 0 && <section aria-label="Upcoming scheduled renewals" className="space-y-2"><h4 className="text-sm font-semibold text-slate-800">Upcoming scheduled renewals ({upcomingRenewalContracts.length})</h4>{upcomingRenewalContracts.map((contract) => <div key={contract.id} className="cwp-surface rounded-lg border border-blue-200 bg-blue-50/40 p-3 flex flex-wrap justify-between gap-3"><div className="space-y-1"><p className="font-semibold text-sm text-slate-900">{contract.package_name || contract.plan_name || contract.contract_type || 'Renewal'}</p><p className="text-xs text-slate-600">{[contract.contract_number && 'Contract: ' + contract.contract_number, contract.start_date && 'Starts: ' + fmtDate(contract.start_date), contract.end_date && 'Until: ' + fmtDate(contract.end_date)].filter(Boolean).join(' | ')}</p><p className="text-[11px] text-slate-500">Credits activate on {contract.start_date ? fmtDate(contract.start_date) : 'cycle start'} · Does not replace the current active cycle early.</p></div><StatusBadge label="Renewal scheduled" tone="info" /></div>)}</section>}
+                    )}
                   </div>
-                )}
-              </div>
-            )}
+                );
+              };
+
+              const linkedVehiclesFromPkg = (pkg, allVehs) => {
+                const labelSet = new Set(pkg.assetLabels || []);
+                return (allVehs || []).filter((v) => labelSet.has(v.registration_no) || labelSet.has(v.car_model)).map((v) => v.id);
+              };
+
+              return (
+                <div className="space-y-3">
+                  {/* Segmented Current / History tabs */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setPlansView('current')}
+                        className={`rounded-md px-3 py-1 font-medium transition cursor-pointer ${
+                          plansView === 'current' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Current ({currentPackages.length}){upcomingPackages.length > 0 ? ` + ${upcomingPackages.length} Upcoming` : ''}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPlansView('history')}
+                        className={`rounded-md px-3 py-1 font-medium transition cursor-pointer ${
+                          plansView === 'history' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        History ({historyPackages.length})
+                      </button>
+                    </div>
+                  </div>
+
+                  {entitlementData.loading ? (
+                    <p className="text-xs text-slate-500">Loading packages &amp; services...</p>
+                  ) : entitlementData.error ? (
+                    <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+                      Unable to load packages &amp; services.{' '}
+                      <Button size="xs" variant="secondary" onClick={refreshEntitlements}>Retry</Button>
+                    </div>
+                  ) : plansView === 'current' ? (
+                    <div className="space-y-3">
+                      {currentPackages.length === 0 && upcomingPackages.length === 0 ? (
+                        <p className="text-xs text-slate-500 rounded-lg border border-dashed border-slate-200 p-4 text-center">
+                          No active or upcoming packages. Use <strong>Purchase a Package</strong> in the header to get started.
+                        </p>
+                      ) : (
+                        <>
+                          {currentPackages.map((pkg) => renderPackageCard(pkg, { isHistory: false }))}
+                          {upcomingPackages.length > 0 && (
+                            <section aria-label="Upcoming scheduled packages" className="space-y-2 pt-2">
+                              <h4 className="text-[11px] font-semibold uppercase tracking-wide text-blue-800">
+                                Upcoming ({upcomingPackages.length})
+                              </h4>
+                              {upcomingPackages.map((pkg) => renderPackageCard(pkg, { isHistory: false }))}
+                            </section>
+                          )}
+                        </>
+                      )}
+                      {canViewContracts && contractData.error && (
+                        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
+                          Contracts could not be refreshed. Showing available customer data.
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {historyByPeriod.length === 0 ? (
+                        <p className="text-xs text-slate-500 rounded-lg border border-dashed border-slate-200 p-4 text-center">
+                          No previous package periods recorded.
+                        </p>
+                      ) : (
+                        historyByPeriod.map(([periodLabel, pkgs]) => (
+                          <section key={periodLabel} aria-label={periodLabel} className="space-y-2">
+                            <h4 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                              {periodLabel}
+                            </h4>
+                            {pkgs.map((pkg) => renderPackageCard(pkg, { isHistory: true }))}
+                          </section>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {activeTab === 'history' && (
               <div className="space-y-4 text-xs">
@@ -1602,6 +1949,37 @@ export function CustomerDetailPanel({
         solars={solars}
         onClose={() => setAssignEntModal({ open: false, account: null })}
         onAssigned={async () => {
+          setAuditData((p) => ({ ...p, loaded: false }));
+          await Promise.all([refreshEntitlements(), loadProfile()]);
+          onProfileMutated?.();
+        }}
+      />
+
+      {/* Shared Multi-Asset Vehicle Management Dialog */}
+      <SharedContractAssetsDialog
+        open={sharedAssetsModal.open}
+        contract={sharedAssetsModal.contract}
+        customerVehicles={vehicles}
+        onClose={() => setSharedAssetsModal({ open: false, contract: null })}
+        onChanged={async () => {
+          setContractData((p) => ({ ...p, loaded: false }));
+          setAuditData((p) => ({ ...p, loaded: false }));
+          await Promise.all([refreshEntitlements(), loadProfile()]);
+          onProfileMutated?.();
+        }}
+      />
+
+      {/* Previous-Period Entitlement Exception Dialog */}
+      <EntitlementExceptionDialog
+        open={exceptionModal.open}
+        customerId={customerId}
+        customerName={customer.name || customerSummary?.customerName || ''}
+        entitlement={exceptionModal.entitlement}
+        addresses={addresses}
+        vehicles={vehicles}
+        solars={solars}
+        onClose={() => setExceptionModal({ open: false, entitlement: null })}
+        onSuccess={async () => {
           setAuditData((p) => ({ ...p, loaded: false }));
           await Promise.all([refreshEntitlements(), loadProfile()]);
           onProfileMutated?.();

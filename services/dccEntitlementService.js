@@ -76,7 +76,20 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
       const cRes = await client.query(
         `SELECT id, status FROM public.contracts
          WHERE contract_type = 'dcc'
-           AND asset_id = $1
+           AND (
+             asset_id = $1
+             OR (
+               asset_sharing_mode = 'shared_multi_asset'
+               AND EXISTS (
+                 SELECT 1 FROM public.contract_assets ca
+                 WHERE ca.contract_id = public.contracts.id
+                   AND ca.asset_id = $1
+                   AND ca.is_active = TRUE
+                   AND ca.effective_from <= $2::date
+                   AND (ca.effective_to IS NULL OR ca.effective_to >= $2::date)
+               )
+             )
+           )
            AND status IN ('active', 'renewal_pending', 'renewed', 'cancelled', 'expired')
            AND start_date <= $2::date
            AND end_date >= $2::date
@@ -430,10 +443,13 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
         `SELECT * FROM public.entitlement_accounts
          WHERE contract_id = $1
            AND entitlement_kind = 'dcc_daily'
-           AND COALESCE(vehicle_id, asset_id) = $2
+           AND (
+             COALESCE(vehicle_id, asset_id) = $2
+             OR $3::text = 'shared_multi_asset'
+           )
            AND status <> 'cancelled'
          ORDER BY id FOR UPDATE`,
-        [lockedContract.id, vehicleId]
+        [lockedContract.id, vehicleId, lockedContract.asset_sharing_mode || 'single']
       );
       matchingAccounts = eaRes.rows;
 
@@ -749,6 +765,25 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
       contractId,
     });
     const existingDaily = ctx.existingJob;
+
+    // Prevent offline replay against a superseded assignment where this vehicle was substituted out
+    if (!isAdmin && vehicleId && jobDateIst) {
+      const subCheck = await client.query(
+        `SELECT id, vehicle_id FROM public.dcc_daily_jobs
+         WHERE job_date = $1::date
+           AND substituted_from_vehicle_id = $2
+           AND status <> 'cancelled'
+         LIMIT 1`,
+        [jobDateIst, vehicleId]
+      );
+      if (subCheck.rows[0] && (!existingDaily || String(existingDaily.id) !== String(subCheck.rows[0].id))) {
+        throw createDccEntError(
+          'This vehicle was substituted by an administrator for today. Please refresh your job list before recording completion.',
+          409,
+          'JOB_ASSET_SUBSTITUTED'
+        );
+      }
+    }
 
     // Protect Admin corrections against stale offline or client-timestamp-spoofed staff overwrites.
     // A fresh legitimate staff execution IS allowed ONLY after Admin reopened the job

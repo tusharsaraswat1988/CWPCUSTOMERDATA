@@ -253,6 +253,31 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
     return sendSuccess(res, result);
   }
 
+  // Authorized single-day vehicle substitution for shared multi-asset DCC job
+  const dccSubMatch = subPath.match(/^\/dcc\/jobs\/([^/]+)\/substitute-vehicle$/);
+  if (method === 'POST' && dccSubMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const jobId = decodeURIComponent(dccSubMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const { createMultiAssetPackageService } = require('../../services/multiAssetPackageService');
+    const maSvc = createMultiAssetPackageService({ db });
+    const result = await maSvc.substituteDailyJobVehicle({
+      jobId,
+      newVehicleId: body.newVehicleId || body.vehicleId,
+      reason: body.reason,
+      actor: actorName,
+      assertScope: (contract) => {
+        if (!scope.isSuperadmin && contract.business_unit_id) {
+          orgScopeService.assertBusinessUnitAccess(scope, contract.business_unit_id);
+        }
+        if (!scope.isSuperadmin && contract.city_id && ['city_manager', 'supervisor'].includes(scope.role)) {
+          orgScopeService.assertCityAccess(scope, contract.city_id, contract.business_unit_id || null);
+        }
+      },
+    });
+    return sendSuccess(res, result);
+  }
+
   // Unified DCC Admin Correction endpoint (/status and /correct share the exact same handler)
   const dccStatusMatch = subPath.match(/^\/dcc\/reports\/([^/]+)\/(?:status|correct)$/);
   if (method === 'POST' && dccStatusMatch) {

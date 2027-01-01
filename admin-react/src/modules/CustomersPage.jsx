@@ -469,7 +469,16 @@ export default function CustomersPage() {
             c.serviceStatus !== 'cancelled'
         );
         if (hasActivePlan) {
-          return <span className="text-xs font-medium text-slate-800 truncate block max-w-[140px]">{c.packageName}</span>;
+          return (
+            <div className="min-w-0 max-w-[160px]">
+              <span className="text-xs font-medium text-slate-800 truncate block">{c.packageName}</span>
+              {c.hasActiveRecurringDcc && (
+                <span className="text-[10px] text-indigo-700 font-medium">
+                  {c.dccFrequency === 'alternate' ? 'Alternate Days' : 'Daily DCC'}
+                </span>
+              )}
+            </div>
+          );
         }
         if (Number(c.activeContractsCount || 0) > 0) {
           return <StatusBadge label={`${c.activeContractsCount} Active Contract${c.activeContractsCount > 1 ? 's' : ''}`} tone="info" />;
@@ -484,7 +493,7 @@ export default function CustomersPage() {
       cellClassName: 'hidden xl:table-cell',
       render: (c) => (
         <span className="text-xs text-slate-600 truncate block max-w-[120px]">
-          {c.routeName || c.locality || '—'}
+          {c.routeName || c.staffName || c.locality || '—'}
         </span>
       ),
     },
@@ -496,11 +505,19 @@ export default function CustomersPage() {
       render: (c) => {
         if (c.nextServiceDate) {
           return (
-            <span className="text-xs font-medium text-slate-800 whitespace-nowrap">
-              {fmtShortDate(c.nextServiceDate)}
-              {c.nextServiceTime ? ` · ${c.nextServiceTime}` : ''}
-            </span>
+            <div className="whitespace-nowrap">
+              <span className="text-xs font-medium text-slate-800">
+                {fmtShortDate(c.nextServiceDate)}
+                {c.nextServiceTime ? ` · ${c.nextServiceTime}` : ''}
+              </span>
+              {c.nextServiceSource === 'dcc_recurring' && (
+                <span className="block text-[10px] text-slate-500">Recurring DCC</span>
+              )}
+            </div>
           );
+        }
+        if (c.hasActiveRecurringDcc) {
+          return <span className="text-xs font-medium text-indigo-700 whitespace-nowrap">Daily Active</span>;
         }
         if (Number(c.activeBookingsCount || 0) > 0) {
           return <span className="text-xs text-slate-500 whitespace-nowrap">On-Demand</span>;
@@ -811,7 +828,14 @@ export default function CustomersPage() {
 
       </div>
 
-      <Drawer open={Boolean(selectedCustomer)} onClose={closeDetailPanel} title="Customer 360" widthClass="max-w-[min(1100px,100vw)]" fullContent>
+      <Drawer
+        open={Boolean(selectedCustomer)}
+        suspended={Boolean(bookingModal.open)}
+        onClose={closeDetailPanel}
+        title="Customer 360"
+        widthClass="max-w-[min(1100px,100vw)]"
+        fullContent
+      >
         {selectedCustomer && (
           <Suspense fallback={<LoadingState message="Loading customer profile..." rows={6} />}>
             <CustomerDetailPanel key={selectedCustomer.id}
@@ -823,6 +847,7 @@ export default function CustomersPage() {
               canViewContracts={canViewContracts}
               canBook={canBook}
               hideCloseButton
+              isSuspended={Boolean(bookingModal.open)}
               onClose={closeDetailPanel}
               onEditCustomer={(cust) => setFormDialog({ open: true, mode: 'edit', customer: cust })}
               onArchiveCustomer={(cust) => setArchiveDialog({ open: true, customer: cust, mode: 'toggle' })}

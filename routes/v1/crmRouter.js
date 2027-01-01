@@ -531,7 +531,43 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
         : Promise.resolve([]),
       repos.bookingConsumables ? repos.bookingConsumables.findByCustomerId(customer.id).catch(() => []) : Promise.resolve([]),
       tblFlags.contracts_ready
-        ? db.query('SELECT * FROM public.contracts WHERE customer_id = $1 ORDER BY created_at DESC', [customer.id]).then((r) => r.rows).catch(() => [])
+        ? db.query(
+            `SELECT cnt.*,
+                    p.name AS package_name,
+                    st.name AS assigned_staff_name,
+                    (SELECT r.name
+                     FROM public.route_stops rs
+                     JOIN public.routes r ON r.id = rs.route_id AND r.is_active = TRUE
+                     WHERE rs.is_active = TRUE
+                       AND (rs.vehicle_id = cnt.asset_id OR EXISTS (
+                         SELECT 1 FROM public.contract_assets ca2
+                         WHERE ca2.contract_id = cnt.id AND ca2.is_active = TRUE AND ca2.asset_id = rs.vehicle_id
+                       ))
+                     ORDER BY rs.updated_at DESC NULLS LAST
+                     LIMIT 1) AS route_name,
+                    (SELECT COALESCE(json_agg(json_build_object(
+                       'id', ca.id,
+                       'asset_type', ca.asset_type,
+                       'asset_id', ca.asset_id,
+                       'rotation_order', ca.rotation_order,
+                       'effective_from', ca.effective_from,
+                       'effective_to', ca.effective_to,
+                       'is_active', ca.is_active,
+                       'registration_no', v.registration_no,
+                       'car_model', v.car_model
+                     ) ORDER BY ca.rotation_order ASC), '[]'::json)
+                     FROM public.contract_assets ca
+                     LEFT JOIN public.vehicles v ON ca.asset_type = 'vehicle' AND v.id = ca.asset_id
+                     WHERE ca.contract_id = cnt.id AND ca.is_active = TRUE) AS contract_assets
+             FROM public.contracts cnt
+             LEFT JOIN public.packages p ON p.id = cnt.package_id
+             LEFT JOIN public.staff st ON st.id = cnt.assigned_staff_id
+             WHERE cnt.customer_id = $1
+             ORDER BY cnt.created_at DESC`,
+            [customer.id]
+          ).then((r) => r.rows).catch(() =>
+            db.query('SELECT * FROM public.contracts WHERE customer_id = $1 ORDER BY created_at DESC', [customer.id]).then((r) => r.rows).catch(() => [])
+          )
         : Promise.resolve([]),
       tblFlags.ent_ready
         ? db.query(

@@ -279,7 +279,9 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         orgScopeService.assertCityAccess(scope, customer.city_id, customer.business_unit_id || null);
       }
     }
-    const [vehiclesRes, solarsRes, locsRes, entRes, activeBookingsRes, activeDccContractsRes] = await Promise.all([
+    const entitlementExceptionService = require('../../services/entitlementExceptionService');
+    const entExcSvc = entitlementExceptionService.createEntitlementExceptionService({ db });
+    const [vehiclesRes, solarsRes, locsRes, entRes, eaRes, activeBookingsRes, activeDccContractsRes, expiredExceptions] = await Promise.all([
       db.query(
         `SELECT id, registration_no, registration_normalized, verification_status, verified_at, verified_by, legacy_raw_registration, car_make, car_model, brand_or_model, car_color, seater_type, vehicle_type, location_id, is_active
          FROM public.vehicles WHERE customer_id = $1 AND deleted_at IS NULL ORDER BY is_active DESC, created_at ASC`,
@@ -316,6 +318,54 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
          ORDER BY bc.valid_until ASC NULLS LAST, bc.created_at DESC`,
         [customer.id]
       ),
+      // Canonical entitlement_accounts (fixes CUST-029 where bundled DCC Gold washes & contract credits
+      // were completely invisible to New Booking & Assignment!)
+      db.query(
+        `SELECT ea.id AS entitlement_account_id,
+                ea.booking_id,
+                ea.contract_id,
+                ea.cycle_number,
+                ea.service_id,
+                ea.entitlement_kind,
+                ea.purchased_qty AS total_qty,
+                ea.reserved_qty,
+                ea.consumed_qty,
+                ea.expired_qty,
+                ea.remaining_qty AS available_qty,
+                GREATEST(0, ea.purchased_qty + ea.adjusted_qty - ea.consumed_qty - ea.refunded_qty - ea.expired_qty) AS remaining_unconsumed_qty,
+                ea.valid_from,
+                ea.valid_to AS valid_until,
+                ea.status,
+                ea.vehicle_id,
+                ea.asset_id,
+                ea.location_id,
+                s.name AS service_name,
+                s.category AS service_category,
+                s.duration_minutes,
+                p.name AS package_name,
+                cnt.contract_number,
+                cnt.asset_sharing_mode,
+                cnt.status AS contract_status,
+                ARRAY(
+                  SELECT ca.asset_id::text
+                  FROM public.contract_assets ca
+                  WHERE ea.contract_id IS NOT NULL
+                    AND ca.contract_id = ea.contract_id
+                    AND ca.is_active = TRUE
+                  ORDER BY ca.rotation_order ASC
+                ) AS contract_asset_ids
+         FROM public.entitlement_accounts ea
+         LEFT JOIN public.services s ON s.id = ea.service_id
+         LEFT JOIN public.purchase_snapshots ps ON ps.id = ea.purchase_snapshot_id
+         LEFT JOIN public.packages p ON p.id = ps.package_id
+         LEFT JOIN public.contracts cnt ON cnt.id = ea.contract_id
+         WHERE ea.customer_id = $1
+           AND ea.status = 'active'
+           AND (ea.valid_from AT TIME ZONE 'Asia/Kolkata')::date <= $2::date
+           AND (ea.valid_to IS NULL OR (ea.valid_to AT TIME ZONE 'Asia/Kolkata')::date >= $2::date)
+         ORDER BY ea.valid_to ASC NULLS LAST, ea.created_at DESC`,
+        [customer.id, targetDate]
+      ).catch(() => ({ rows: [] })),
       db.query(
         `SELECT b.id, b.vehicle_id, b.solar_id, b.service_id, b.package_id, b.asset_type, b.status, b.frequency, b.start_date, b.end_date,
                 p.name AS package_name,
@@ -344,8 +394,27 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       ),
       db.query(
         `SELECT cnt.id, cnt.contract_number, cnt.asset_id, cnt.status, cnt.start_date, cnt.end_date,
-                st.name AS assigned_staff_name
+                cnt.service_frequency, cnt.asset_sharing_mode, cnt.daily_slot_count, cnt.rotation_policy,
+                p.name AS package_name,
+                st.name AS assigned_staff_name,
+                ARRAY(
+                  SELECT ca.asset_id::text
+                  FROM public.contract_assets ca
+                  WHERE ca.contract_id = cnt.id AND ca.is_active = TRUE
+                  ORDER BY ca.rotation_order ASC
+                ) AS eligible_asset_ids,
+                (SELECT r.name
+                 FROM public.route_stops rs
+                 JOIN public.routes r ON r.id = rs.route_id AND r.is_active = TRUE
+                 WHERE rs.is_active = TRUE
+                   AND (rs.vehicle_id = cnt.asset_id OR EXISTS (
+                     SELECT 1 FROM public.contract_assets ca2
+                     WHERE ca2.contract_id = cnt.id AND ca2.is_active = TRUE AND ca2.asset_id = rs.vehicle_id
+                   ))
+                 ORDER BY rs.updated_at DESC NULLS LAST
+                 LIMIT 1) AS route_name
          FROM public.contracts cnt
+         LEFT JOIN public.packages p ON p.id = cnt.package_id
          LEFT JOIN public.staff st ON cnt.assigned_staff_id = st.id
          WHERE cnt.customer_id = $1
            AND cnt.contract_type = 'dcc'
@@ -354,21 +423,74 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
          LIMIT 20`,
         [customer.id]
       ).catch(() => ({ rows: [] })),
+      entExcSvc.listExpiredPeriodExceptions({ customerId: customer.id }).catch(() => []),
     ]);
+
+    // Deduplicate canonical entitlement_accounts with legacy booking_consumables
+    const legacyBookingSvcSet = new Set();
+    const normalizedEa = eaRes.rows.map((e) => {
+      const eligibleAssetIds = Array.isArray(e.contract_asset_ids) && e.contract_asset_ids.length > 0
+        ? e.contract_asset_ids.map(String)
+        : [e.vehicle_id || e.asset_id].filter(Boolean).map(String);
+      if (e.booking_id && e.service_id) {
+        legacyBookingSvcSet.add(`${e.booking_id}:${e.service_id}`);
+      }
+      const isSolar = String(e.entitlement_kind || '').toLowerCase() === 'solar_visit' ||
+        ['solar', 'solar_cleaning'].includes(String(e.service_category || '').toLowerCase());
+      return {
+        source: 'entitlement_account',
+        entitlement_account_id: e.entitlement_account_id,
+        consumable_id: `ea:${e.entitlement_account_id}`,
+        booking_id: e.booking_id || null,
+        contract_id: e.contract_id || null,
+        contract_number: e.contract_number || null,
+        cycle_number: Number(e.cycle_number || 1),
+        service_id: e.service_id,
+        service_name: e.service_name,
+        service_category: e.service_category || (e.entitlement_kind === 'dcc_daily' ? 'dcc' : (e.entitlement_kind === 'wash_credit' ? 'car_wash' : e.entitlement_kind)),
+        entitlement_kind: e.entitlement_kind,
+        cadence_mode: e.entitlement_kind === 'dcc_daily' ? 'dcc_recurring' : 'on_demand',
+        package_name: e.package_name,
+        asset_sharing_mode: e.asset_sharing_mode || 'single',
+        eligible_asset_ids: eligibleAssetIds,
+        vehicle_id: isSolar ? null : (e.vehicle_id || (eligibleAssetIds.length === 1 ? eligibleAssetIds[0] : null)),
+        solar_id: isSolar ? (e.asset_id || null) : null,
+        location_id: e.location_id || null,
+        total_qty: Number(e.total_qty || 0),
+        reserved_qty: Number(e.reserved_qty || 0),
+        consumed_qty: Number(e.consumed_qty || 0),
+        expired_qty: Number(e.expired_qty || 0),
+        available_qty: Number(e.available_qty || 0),
+        remaining_unconsumed_qty: Number(e.remaining_unconsumed_qty || 0),
+        valid_from: e.valid_from,
+        valid_until: e.valid_until,
+        status: e.status,
+      };
+    });
+
+    const normalizedLegacy = entRes.rows
+      .filter((e) => !legacyBookingSvcSet.has(`${e.booking_id}:${e.service_id}`))
+      .map((e) => ({
+        ...e,
+        source: 'booking_consumable',
+        entitlement_account_id: null,
+        eligible_asset_ids: [e.vehicle_id || e.solar_id].filter(Boolean).map(String),
+        total_qty: Number(e.total_qty || 0),
+        reserved_qty: Number(e.reserved_qty || 0),
+        consumed_qty: Number(e.consumed_qty || 0),
+        expired_qty: 0,
+        available_qty: Number(e.available_qty || 0),
+        remaining_unconsumed_qty: Number(e.remaining_unconsumed_qty || 0),
+      }));
+
     return sendSuccess(res, {
       customer,
       targetDate,
       vehicles: vehiclesRes.rows,
       solarInstallations: solarsRes.rows,
       locations: locsRes.rows.map(addressFoundationService.formatLocationRecord),
-      entitlements: entRes.rows.map((e) => ({
-        ...e,
-        total_qty: Number(e.total_qty || 0),
-        reserved_qty: Number(e.reserved_qty || 0),
-        consumed_qty: Number(e.consumed_qty || 0),
-        available_qty: Number(e.available_qty || 0),
-        remaining_unconsumed_qty: Number(e.remaining_unconsumed_qty || 0),
-      })),
+      entitlements: [...normalizedEa, ...normalizedLegacy],
+      expiredExceptionEntitlements: expiredExceptions,
       activeBookings: activeBookingsRes.rows,
       activeDccContracts: activeDccContractsRes.rows,
       persistenceMode: 'postgresql',

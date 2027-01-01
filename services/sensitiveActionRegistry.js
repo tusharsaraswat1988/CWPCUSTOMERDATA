@@ -428,6 +428,26 @@ const RAW_POLICIES = [
       };
     },
   }),
+  definePolicy({
+    actionKey: 'entitlement.exception.use',
+    title: 'Use Expired Package Period Entitlement',
+    severity: 'high',
+    riskTier: 'R3',
+    allowedMethods: ['passkey', 'totp', 'password_reauth'],
+    singleUse: true,
+    ttlSeconds: 300,
+    consequences: 'Consumes or reserves one unused credit from an expired package period without reactivating the contract or generating a duplicate bill.',
+    canonicalDigestFields(targetResourceId, payload = {}) {
+      return {
+        entitlementAccountId: targetResourceId || str(payload.entitlementAccountId),
+        operation: str(payload.operation).toLowerCase(),
+        assetId: str(payload.assetId),
+        actualServiceDate: str(payload.actualServiceDate),
+        staffId: str(payload.staffId),
+        reason: str(payload.reason),
+      };
+    },
+  }),
 ];
 
 const ACTION_REGISTRY = new Map(RAW_POLICIES.map((p) => [p.actionKey, p]));

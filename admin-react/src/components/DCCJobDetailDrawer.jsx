@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DccCorrectionDialog } from './DccCorrectionDialog';
-import { AppIcon, Button, Drawer, Select, StatusBadge, Textarea, useToast } from './ui';
+import { AppIcon, Button, Dialog, Drawer, Input, Select, StatusBadge, Textarea, useToast } from './ui';
 import { restRequest, extractIstDate, shiftIstDate, formatIstDate } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstDateTime } from '../lib/dateTime';
 
@@ -181,6 +181,7 @@ export function DCCJobDetailDrawer({
   const [statusDraft, setStatusDraft] = useState('');
   const [reasonDraft, setReasonDraft] = useState('');
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState(null);
+  const [subModal, setSubModal] = useState({ open: false, candidates: [], newVehicleId: '', reason: '', saving: false, error: '' });
   const [selectedContractId, setSelectedContractId] = useState('');
   const [activeMonthKey, setActiveMonthKey] = useState('');
   const [selectedDateKey, setSelectedDateKey] = useState('');
@@ -522,14 +523,38 @@ export function DCCJobDetailDrawer({
               </span>
             </div>
             {canVerifyWork ? (
-              <Button
-                size="xs"
-                variant="secondary"
-                icon="edit"
-                onClick={() => setCorrectionOpen(true)}
-              >
-                Correct Entry
-              </Button>
+              <div className="flex items-center gap-1.5">
+                {job.status === 'auto_generated' && job.contract_id ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    icon="swap_horiz"
+                    onClick={async () => {
+                      try {
+                        const res = await restRequest(`/api/v1/contracts/${encodeURIComponent(job.contract_id)}/assets`);
+                        const members = (res?.assets || []).filter((a) => String(a.asset_id) !== String(job.vehicle_id));
+                        if (members.length === 0) {
+                          toast.info('No other eligible vehicles on this package to substitute.');
+                          return;
+                        }
+                        setSubModal({ open: true, candidates: members, newVehicleId: String(members[0].asset_id), reason: '', saving: false, error: '' });
+                      } catch (err) {
+                        toast.error(err?.message || 'Could not load eligible vehicles.');
+                      }
+                    }}
+                  >
+                    Substitute Vehicle
+                  </Button>
+                ) : null}
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  icon="edit"
+                  onClick={() => setCorrectionOpen(true)}
+                >
+                  Correct Entry
+                </Button>
+              </div>
             ) : null}
           </div>
 
@@ -1022,6 +1047,74 @@ export function DCCJobDetailDrawer({
             queryClient.invalidateQueries({ queryKey: ['dcc-vehicle-history'] });
           }}
         />
+
+        {/* Authorized Single-Day Vehicle Substitution Dialog (Shared Multi-Asset Packages) */}
+        <Dialog
+          open={subModal.open}
+          onClose={() => !subModal.saving && setSubModal((p) => ({ ...p, open: false }))}
+          title="Substitute Scheduled Vehicle"
+          subtitle={`Single-day substitution for ${formatIstDateDisplay(jobDateIst, { compact: true })} (no duplicate job created)`}
+          size="sm"
+          footer={
+            <>
+              <Button variant="secondary" size="sm" onClick={() => setSubModal((p) => ({ ...p, open: false }))} disabled={subModal.saving}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                loading={subModal.saving}
+                onClick={async () => {
+                  if (!subModal.newVehicleId || subModal.reason.trim().length < 3) {
+                    setSubModal((p) => ({ ...p, error: 'Select a target vehicle and provide a reason.' }));
+                    return;
+                  }
+                  setSubModal((p) => ({ ...p, saving: true, error: '' }));
+                  try {
+                    const res = await restRequest(`/api/v1/ops/dcc/jobs/${encodeURIComponent(job.id)}/substitute-vehicle`, {
+                      method: 'POST',
+                      body: { newVehicleId: subModal.newVehicleId, reason: subModal.reason.trim() },
+                    });
+                    toast.success('Vehicle substituted for this date. Stale offline execution on the previous vehicle is blocked.');
+                    setSubModal({ open: false, candidates: [], newVehicleId: '', reason: '', saving: false, error: '' });
+                    queryClient.invalidateQueries({ queryKey: ['dcc-reports'] });
+                    onUpdated?.(res?.job);
+                  } catch (err) {
+                    setSubModal((p) => ({ ...p, saving: false, error: err?.message || 'Substitution failed.' }));
+                  }
+                }}
+              >
+                Confirm Substitution
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-xs">
+            <p className="text-slate-600">
+              Current vehicle: <strong className="font-mono text-slate-900">{job.registration_no || '—'}</strong>
+            </p>
+            {subModal.error && <p role="alert" className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-rose-800">{subModal.error}</p>}
+            <Select
+              label="Substitute With Eligible Vehicle"
+              required
+              value={subModal.newVehicleId}
+              onChange={(e) => setSubModal((p) => ({ ...p, newVehicleId: e.target.value }))}
+            >
+              {subModal.candidates.map((c) => (
+                <option key={c.asset_id} value={c.asset_id}>
+                  #{c.rotation_order} · {c.registration_no || 'Plate pending'}{c.car_model ? ` · ${c.car_model}` : ''}
+                </option>
+              ))}
+            </Select>
+            <Input
+              label="Substitution Reason"
+              required
+              placeholder="e.g., Primary vehicle out of town today"
+              value={subModal.reason}
+              onChange={(e) => setSubModal((p) => ({ ...p, reason: e.target.value }))}
+            />
+          </div>
+        </Dialog>
 
         {/* Inline Full Photo Preview Overlay */}
         {photoPreviewUrl ? (

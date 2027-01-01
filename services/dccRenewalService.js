@@ -468,7 +468,9 @@ function createDccRenewalService({ db = defaultDb } = {}) {
              start_date, end_date, first_booking_date, billing_frequency, service_frequency,
              validity_rules, renewal_policy, cancellation_policy,
              parent_contract_id, version_number, cycle_number, anniversary_day,
-             auto_renew, renewal_advance_days, assigned_staff_id, idempotency_key, created_by
+             auto_renew, renewal_advance_days, assigned_staff_id,
+             asset_sharing_mode, max_eligible_assets, daily_slot_count, rotation_policy,
+             idempotency_key, created_by
            ) VALUES (
              $1, 'dcc', 'renewal_pending', $2, $3, $4,
              $5, $6, $7, $8, $9,
@@ -476,7 +478,9 @@ function createDccRenewalService({ db = defaultDb } = {}) {
              $13::date, $14::date, $15::date, $16, $17,
              $18::jsonb, $19::jsonb, $20::jsonb,
              $21, $22, $23, $24,
-             $25, $26, $27, $28, $29
+             $25, $26, $27,
+             $28, $29, $30, $31,
+             $32, $33
            ) RETURNING *`,
           [
             childNumber,
@@ -506,6 +510,10 @@ function createDccRenewalService({ db = defaultDb } = {}) {
             Boolean(parent.auto_renew),
             Number(parent.renewal_advance_days ?? 5),
             parent.assigned_staff_id,
+            parent.asset_sharing_mode || 'single',
+            Number(parent.max_eligible_assets || 1),
+            Number(parent.daily_slot_count || 1),
+            parent.rotation_policy || 'none',
             childIdemKey,
             actor,
           ]
@@ -812,6 +820,7 @@ function createDccRenewalService({ db = defaultDb } = {}) {
           const expiresWithCycle = acc.entitlement_kind === 'dcc_daily'
             || (parentEndYmd && accValidToYmd && accValidToYmd <= parentEndYmd);
           if (!expiresWithCycle) continue;
+          if (Number(acc.reserved_qty || 0) > 0) continue;
           const rem = Number(acc.remaining_qty || 0);
           if (rem > 0) {
             const expRes = await entRepo.applyEntitlementEvent({
@@ -925,6 +934,122 @@ function createDccRenewalService({ db = defaultDb } = {}) {
             `DCC Cycle ${child.cycle_number} (${resolvedEntQty} cleans) entitlement issuance`,
           ]
         );
+      }
+
+      // Copy effective-dated shared multi-asset memberships from parent to child cycle
+      const isSharedMultiAsset = (child.asset_sharing_mode || parent?.asset_sharing_mode) === 'shared_multi_asset';
+      if (parent && isSharedMultiAsset) {
+        await client.query(
+          `INSERT INTO public.contract_assets (
+             contract_id, customer_id, asset_type, asset_id, rotation_order,
+             effective_from, is_active, added_by
+           )
+           SELECT $2, ca.customer_id, ca.asset_type, ca.asset_id, ca.rotation_order,
+                  GREATEST(ca.effective_from, $3::date), TRUE, $4
+           FROM public.contract_assets ca
+           WHERE ca.contract_id = $1 AND ca.is_active = TRUE
+             AND (ca.effective_to IS NULL OR ca.effective_to >= $3::date)
+           ON CONFLICT DO NOTHING`,
+          [parent.id, child.id, startYmd, actor]
+        );
+      }
+
+      // Issue ALL bundled non-DCC package_items entitlements (e.g., Foam Wash / wash_credit, detailing, add-ons)
+      // CRITICAL FIX (CUST-029 incident): previously Stage B only issued 'dcc_daily' and silently dropped
+      // bundled wash credits on renewal!
+      const bundledAccounts = [];
+      if (child.package_id) {
+        const pkgPolicyRes = await client.query(
+          `SELECT share_wash_credits, multi_asset_enabled FROM public.packages WHERE id = $1 LIMIT 1`,
+          [child.package_id]
+        );
+        const shareWashCredits = isSharedMultiAsset && Boolean(pkgPolicyRes.rows[0]?.share_wash_credits !== false);
+        const bundledItemsRes = await client.query(
+          `SELECT pi.service_id, pi.quantity, s.name AS service_name, s.category AS service_category
+           FROM public.package_items pi
+           JOIN public.services s ON s.id = pi.service_id
+           WHERE pi.package_id = $1
+             AND COALESCE(LOWER(s.category), '') NOT IN ('dcc', 'daily_car_cleaning')
+             AND pi.quantity > 0
+           ORDER BY pi.id ASC`,
+          [child.package_id]
+        );
+        for (const item of bundledItemsRes.rows) {
+          const cat = String(item.service_category || '').toLowerCase();
+          const kind = (cat === 'car_wash' || cat === 'car_washing')
+            ? 'wash_credit'
+            : (cat === 'detailing' || cat === 'interior_detailing' || cat === 'exterior_detailing')
+              ? 'detailing_visit'
+              : (cat === 'solar' || cat === 'solar_cleaning')
+                ? 'solar_visit'
+                : 'addon_credit';
+          const itemQty = Number(item.quantity || 0);
+          if (itemQty <= 0) continue;
+
+          // Shared multi-asset wash credits live at package/contract level (vehicle_id = NULL, asset_id = NULL)
+          // so 2 linked vehicles share the SAME pool without multiplying entitlements!
+          const boundVehicleId = shareWashCredits ? null : (child.asset_type === 'vehicle' ? (child.asset_id || null) : null);
+          const boundAssetId = shareWashCredits ? null : (child.asset_id || null);
+
+          const existingBundled = await client.query(
+            `SELECT * FROM public.entitlement_accounts
+             WHERE contract_id = $1
+               AND cycle_number = $2
+               AND entitlement_kind = $3
+               AND service_id = $4
+               AND COALESCE(vehicle_id, asset_id, '00000000-0000-0000-0000-000000000000'::uuid) = COALESCE($5::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+               AND status <> 'cancelled'
+             LIMIT 1`,
+            [child.id, child.cycle_number, kind, item.service_id, boundVehicleId || boundAssetId]
+          );
+          if (existingBundled.rows[0]) {
+            bundledAccounts.push(existingBundled.rows[0]);
+            continue;
+          }
+
+          const bAccRes = await client.query(
+            `INSERT INTO public.entitlement_accounts (
+               purchase_snapshot_id, contract_id, cycle_number, customer_id,
+               business_unit_id, city_id, vehicle_id, service_id, asset_id,
+               entitlement_kind, purchased_qty, remaining_qty, valid_from, valid_to, status
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12::timestamptz, $13::timestamptz, 'active')
+             RETURNING *`,
+            [
+              child.purchase_snapshot_id,
+              child.id,
+              child.cycle_number,
+              child.customer_id,
+              child.business_unit_id || null,
+              child.city_id || null,
+              boundVehicleId,
+              item.service_id,
+              boundAssetId,
+              kind,
+              itemQty,
+              `${startYmd}T00:00:00+05:30`,
+              `${endYmd}T23:59:59+05:30`,
+            ]
+          );
+          const bAcc = bAccRes.rows[0];
+          bundledAccounts.push(bAcc);
+
+          await client.query(
+            `INSERT INTO public.entitlement_ledger (
+               entitlement_account_id, entry_type, event_type, quantity, balance_after,
+               reference_type, reference_id, sale_reference, idempotency_key, actor, reason
+             ) VALUES ($1, 'purchase', 'issue', $2, $2, 'contract', $3, $4, $5, $6, $7)
+             ON CONFLICT (idempotency_key) DO NOTHING`,
+            [
+              bAcc.id,
+              itemQty,
+              String(child.id),
+              `contract:${child.id}:c${child.cycle_number}`,
+              `dcc-renew-issue:${child.id}:c${child.cycle_number}:${kind}:${item.service_id}`,
+              actor,
+              `DCC Cycle ${child.cycle_number} bundled ${item.service_name} (${itemQty} credit${itemQty === 1 ? '' : 's'}${shareWashCredits ? ', shared across eligible vehicles' : ''}) issuance`,
+            ]
+          );
+        }
       }
 
       // Preserve live staff assignment continuity from parent WITHOUT overriding
@@ -1107,6 +1232,7 @@ function createDccRenewalService({ db = defaultDb } = {}) {
           [contract.id]
         );
         for (const acc of eaRes.rows) {
+          if (Number(acc.reserved_qty || 0) > 0) continue;
           const rem = Number(acc.remaining_qty || 0);
           if (rem > 0) {
             await entRepo.applyEntitlementEvent({

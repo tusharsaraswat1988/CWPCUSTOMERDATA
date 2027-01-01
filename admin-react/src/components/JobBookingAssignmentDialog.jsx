@@ -183,6 +183,7 @@ export function JobBookingAssignmentDialog({
   const [serviceId, setServiceId] = useState(initialServiceId || initialJob?.service_id || '');
   const [packageId, setPackageId] = useState(initialPackageId || '');
   const [packageAutoRenew, setPackageAutoRenew] = useState(true);
+  const [sharedVehicleIds, setSharedVehicleIds] = useState([]);
   const [assignedDccStaffId, setAssignedDccStaffId] = useState('');
 
   // Existing entitlements & Solar AMC contracts
@@ -241,6 +242,38 @@ export function JobBookingAssignmentDialog({
   const slotsAbort = useRef(null);
   const staffAbort = useRef(null);
   const valAbort = useRef(null);
+  const dialogRef = useRef(null);
+
+  // Use native HTML <dialog> Top Layer so JobBookingAssignmentDialog NEVER renders
+  // behind Customer 360 Drawer or any other native <dialog>.
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (!el) return;
+    if (open && !el.open) {
+      el.showModal();
+      window.dispatchEvent(new Event('cwp:dialog-opened'));
+    } else if (!open && el.open) {
+      el.close();
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (!el) return;
+    const handleCancel = (e) => {
+      e.preventDefault();
+      if (!submitting) onClose?.();
+    };
+    const handleClose = () => {
+      el.returnValue = '';
+    };
+    el.addEventListener('cancel', handleCancel);
+    el.addEventListener('close', handleClose);
+    return () => {
+      el.removeEventListener('cancel', handleCancel);
+      el.removeEventListener('close', handleClose);
+    };
+  }, [open, submitting, onClose]);
 
   // Reset & sync dialog open state
   useEffect(() => {
@@ -269,6 +302,7 @@ export function JobBookingAssignmentDialog({
     setSolarQuoteError('');
     setPackageId(initialPackageId || '');
     setPackageAutoRenew(true);
+    setSharedVehicleIds([]);
     setAssignedDccStaffId(initialDccStaffId || '');
     setServiceability(null);
     setServiceabilityError('');
@@ -712,10 +746,28 @@ export function JobBookingAssignmentDialog({
     return all.filter((e) => {
       if (isDccEntitlement(e)) return false;
       if (Number(e.available_qty || 0) <= 0) return false;
-      if (assetType === 'vehicle') return vehicleId && String(e.vehicle_id) === String(vehicleId);
-      return solarId && String(e.solar_id) === String(solarId);
+      const eligibleIds = Array.isArray(e.eligible_asset_ids) ? e.eligible_asset_ids.map(String) : [];
+      if (assetType === 'vehicle') {
+        if (!vehicleId) return false;
+        return String(e.vehicle_id) === String(vehicleId) || eligibleIds.includes(String(vehicleId));
+      }
+      if (!solarId) return false;
+      return String(e.solar_id) === String(solarId) || eligibleIds.includes(String(solarId));
     });
   }, [context?.entitlements, assetType, vehicleId, solarId]);
+
+  const expiredAssetExceptions = useMemo(() => {
+    const all = context?.expiredExceptionEntitlements || [];
+    return all.filter((e) => {
+      const eligibleIds = Array.isArray(e.eligible_asset_ids) ? e.eligible_asset_ids.map(String) : [];
+      if (assetType === 'vehicle') {
+        if (!vehicleId) return true;
+        return eligibleIds.length === 0 || eligibleIds.includes(String(vehicleId)) || String(e.vehicle_id) === String(vehicleId);
+      }
+      if (!solarId) return true;
+      return eligibleIds.length === 0 || eligibleIds.includes(String(solarId)) || String(e.asset_id) === String(solarId);
+    });
+  }, [context?.expiredExceptionEntitlements, assetType, vehicleId, solarId]);
 
   const activeAssetRecurringPlans = useMemo(() => {
     if (assetType !== 'vehicle' || !vehicleId) return [];
@@ -726,7 +778,7 @@ export function JobBookingAssignmentDialog({
     );
     const seen = new Set(fromBookings.map((b) => String(b.id)));
     const fromEntitlements = (context?.entitlements || [])
-      .filter((e) => isDccEntitlement(e) && (!e.vehicle_id || String(e.vehicle_id) === String(vehicleId)) && !seen.has(String(e.booking_id)))
+      .filter((e) => isDccEntitlement(e) && (!e.vehicle_id || String(e.vehicle_id) === String(vehicleId) || (Array.isArray(e.eligible_asset_ids) && e.eligible_asset_ids.map(String).includes(String(vehicleId)))) && e.booking_id && !seen.has(String(e.booking_id)))
       .map((e) => ({
         id: e.booking_id,
         package_id: null,
@@ -738,16 +790,22 @@ export function JobBookingAssignmentDialog({
         route_staff_name: null,
       }));
     const fromContracts = (context?.activeDccContracts || [])
-      .filter((c) => !c.asset_id || String(c.asset_id) === String(vehicleId))
+      .filter((c) => {
+        const eligibleIds = Array.isArray(c.eligible_asset_ids) ? c.eligible_asset_ids.map(String) : [];
+        return !c.asset_id || String(c.asset_id) === String(vehicleId) || eligibleIds.includes(String(vehicleId));
+      })
       .map((c) => ({
         id: `contract:${c.id}`,
         package_id: null,
         service_id: null,
-        label: c.contract_number ? `DCC Contract (${c.contract_number})` : 'Daily Car Cleaning Contract',
-        frequency: 'daily',
+        label: c.package_name || (c.contract_number ? `DCC Contract (${c.contract_number})` : 'Daily Car Cleaning Contract'),
+        contract_number: c.contract_number || null,
+        frequency: c.service_frequency || 'daily',
         end_date: c.end_date || null,
-        route_name: null,
+        route_name: c.route_name || null,
         route_staff_name: c.assigned_staff_name || null,
+        asset_sharing_mode: c.asset_sharing_mode || 'single',
+        eligible_asset_count: Array.isArray(c.eligible_asset_ids) ? c.eligible_asset_ids.length : 1,
       }));
     const mappedBookings = fromBookings.map((b) => ({
       id: b.id,
@@ -1090,6 +1148,14 @@ export function JobBookingAssignmentDialog({
       if (isSolarAmcSchedule) {
         return Boolean(solarId && solarContractId && scheduledDate);
       }
+      if (!selectedEntitlement || !consumableId) return false;
+      if (selectedEntitlement.source === 'entitlement_account') {
+        return Boolean(
+          selectedEntitlement.entitlement_account_id &&
+          scheduledDate &&
+          (!staffId || selectedStaff?.available)
+        );
+      }
       const bId = initialBookingId || selectedEntitlement?.booking_id;
       return Boolean(
         bId &&
@@ -1189,6 +1255,26 @@ export function JobBookingAssignmentDialog({
             body: { scheduledDate, notes: notes || undefined },
           });
           onSuccess?.(res, 'Solar AMC visit scheduled (no additional charge).');
+        } else if (selectedEntitlement?.source === 'entitlement_account' && selectedEntitlement?.entitlement_account_id) {
+          res = await restRequest('/api/v1/bookings/service-jobs', {
+            method: 'POST',
+            body: {
+              customerId,
+              entitlementAccountId: selectedEntitlement.entitlement_account_id,
+              serviceId: selectedEntitlement.service_id || serviceId || null,
+              serviceCategory: selectedEntitlement.service_category || 'car_wash',
+              serviceName: selectedEntitlement.service_name || null,
+              locationId,
+              vehicleId: assetType === 'vehicle' ? vehicleId : null,
+              solarId: assetType === 'solar' ? solarId : null,
+              scheduledDate,
+              scheduledTime: scheduledTime || null,
+              staffId: staffId || null,
+              notes: notes || null,
+              idempotencyKey: idemKey,
+            },
+          });
+          onSuccess?.(res, 'Package visit scheduled (no additional charge).');
         } else {
           const bId = initialBookingId || selectedEntitlement?.booking_id;
           res = await restRequest(`/api/v1/bookings/${encodeURIComponent(bId)}/visits/schedule`, {
@@ -1249,6 +1335,9 @@ export function JobBookingAssignmentDialog({
           });
           onSuccess?.(res, formatSuccessSummary('Solar plan activated & visits scheduled', res));
         } else if (isNewPackageFlow) {
+          const orderedEligibleVehicleIds = selectedPackage?.multi_asset_enabled
+            ? Array.from(new Set([vehicleId, ...sharedVehicleIds].filter(Boolean)))
+            : undefined;
           res = await restRequest('/api/v1/bookings/legacy-create', {
             method: 'POST',
             body: {
@@ -1261,6 +1350,7 @@ export function JobBookingAssignmentDialog({
               validityDays: Number(selectedPackage?.validity_days || 30),
               assignedDccStaffId: packageHasDcc && assignedDccStaffId ? assignedDccStaffId : undefined,
               autoRenew: packageHasDcc ? packageAutoRenew : undefined,
+              eligibleVehicleIds: orderedEligibleVehicleIds && orderedEligibleVehicleIds.length > 1 ? orderedEligibleVehicleIds : undefined,
               startDate: scheduledDate,
               notes: notes || undefined,
               checkout: checkoutPayload,
@@ -1350,8 +1440,15 @@ export function JobBookingAssignmentDialog({
           : meta.cta;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-0 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="jbad-title">
-      <div className="flex flex-col w-full h-full sm:h-auto sm:max-h-[92vh] sm:max-w-5xl rounded-none sm:rounded-2xl border border-[var(--cwp-border,#e2e8f0)] bg-[var(--cwp-surface,#ffffff)] text-[var(--cwp-text,#0f172a)] shadow-2xl overflow-hidden">
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="jbad-title"
+      className="cwp-dialog-sheet m-auto w-full h-dvh max-h-dvh sm:h-auto sm:max-h-[92vh] sm:w-[calc(100%-2rem)] sm:max-w-5xl rounded-none sm:rounded-2xl border border-[var(--cwp-border,#e2e8f0)] bg-[var(--cwp-surface,#ffffff)] text-[var(--cwp-text,#0f172a)] shadow-2xl overflow-hidden p-0"
+      onClick={(e) => {
+        if (e.target === dialogRef.current && !submitting) onClose?.();
+      }}
+    >
+      <div className="flex flex-col w-full h-full max-h-dvh sm:max-h-[92vh] overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3 border-b border-[var(--cwp-border,#e2e8f0)] bg-[var(--cwp-surface-subtle,#f8fafc)] shrink-0">
           <div>
@@ -1365,10 +1462,10 @@ export function JobBookingAssignmentDialog({
           </button>
         </div>
 
-        {/* Body — independent scrolling panes so Summary sidebar stays pinned */}
-        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        {/* Body — independent scrolling panes on desktop; single smooth scroll on mobile/tablet */}
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
           {/* Left Form Pane */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
+          <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto p-4 sm:p-5 space-y-4">
             {handoffQueueMeta && handoffQueueMeta.total > 1 ? (
               <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-950 flex items-center justify-between gap-2">
                 <span>
@@ -1919,16 +2016,45 @@ export function JobBookingAssignmentDialog({
                           <div key={rp.id} className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 text-xs text-indigo-950 space-y-1">
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-semibold text-sm">{rp.label}</span>
-                              <StatusBadge label={rp.frequency === 'alternate' ? 'Alternate Days' : 'Daily DCC'} tone="info" />
+                              <div className="flex items-center gap-1">
+                                {rp.asset_sharing_mode === 'shared_multi_asset' && (
+                                  <StatusBadge label={`Shared · ${rp.eligible_asset_count || 2} vehicles`} tone="neutral" />
+                                )}
+                                <StatusBadge label={rp.frequency === 'alternate' ? 'Alternate Days' : 'Daily DCC'} tone="info" />
+                              </div>
                             </div>
                             <p className="text-indigo-900/90">
                               Active recurring plan{rp.end_date ? ` (valid until ${formatIstDateDisplay(rp.end_date)})` : ''}
                               {rp.route_name ? ` · Route: ${rp.route_name}` : ''}
                               {rp.route_staff_name ? ` (${rp.route_staff_name})` : ''}.
-                              {' '}Daily washes are managed automatically in <strong>Route Planning</strong> — no visit booking needed here.
+                              {' '}Daily cleaning runs automatically in <strong>Route Planning</strong> — no manual booking needed for daily wipes.
                             </p>
                           </div>
                         ))}
+                        {activeAssetEntitlements.length === 0 && (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-2">
+                            <p className="font-semibold">No manually bookable credits available for the current period</p>
+                            <p className="text-[11px] text-amber-800">
+                              Daily cleaning is scheduled automatically. Bookable wash/detailing credits for the current active package are either not included or fully used/reserved.
+                            </p>
+                            <div className="flex flex-wrap gap-2 pt-0.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => setCommercialMode('one_time_paid')}
+                              >
+                                Book One-Time Paid Service
+                              </Button>
+                              {expiredAssetExceptions.length > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-900">
+                                  <AppIcon name="history" size={13} />
+                                  {expiredAssetExceptions.length} expired-period entitlement{expiredAssetExceptions.length === 1 ? '' : 's'} with unused credits — use Customer 360 → Packages &amp; Services → History for authorized exception.
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                     {activeAssetEntitlements.length === 0 && (assetType !== 'solar' || activeSolarContractsForAsset.length === 0) && activeAssetRecurringPlans.length === 0 ? (
@@ -1950,12 +2076,18 @@ export function JobBookingAssignmentDialog({
                             }}
                             className={`w-full text-left rounded-xl border p-3 text-xs ${String(consumableId) === String(e.consumable_id) ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
                           >
-                            <div className="font-semibold text-sm">{e.service_name || e.package_name}</div>
+                            <div className="font-semibold text-sm flex items-center justify-between gap-2">
+                              <span>{e.service_name || e.package_name}</span>
+                              {e.asset_sharing_mode === 'shared_multi_asset' && (
+                                <StatusBadge label={`Shared · ${e.eligible_asset_ids?.length || 2} vehicles`} tone="info" />
+                              )}
+                            </div>
                             <div className="text-slate-600 mt-1 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
                               <span className="text-emerald-700 font-semibold">{e.available_qty} available</span>
                               <span>of {e.total_qty} total</span>
                               {e.reserved_qty > 0 && <span>· {e.reserved_qty} booked</span>}
                               {e.valid_until && <span>· Valid until {formatIstDateDisplay(e.valid_until)}</span>}
+                              {e.package_name && e.package_name !== e.service_name && <span>· {e.package_name}</span>}
                             </div>
                           </button>
                         ))}
@@ -2061,6 +2193,54 @@ export function JobBookingAssignmentDialog({
                     )}
                     {packageHasDcc && (
                       <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 space-y-2.5">
+                        {selectedPackage?.multi_asset_enabled && (context?.vehicles || []).length > 1 && (
+                          <div className="space-y-1.5 border-b border-indigo-200/70 pb-2.5">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-semibold text-indigo-950">
+                                Shared Eligible Vehicles (up to {selectedPackage.max_eligible_assets || 2})
+                              </span>
+                              <span className="text-[11px] text-indigo-800">
+                                {selectedPackage.daily_slot_count || 1} daily slot · {String(selectedPackage.rotation_policy || 'alternate_days').replace(/_/g, ' ')}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {(context?.vehicles || []).filter((v) => v.is_active !== false).map((v) => {
+                                const isPrimary = String(v.id) === String(vehicleId);
+                                const isSelected = isPrimary || sharedVehicleIds.includes(String(v.id));
+                                const orderList = Array.from(new Set([vehicleId, ...sharedVehicleIds].filter(Boolean)));
+                                const orderIdx = orderList.indexOf(String(v.id));
+                                const maxAllowed = Number(selectedPackage.max_eligible_assets || 2);
+                                return (
+                                  <button
+                                    key={v.id}
+                                    type="button"
+                                    disabled={isPrimary || (!isSelected && orderList.length >= maxAllowed)}
+                                    onClick={() => {
+                                      const vid = String(v.id);
+                                      setSharedVehicleIds((prev) =>
+                                        prev.includes(vid) ? prev.filter((x) => x !== vid) : [...prev, vid]
+                                      );
+                                    }}
+                                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer disabled:opacity-70 ${
+                                      isSelected
+                                        ? 'border-indigo-700 bg-indigo-700 text-white'
+                                        : 'border-indigo-200 bg-white text-indigo-950 hover:border-indigo-400'
+                                    }`}
+                                  >
+                                    {isSelected && orderIdx >= 0 && (
+                                      <span className="rounded-full bg-white/25 px-1 text-[10px] font-bold">#{orderIdx + 1}</span>
+                                    )}
+                                    <span className="font-mono">{v.registration_no || 'Plate Pending'}</span>
+                                    {isPrimary && <span className="text-[10px] opacity-85">(Primary)</span>}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <p className="text-[11px] text-indigo-900/80">
+                              Click vehicles to include/exclude them in rotation order. Service credits are <strong>shared</strong> across selected vehicles and never multiplied.
+                            </p>
+                          </div>
+                        )}
                         <div className="space-y-1">
                           <label htmlFor="jbad-dcc-staff" className="text-xs font-medium text-indigo-950">Preferred DCC Staff (optional)</label>
                           <select
@@ -2406,8 +2586,8 @@ export function JobBookingAssignmentDialog({
               </section>
             )}
 
-            {/* Existing package zero-charge assurance banner */}
-            {isEntitlementScheduleFlow && customerId && (
+            {/* Existing package zero-charge assurance banner — ONLY when a valid entitlement or AMC is actually selected */}
+            {isEntitlementScheduleFlow && customerId && Boolean(consumableId || solarContractId) && (
               <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 px-3 py-2.5 text-xs text-sky-900 dark:text-sky-200 flex items-start gap-2">
                 <AppIcon name="verified" size={16} className="shrink-0 mt-0.5 text-sky-600" />
                 <div>
@@ -2476,8 +2656,8 @@ export function JobBookingAssignmentDialog({
             ) : null}
           </div>
 
-          {/* Right Summary Sidebar — always pinned & visible */}
-          <aside className="w-full lg:w-[290px] shrink-0 max-h-[38vh] lg:max-h-none overflow-y-auto border-t lg:border-t-0 lg:border-l border-[var(--cwp-border,#e2e8f0)] p-4 bg-[var(--cwp-surface-subtle,#f8fafc)] space-y-3.5">
+          {/* Right Summary Sidebar — pinned on desktop, flows below form on mobile/tablet */}
+          <aside className="w-full lg:w-[290px] shrink-0 lg:overflow-y-auto border-t lg:border-t-0 lg:border-l border-[var(--cwp-border,#e2e8f0)] p-4 bg-[var(--cwp-surface-subtle,#f8fafc)] space-y-3.5">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">Summary</h3>
             {!customerId && !isJobMode ? (
               <div className="rounded-xl border border-dashed border-slate-300 bg-white/80 p-3.5 text-xs text-slate-600 space-y-1.5">
@@ -2560,7 +2740,7 @@ export function JobBookingAssignmentDialog({
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }
 

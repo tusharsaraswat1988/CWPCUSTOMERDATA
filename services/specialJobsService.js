@@ -378,6 +378,17 @@ async function createServiceJob(payload = {}, { actor = 'admin', scope = null, d
     if (!vObj || String(vObj.customer_id) !== String(cust.id)) {
       throw createHttpError('vehicleId does not belong to customer', 400, 'VALIDATION_ERROR');
     }
+    if (entAccount && entAccount.contract_id && !entAccount.vehicle_id) {
+      const { createMultiAssetPackageService } = require('./multiAssetPackageService');
+      const maSvc = createMultiAssetPackageService({ db: database });
+      await maSvc.validateAssetOwnershipAndEligibility(database, {
+        customerId: cust.id,
+        entitlementAccount: entAccount,
+        assetType: 'vehicle',
+        assetId: effVehicleId,
+        onDate: scheduledDate,
+      });
+    }
   }
   if (effSolarId) {
     const sObj = await r.solarInstallations.findById(effSolarId);
@@ -1353,6 +1364,12 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
         consumeFromReserved: true,
         client
       });
+      if (lockedJob.entry_source === 'admin_exception_scheduled') {
+        await client.query(
+          `UPDATE public.entitlement_accounts SET status = 'expired', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+          [lockedJob.entitlement_account_id]
+        );
+      }
     } else if (lockedJob.booking_id) {
       const entRepo = getCanonicalEntitlementsRepo(database);
       await entRepo.syncBookingEntitlementEvent({
@@ -1664,21 +1681,64 @@ async function cancelSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff 
       status: 'cancelled',
     });
     if (lockedBefore.entitlement_account_id) {
-      const entRepo = getCanonicalEntitlementsRepo(database);
-      const isConsumed = lockedBefore.status === 'completed';
-      await entRepo.applyEntitlementEvent({
-        entitlementAccountId: lockedBefore.entitlement_account_id,
-        eventType: isConsumed ? 'reverse' : 'release',
-        quantity: 1,
-        referenceType: 'service_job',
-        referenceId: jobId,
-        workOccurrenceId: jobId,
-        idempotencyKey: `${isConsumed ? 'reverse' : 'release'}:cancel:job:${jobId}`,
-        actor,
-        reason,
-        reverseToReserved: false,
-        client
-      });
+      if (['admin_exception_scheduled', 'admin_exception_completed'].includes(String(lockedBefore.entry_source || ''))) {
+        // Exception jobs return credits strictly to expired_qty (NEVER active remaining_qty)
+        const eaRes = await client.query(
+          `SELECT * FROM public.entitlement_accounts WHERE id = $1 FOR UPDATE`,
+          [lockedBefore.entitlement_account_id]
+        );
+        const ea = eaRes.rows[0];
+        if (ea) {
+          const isConsumed = Boolean(lockedBefore.entitlement_consumed) || lockedBefore.status === 'completed';
+          const nextConsumed = isConsumed ? Math.max(0, Number(ea.consumed_qty || 0) - 1) : Number(ea.consumed_qty || 0);
+          const nextReserved = !isConsumed ? Math.max(0, Number(ea.reserved_qty || 0) - 1) : Number(ea.reserved_qty || 0);
+          const nextExpired = Number(ea.expired_qty || 0) + 1;
+          const nextRemaining = Number(ea.purchased_qty || 0) + Number(ea.adjusted_qty || 0) - nextReserved - nextConsumed - nextExpired - Number(ea.refunded_qty || 0);
+          if (nextRemaining >= 0) {
+            await client.query(
+              `UPDATE public.entitlement_accounts
+               SET reserved_qty = $2, consumed_qty = $3, expired_qty = $4, remaining_qty = $5,
+                   status = 'expired', updated_at = CURRENT_TIMESTAMP
+               WHERE id = $1`,
+              [ea.id, nextReserved, nextConsumed, nextExpired, nextRemaining]
+            );
+            await client.query(
+              `INSERT INTO public.entitlement_ledger (
+                 entitlement_account_id, entry_type, event_type, quantity, balance_after,
+                 reference_type, reference_id, work_occurrence_id, idempotency_key, actor, reason,
+                 exception_reason, entry_source, metadata
+               ) VALUES ($1, 'reverse', 'reverse', 1, $2, 'service_job', $3::text, $3::uuid, $4, $5, $6, $6, $7, $8::jsonb)
+               ON CONFLICT (idempotency_key) DO NOTHING`,
+              [
+                ea.id,
+                nextRemaining,
+                jobId,
+                `exc-cancel-rev:${jobId}`,
+                actor,
+                reason,
+                lockedBefore.entry_source,
+                JSON.stringify({ returnedTo: 'expired', reversedFrom: isConsumed ? 'consumed' : 'reserved' }),
+              ]
+            );
+          }
+        }
+      } else {
+        const entRepo = getCanonicalEntitlementsRepo(database);
+        const isConsumed = lockedBefore.status === 'completed';
+        await entRepo.applyEntitlementEvent({
+          entitlementAccountId: lockedBefore.entitlement_account_id,
+          eventType: isConsumed ? 'reverse' : 'release',
+          quantity: 1,
+          referenceType: 'service_job',
+          referenceId: jobId,
+          workOccurrenceId: jobId,
+          idempotencyKey: `${isConsumed ? 'reverse' : 'release'}:cancel:job:${jobId}`,
+          actor,
+          reason,
+          reverseToReserved: false,
+          client
+        });
+      }
     } else if (existingJob.booking_id) {
       await r.bookings.restoreRemainingCount(existingJob.booking_id, 1, client);
       if (r.bookingConsumables && typeof r.bookingConsumables.releaseReservedCredit === 'function') {

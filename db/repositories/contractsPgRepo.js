@@ -106,7 +106,9 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
            start_date, end_date, first_booking_date, billing_frequency, service_frequency,
            validity_rules, renewal_policy, cancellation_policy, purchase_snapshot_id,
            parent_contract_id, assigned_staff_id, anniversary_day, cycle_number,
-           auto_renew, renewal_advance_days, idempotency_key, created_by
+           auto_renew, renewal_advance_days,
+           asset_sharing_mode, max_eligible_assets, daily_slot_count, rotation_policy,
+           idempotency_key, created_by
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
            $7, $8, $9, $10, $11,
@@ -114,7 +116,9 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
            $15::date, $16::date, $17::date, $18, $19,
            $20::jsonb, $21::jsonb, $22::jsonb, $23,
            $24, $25, $26, $27,
-           $28, $29, $30, $31
+           $28, $29,
+           $30, $31, $32, $33,
+           $34, $35
          ) RETURNING *`,
         [
           input.contractNumber,
@@ -146,6 +150,10 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
           cycleNumber,
           autoRenew,
           renewalAdvanceDays,
+          input.assetSharingMode === 'shared_multi_asset' ? 'shared_multi_asset' : 'single',
+          Number(input.maxEligibleAssets || 1),
+          Number(input.dailySlotCount || 1),
+          input.rotationPolicy || 'none',
           input.idempotencyKey || null,
           input.actor || null,
         ]
@@ -409,9 +417,86 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
             saleReference,
             idempotencyKey || `issue:${saleReference}:c${resolvedCycleNumber}`,
             actor,
-            isDccContract ? `DCC Cycle ${resolvedCycleNumber} (26 cleans) entitlement issuance` : 'Contract activation entitlement issuance',
+            isDccContract ? `DCC Cycle ${resolvedCycleNumber} (${qty} cleans) entitlement issuance` : 'Contract activation entitlement issuance',
           ]
         );
+      }
+
+      // Issue bundled non-DCC package_items entitlements (e.g., Foam Wash / wash_credit, detailing, add-ons)
+      if (isDccContract && contract.package_id) {
+        const isSharedMultiAsset = contract.asset_sharing_mode === 'shared_multi_asset';
+        const pkgPolicyRes = await client.query(
+          `SELECT share_wash_credits FROM public.packages WHERE id = $1 LIMIT 1`,
+          [contract.package_id]
+        );
+        const shareWashCredits = isSharedMultiAsset && Boolean(pkgPolicyRes.rows[0]?.share_wash_credits !== false);
+        const bundledRes = await client.query(
+          `SELECT pi.service_id, pi.quantity, s.name AS service_name, s.category AS service_category
+           FROM public.package_items pi
+           JOIN public.services s ON s.id = pi.service_id
+           WHERE pi.package_id = $1
+             AND COALESCE(LOWER(s.category), '') NOT IN ('dcc', 'daily_car_cleaning')
+             AND pi.quantity > 0
+           ORDER BY pi.id ASC`,
+          [contract.package_id]
+        );
+        const effectiveValidFrom = `${startYmd}T00:00:00+05:30`;
+        const effectiveValidTo = validTo || `${endYmd}T23:59:59+05:30`;
+        for (const item of bundledRes.rows) {
+          const cat = String(item.service_category || '').toLowerCase();
+          const kind = (cat === 'car_wash' || cat === 'car_washing')
+            ? 'wash_credit'
+            : (cat === 'detailing' || cat === 'interior_detailing' || cat === 'exterior_detailing')
+              ? 'detailing_visit'
+              : (cat === 'solar' || cat === 'solar_cleaning')
+                ? 'solar_visit'
+                : 'addon_credit';
+          const itemQty = Number(item.quantity || 0);
+          if (itemQty <= 0) continue;
+          const boundVehicleId = shareWashCredits ? null : (contract.asset_type === 'vehicle' ? (contract.asset_id || null) : null);
+          const boundAssetId = shareWashCredits ? null : (contract.asset_id || null);
+          const bAccRes = await client.query(
+            `INSERT INTO public.entitlement_accounts (
+               purchase_snapshot_id, contract_id, cycle_number, customer_id,
+               business_unit_id, city_id, vehicle_id, service_id, asset_id,
+               entitlement_kind, purchased_qty, remaining_qty, valid_from, valid_to, status
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12::timestamptz, $13::timestamptz, 'active')
+             RETURNING *`,
+            [
+              snapshotRow.id,
+              contract.id,
+              resolvedCycleNumber,
+              contract.customer_id,
+              contract.business_unit_id || null,
+              contract.city_id || null,
+              boundVehicleId,
+              item.service_id,
+              boundAssetId,
+              kind,
+              itemQty,
+              effectiveValidFrom,
+              effectiveValidTo,
+            ]
+          );
+          const bAcc = bAccRes.rows[0];
+          entitlementAccounts.push(bAcc);
+          await client.query(
+            `INSERT INTO public.entitlement_ledger (
+               entitlement_account_id, entry_type, event_type, quantity, balance_after,
+               reference_type, reference_id, sale_reference, idempotency_key, actor, reason
+             ) VALUES ($1, 'purchase', 'issue', $2, $2, 'contract', $3, $4, $5, $6, $7)
+             ON CONFLICT (idempotency_key) DO NOTHING`,
+            [
+              bAcc.id,
+              itemQty,
+              String(contract.id),
+              saleReference,
+              `${idempotencyKey || `issue:${saleReference}:c${resolvedCycleNumber}`}:${kind}:${item.service_id}`,
+              actor,
+              `DCC Cycle ${resolvedCycleNumber} bundled ${item.service_name} (${itemQty} credit${itemQty === 1 ? '' : 's'}${shareWashCredits ? ', shared across eligible vehicles' : ''}) issuance`,
+            ]
+          );
+        }
       }
 
       const upd = await client.query(

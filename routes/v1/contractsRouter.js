@@ -265,6 +265,28 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, result);
   }
 
+  // POST /api/v1/contracts/admin/entitlement-recovery (defaults to dryRun=true)
+  if (method === 'POST' && subPath === '/admin/entitlement-recovery') {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!scope.isSuperadmin) {
+      return sendError(res, 'Forbidden: Superadmin required for entitlement recovery', 403, 'FORBIDDEN');
+    }
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const { createEntitlementRecoveryService } = require('../../services/entitlementRecoveryService');
+    const recSvc = createEntitlementRecoveryService({ db });
+    const dryRun = body.dryRun !== false;
+    const result = await recSvc.recoverMissingEntitlements({
+      dryRun,
+      asOfIst: body.asOfIst || undefined,
+      contractIds: Array.isArray(body.contractIds) ? body.contractIds : null,
+      customerIds: Array.isArray(body.customerIds) ? body.customerIds : null,
+      actor: actorName,
+      reason: body.reason || undefined,
+    });
+    return sendSuccess(res, result);
+  }
+
   // POST /api/v1/contracts/admin/dcc-cutover (DRY-RUN ONLY per D-06)
   if (method === 'POST' && subPath === '/admin/dcc-cutover') {
     orgScopeService.assertPermission(scope, 'ops.contracts.manage');
@@ -1487,6 +1509,86 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
       return sendSuccess(res, result);
     }
     const result = contracts.reconcileContractEntitlements(contractId, { scope });
+    return sendSuccess(res, result);
+  }
+
+  // GET /api/v1/contracts/:id/assets
+  const listAssetsMatch = subPath.match(/^\/([^/]+)\/assets$/);
+  if (method === 'GET' && listAssetsMatch) {
+    orgScopeService.assertPermission(scope, 'ops.contracts.read');
+    const contractId = decodeURIComponent(listAssetsMatch[1]);
+    if (!usePg) return sendSuccess(res, { assets: [] });
+    const cRes = await db.query(`SELECT * FROM public.contracts WHERE id = $1 LIMIT 1`, [contractId]);
+    if (!cRes.rows[0]) return sendError(res, 'Contract not found', 404, 'CONTRACT_NOT_FOUND');
+    assertPgContractScope(cRes.rows[0], scope);
+    const { createMultiAssetPackageService } = require('../../services/multiAssetPackageService');
+    const maSvc = createMultiAssetPackageService({ db });
+    const activeOnly = !query || query.get('includeInactive') !== 'true';
+    const assets = await maSvc.getContractAssets(contractId, { activeOnly });
+    return sendSuccess(res, { assets, contract: cRes.rows[0] });
+  }
+
+  // POST /api/v1/contracts/:id/assets
+  const addAssetMatch = subPath.match(/^\/([^/]+)\/assets$/);
+  if (method === 'POST' && addAssetMatch) {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const contractId = decodeURIComponent(addAssetMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const { createMultiAssetPackageService } = require('../../services/multiAssetPackageService');
+    const maSvc = createMultiAssetPackageService({ db });
+    const result = await maSvc.addContractAsset({
+      contractId,
+      assetType: body.assetType || 'vehicle',
+      assetId: body.assetId,
+      effectiveFrom: body.effectiveFrom || null,
+      rotationOrder: body.rotationOrder || null,
+      actor: actorName,
+      assertScope: (c) => assertPgContractScope(c, scope),
+    });
+    return sendSuccess(res, result, result.idempotentReplay ? 200 : 201);
+  }
+
+  // POST /api/v1/contracts/:id/assets/:assetId/remove
+  const removeAssetMatch = subPath.match(/^\/([^/]+)\/assets\/([^/]+)\/remove$/);
+  if (method === 'POST' && removeAssetMatch) {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const contractId = decodeURIComponent(removeAssetMatch[1]);
+    const assetId = decodeURIComponent(removeAssetMatch[2]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const { createMultiAssetPackageService } = require('../../services/multiAssetPackageService');
+    const maSvc = createMultiAssetPackageService({ db });
+    const result = await maSvc.removeContractAsset({
+      contractId,
+      assetId,
+      effectiveTo: body.effectiveTo || null,
+      reason: body.reason,
+      actor: actorName,
+      assertScope: (c) => assertPgContractScope(c, scope),
+    });
+    return sendSuccess(res, result);
+  }
+
+  // POST /api/v1/contracts/:id/assets/replace
+  const replaceAssetMatch = subPath.match(/^\/([^/]+)\/assets\/replace$/);
+  if (method === 'POST' && replaceAssetMatch) {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const contractId = decodeURIComponent(replaceAssetMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const { createMultiAssetPackageService } = require('../../services/multiAssetPackageService');
+    const maSvc = createMultiAssetPackageService({ db });
+    const result = await maSvc.replaceContractAsset({
+      contractId,
+      oldAssetId: body.oldAssetId,
+      newAssetId: body.newAssetId,
+      assetType: body.assetType || 'vehicle',
+      effectiveDate: body.effectiveDate || null,
+      reason: body.reason,
+      actor: actorName,
+      assertScope: (c) => assertPgContractScope(c, scope),
+    });
     return sendSuccess(res, result);
   }
 

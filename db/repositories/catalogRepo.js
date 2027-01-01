@@ -435,6 +435,11 @@ async function hydratePackages(pkgRows, runner) {
       validity_days: validityDays,
       price_5_seater: toNum(p.price_5_seater),
       price_5_plus_seater: toNum(p.price_5_plus_seater),
+      multi_asset_enabled: Boolean(p.multi_asset_enabled),
+      max_eligible_assets: Number(p.max_eligible_assets || 1),
+      daily_slot_count: Number(p.daily_slot_count || 1),
+      rotation_policy: p.rotation_policy || 'none',
+      share_wash_credits: Boolean(p.share_wash_credits),
       city_zone_eligibility: p.city_zone_eligibility || null,
       effective_from: p.effective_from || null,
       effective_to: p.effective_to || null,
@@ -484,7 +489,27 @@ async function savePackage(input = {}, client = null) {
     status = null,
     items = [],
     addons = [],
+    multiAssetEnabled,
+    multi_asset_enabled,
+    maxEligibleAssets,
+    max_eligible_assets,
+    dailySlotCount,
+    daily_slot_count,
+    rotationPolicy,
+    rotation_policy,
+    shareWashCredits,
+    share_wash_credits,
   } = input;
+
+  const effMultiAsset = Boolean(multiAssetEnabled !== undefined ? multiAssetEnabled : (multi_asset_enabled ?? false));
+  const rawMaxAssets = maxEligibleAssets !== undefined ? maxEligibleAssets : max_eligible_assets;
+  const effMaxAssets = effMultiAsset ? Math.max(2, Math.min(20, parseInt(rawMaxAssets ?? 2, 10) || 2)) : 1;
+  const rawSlots = dailySlotCount !== undefined ? dailySlotCount : daily_slot_count;
+  const effDailySlots = effMultiAsset ? Math.max(1, Math.min(effMaxAssets, parseInt(rawSlots ?? 1, 10) || 1)) : 1;
+  const rawRotation = String(rotationPolicy !== undefined ? rotationPolicy : (rotation_policy || (effMultiAsset ? 'alternate_days' : 'none'))).trim().toLowerCase();
+  const ALLOWED_ROTATIONS = ['none', 'alternate_days', 'round_robin', 'manual'];
+  const effRotation = effMultiAsset && ALLOWED_ROTATIONS.includes(rawRotation) ? rawRotation : (effMultiAsset ? 'alternate_days' : 'none');
+  const effShareWash = effMultiAsset ? Boolean(shareWashCredits !== undefined ? shareWashCredits : (share_wash_credits ?? true)) : false;
 
   const effValidityDays = validityDays !== undefined ? validityDays : validity_days;
   const effPrice5 = price5Seater !== undefined ? price5Seater : price_5_seater;
@@ -622,11 +647,16 @@ async function savePackage(input = {}, client = null) {
              price_5_plus_seater = $6,
              is_active = $7,
              status = $8::varchar,
+             multi_asset_enabled = $9,
+             max_eligible_assets = $10,
+             daily_slot_count = $11,
+             rotation_policy = $12,
+             share_wash_credits = $13,
              archived_at = CASE WHEN $8::varchar = 'retired' THEN COALESCE(archived_at, CURRENT_TIMESTAMP) ELSE NULL END,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1
          RETURNING *`,
-        [id, cleanName, description || null, vDays, p5, p5p, effIsActive, effStatus]
+        [id, cleanName, description || null, vDays, p5, p5p, effIsActive, effStatus, effMultiAsset, effMaxAssets, effDailySlots, effRotation, effShareWash]
       );
       pkgRow = uRes.rows[0];
       if (!pkgRow) return null;
@@ -634,10 +664,11 @@ async function savePackage(input = {}, client = null) {
     } else {
       const iRes = await runner.query(
         `INSERT INTO public.packages (
-           name, description, validity_days, price_5_seater, price_5_plus_seater, is_active, status
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+           name, description, validity_days, price_5_seater, price_5_plus_seater, is_active, status,
+           multi_asset_enabled, max_eligible_assets, daily_slot_count, rotation_policy, share_wash_credits
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          RETURNING *`,
-        [cleanName, description || null, vDays, p5, p5p, effIsActive, effStatus]
+        [cleanName, description || null, vDays, p5, p5p, effIsActive, effStatus, effMultiAsset, effMaxAssets, effDailySlots, effRotation, effShareWash]
       );
       pkgRow = iRes.rows[0];
     }

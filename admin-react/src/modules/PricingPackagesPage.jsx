@@ -106,6 +106,11 @@ export default function PricingPackagesPage() {
     items: [],
     status: 'draft',
     description: '',
+    multiAssetEnabled: false,
+    maxEligibleAssets: '2',
+    dailySlotCount: '1',
+    rotationPolicy: 'alternate_days',
+    shareWashCredits: true,
   });
 
   // Solar Pricing Tiers modal state
@@ -409,6 +414,11 @@ export default function PricingPackagesPage() {
                   items: existingItems,
                   status: pkgStatus,
                   description: r.description || '',
+                  multiAssetEnabled: Boolean(r.multi_asset_enabled),
+                  maxEligibleAssets: String(Math.max(2, Number(r.max_eligible_assets || 2))),
+                  dailySlotCount: String(Math.max(1, Number(r.daily_slot_count || 1))),
+                  rotationPolicy: r.rotation_policy && r.rotation_policy !== 'none' ? r.rotation_policy : 'alternate_days',
+                  shareWashCredits: r.share_wash_credits !== false,
                 });
                 setPkgOpen(true);
               }}
@@ -610,6 +620,11 @@ export default function PricingPackagesPage() {
                     items: [],
                     status: 'draft',
                     description: '',
+                    multiAssetEnabled: false,
+                    maxEligibleAssets: '2',
+                    dailySlotCount: '1',
+                    rotationPolicy: 'alternate_days',
+                    shareWashCredits: true,
                   });
                   setPkgOpen(true);
                 }}
@@ -925,6 +940,11 @@ export default function PricingPackagesPage() {
               status: pkgForm.status,
               is_active: pkgForm.status === 'active',
               description: pkgForm.description.trim(),
+              multi_asset_enabled: Boolean(hasCarServiceInForm && pkgForm.multiAssetEnabled),
+              max_eligible_assets: pkgForm.multiAssetEnabled ? Math.max(2, parseInt(pkgForm.maxEligibleAssets || '2', 10) || 2) : 1,
+              daily_slot_count: pkgForm.multiAssetEnabled ? Math.max(1, parseInt(pkgForm.dailySlotCount || '1', 10) || 1) : 1,
+              rotation_policy: pkgForm.multiAssetEnabled ? (pkgForm.rotationPolicy || 'alternate_days') : 'none',
+              share_wash_credits: pkgForm.multiAssetEnabled ? Boolean(pkgForm.shareWashCredits) : false,
             });
           }}
           className="space-y-4"
@@ -1274,6 +1294,67 @@ export default function PricingPackagesPage() {
               </div>
             );
           })()}
+
+          {hasCarServiceInForm && (
+            <section aria-label="Multi-asset sharing policy" className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-semibold text-indigo-950">Shared Multi-Asset Eligibility (Optional)</h4>
+                  <p className="text-xs text-indigo-900/80">
+                    Disabled by default (single-vehicle). Enable only for higher-tier plans where multiple registered vehicles share one package and credit pool without multiplying credits.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-indigo-950 cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(pkgForm.multiAssetEnabled)}
+                    onChange={(e) => setPkgForm((s) => ({ ...s, multiAssetEnabled: e.target.checked }))}
+                    className="h-4 w-4 rounded border-indigo-400 accent-indigo-700"
+                  />
+                  Enable Sharing
+                </label>
+              </div>
+              {pkgForm.multiAssetEnabled && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                  <Input
+                    label="Max Eligible Vehicles"
+                    type="number"
+                    min="2"
+                    max="20"
+                    value={pkgForm.maxEligibleAssets}
+                    onChange={(e) => setPkgForm((s) => ({ ...s, maxEligibleAssets: e.target.value }))}
+                  />
+                  <Input
+                    label="Daily Cleaning Slots"
+                    type="number"
+                    min="1"
+                    max="20"
+                    value={pkgForm.dailySlotCount}
+                    onChange={(e) => setPkgForm((s) => ({ ...s, dailySlotCount: e.target.value }))}
+                  />
+                  <Select
+                    label="Rotation Policy"
+                    value={pkgForm.rotationPolicy}
+                    onChange={(e) => setPkgForm((s) => ({ ...s, rotationPolicy: e.target.value }))}
+                    options={[
+                      { value: 'alternate_days', label: 'Alternate Eligible Days' },
+                      { value: 'round_robin', label: 'Round Robin' },
+                      { value: 'manual', label: 'Manual Selection' },
+                    ]}
+                  />
+                  <label className="sm:col-span-3 inline-flex items-center gap-2 text-xs text-indigo-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(pkgForm.shareWashCredits)}
+                      onChange={(e) => setPkgForm((s) => ({ ...s, shareWashCredits: e.target.checked }))}
+                      className="h-4 w-4 rounded border-indigo-400 accent-indigo-700"
+                    />
+                    <span>Share bundled Foam Wash / add-on credits across all eligible vehicles (does not multiply credit quantity)</span>
+                  </label>
+                </div>
+              )}
+            </section>
+          )}
 
           <section aria-label="Package review" className="space-y-3 rounded-lg border border-slate-200 p-3"><h3 className="text-sm font-semibold text-slate-900">4. Review customer offering</h3><p className="text-xs text-slate-600">{pkgForm.name || 'Untitled package'} · {pkgForm.validityDays || '—'} days · {pkgForm.status}</p><ul className="divide-y divide-slate-100">{pkgForm.items.filter((item) => item.service_id).map((item, i) => <li key={i} className="flex justify-between gap-2 py-2 text-xs"><strong>{serviceById.get(String(item.service_id))?.name || 'Service'}</strong><span>{frequencyLabel(item.frequency)} · {item.quantity || '—'} quantity</span></li>)}</ul>{hasCarServiceInForm && <p className="text-xs text-slate-700">5-seater: {pkgForm.price5Seater === '' ? 'Not set' : formatCurrency(Number(pkgForm.price5Seater))} · 5+ seater: {pkgForm.price5PlusSeater === '' ? 'Not set' : formatCurrency(Number(pkgForm.price5PlusSeater))}</p>}
           <Textarea

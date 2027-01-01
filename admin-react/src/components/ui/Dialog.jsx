@@ -91,31 +91,31 @@ export function Dialog({ open, onClose, title, subtitle, size = 'md', children, 
   );
 }
 
-export function Drawer({ open, onClose, title, subtitle, children, footer, widthClass = 'max-w-2xl', fullContent = false }) {
+export function Drawer({ open, onClose, title, subtitle, children, footer, widthClass = 'max-w-2xl', fullContent = false, suspended = false }) {
   const ref = useRef(null);
   const titleId = useId();
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (open && !el.open) {
+    if (open && !suspended && !el.open) {
       el.showModal();
       window.dispatchEvent(new Event('cwp:dialog-opened'));
-    } else if (!open && el.open) {
+    } else if ((!open || suspended) && el.open) {
       el.close();
     }
-  }, [open]);
+  }, [open, suspended]);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const handleClose = () => {
       el.returnValue = '';
-      onClose?.();
+      if (!suspended) onClose?.();
     };
     const handleCancel = (e) => {
       e.preventDefault();
-      onClose?.();
+      if (!suspended) onClose?.();
     };
     el.addEventListener('close', handleClose);
     el.addEventListener('cancel', handleCancel);
@@ -123,7 +123,7 @@ export function Drawer({ open, onClose, title, subtitle, children, footer, width
       el.removeEventListener('close', handleClose);
       el.removeEventListener('cancel', handleCancel);
     };
-  }, [open, onClose]);
+  }, [open, suspended, onClose]);
 
   if (!open) return null;
 
@@ -131,6 +131,8 @@ export function Drawer({ open, onClose, title, subtitle, children, footer, width
     <dialog
       ref={ref}
       aria-labelledby={titleId}
+      aria-hidden={suspended ? 'true' : undefined}
+      style={suspended ? { display: 'none' } : undefined}
       className={`cwp-drawer-sheet ml-auto mr-0 my-0 h-dvh max-h-dvh w-full ${widthClass} bg-white p-0 shadow-2xl border-l border-slate-200 text-slate-900 flex flex-col`}
       onClick={(e) => {
         if (e.target === ref.current) onClose?.();

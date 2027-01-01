@@ -205,6 +205,131 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
     );
     if (insRes.rows[0]) inserted.push(insRes.rows[0]);
   }
+
+  // Shared multi-asset DCC contracts: deterministically generate strictly `daily_slot_count`
+  // job(s) per eligible service day (e.g., 1 daily job alternating between 2 vehicles, NOT 2 jobs!).
+  const { selectAssetsForServiceDay } = require('../../services/multiAssetPackageService');
+  const sharedParams = [targetDate];
+  let sharedStaffCond = '';
+  if (staffId) {
+    sharedParams.push(staffId);
+    sharedStaffCond = ` AND COALESCE(rta.cover_staff_id, r.staff_id, cnt.assigned_staff_id) = $${sharedParams.length}`;
+  }
+  const sharedContractsRes = await runner.query(
+    `SELECT cnt.*,
+            ea.id AS entitlement_account_id,
+            r.id AS route_id,
+            COALESCE(rta.cover_staff_id, r.staff_id, cnt.assigned_staff_id) AS effective_staff_id
+     FROM public.contracts cnt
+     JOIN public.customers c ON c.id = cnt.customer_id AND c.deleted_at IS NULL
+     JOIN LATERAL (
+       SELECT ea2.id
+       FROM public.entitlement_accounts ea2
+       WHERE ea2.contract_id = cnt.id
+         AND ea2.entitlement_kind = 'dcc_daily'
+         AND ea2.status = 'active'
+         AND ea2.remaining_qty > 0
+         AND (ea2.valid_from AT TIME ZONE 'Asia/Kolkata')::date <= $1::date
+         AND (ea2.valid_to IS NULL OR (ea2.valid_to AT TIME ZONE 'Asia/Kolkata')::date >= $1::date)
+       ORDER BY ea2.cycle_number DESC, ea2.created_at DESC
+       LIMIT 1
+     ) ea ON TRUE
+     LEFT JOIN LATERAL (
+       SELECT r2.id, r2.staff_id
+       FROM public.route_stops rs2
+       JOIN public.routes r2 ON r2.id = rs2.route_id AND r2.is_active = TRUE
+       WHERE rs2.is_active = TRUE
+         AND EXISTS (
+           SELECT 1 FROM public.contract_assets ca2
+           WHERE ca2.contract_id = cnt.id AND ca2.is_active = TRUE AND ca2.asset_id = rs2.vehicle_id
+         )
+       ORDER BY rs2.updated_at DESC NULLS LAST
+       LIMIT 1
+     ) r ON TRUE
+     LEFT JOIN public.route_temp_assignments rta
+       ON rta.route_id = r.id
+      AND rta.is_active = TRUE
+      AND rta.start_date <= $1::date
+      AND rta.end_date >= $1::date
+     WHERE cnt.contract_type = 'dcc'
+       AND cnt.status = 'active'
+       AND cnt.asset_sharing_mode = 'shared_multi_asset'
+       AND cnt.start_date <= $1::date
+       AND cnt.end_date >= $1::date
+       AND COALESCE(rta.cover_staff_id, r.staff_id, cnt.assigned_staff_id) IS NOT NULL${sharedStaffCond}`,
+    sharedParams
+  );
+
+  for (const sc of sharedContractsRes.rows) {
+    const membersRes = await runner.query(
+      `SELECT ca.*, v.location_id AS vehicle_location_id, v.customer_id AS vehicle_customer_id
+       FROM public.contract_assets ca
+       JOIN public.vehicles v ON v.id = ca.asset_id AND v.deleted_at IS NULL AND v.is_active = TRUE
+       WHERE ca.contract_id = $1
+         AND ca.asset_type = 'vehicle'
+         AND ca.is_active = TRUE
+         AND ca.effective_from <= $2::date
+         AND (ca.effective_to IS NULL OR ca.effective_to >= $2::date)
+       ORDER BY ca.rotation_order ASC, ca.created_at ASC`,
+      [sc.id, targetDate]
+    );
+    const picked = selectAssetsForServiceDay({
+      members: membersRes.rows,
+      startDate: sc.first_booking_date || sc.start_date,
+      targetDate,
+      rotationPolicy: sc.rotation_policy || 'alternate_days',
+      dailySlotCount: Number(sc.daily_slot_count || 1),
+    });
+
+    for (const p of picked) {
+      if (vehicleId && String(p.asset_id) !== String(vehicleId)) continue;
+      // Skip if this slot already has a non-cancelled job (including an authorized substitution!)
+      const existingSlot = await runner.query(
+        `SELECT id FROM public.dcc_daily_jobs
+         WHERE contract_id = $1 AND job_date = $2::date AND contract_slot_number = $3 AND status <> 'cancelled'
+         LIMIT 1`,
+        [sc.id, targetDate, p.slotNumber]
+      );
+      if (existingSlot.rows[0]) continue;
+
+      const locRes = await runner.query(
+        `SELECT * FROM public.service_locations
+         WHERE id = COALESCE($1::uuid, (
+           SELECT sl.id FROM public.service_locations sl
+           WHERE sl.customer_id = $2 AND sl.deleted_at IS NULL
+           ORDER BY sl.is_primary DESC, sl.updated_at DESC NULLS LAST LIMIT 1
+         ))
+         LIMIT 1`,
+        [p.vehicle_location_id || null, sc.customer_id]
+      );
+      const locRow = locRes.rows[0];
+      if (!locRow) continue;
+      const addressSnapshot = addressFoundationService.buildAddressSnapshot(locRow);
+
+      const insShared = await runner.query(
+        `INSERT INTO public.dcc_daily_jobs (
+           job_date, contract_id, contract_slot_number, entitlement_account_id,
+           route_id, vehicle_id, customer_id, location_id,
+           assigned_staff_id, frequency, status, address_snapshot
+         ) VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, 'alternate', 'auto_generated', $10)
+         ON CONFLICT (job_date, vehicle_id) DO NOTHING
+         RETURNING *`,
+        [
+          targetDate,
+          sc.id,
+          p.slotNumber,
+          sc.entitlement_account_id,
+          sc.route_id || null,
+          p.asset_id,
+          sc.customer_id,
+          locRow.id,
+          sc.effective_staff_id,
+          addressSnapshot ? JSON.stringify(addressSnapshot) : null,
+        ]
+      );
+      if (insShared.rows[0]) inserted.push(insShared.rows[0]);
+    }
+  }
   return inserted;
 }
 
@@ -235,7 +360,8 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
             CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL AND (dj.address_snapshot->>'longitude') IS NOT NULL THEN (dj.address_snapshot->>'longitude')::numeric ELSE loc.longitude END AS longitude,
             rs.sequence_order,
             r.name AS route_name,
-            p.name AS package_name
+            COALESCE(p.name, cp.name) AS package_name,
+            (dj.substituted_from_vehicle_id IS NOT NULL) AS is_substituted
      FROM public.dcc_daily_jobs dj
      JOIN public.vehicles v ON dj.vehicle_id = v.id
      JOIN public.customers c ON dj.customer_id = c.id
@@ -244,6 +370,8 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
      LEFT JOIN public.routes r ON dj.route_id = r.id
      LEFT JOIN public.bookings b ON dj.booking_id = b.id
      LEFT JOIN public.packages p ON b.package_id = p.id
+     LEFT JOIN public.contracts dc ON dc.id = dj.contract_id
+     LEFT JOIN public.packages cp ON cp.id = dc.package_id
      WHERE dj.job_date = $1::date
        AND dj.status <> 'cancelled'
        AND (dj.assigned_staff_id = $2 OR dj.actual_staff_id = $2)
@@ -251,7 +379,18 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
          dj.status <> 'auto_generated' OR (
            EXISTS (
              SELECT 1 FROM public.contracts cnt JOIN public.entitlement_accounts ea ON ea.contract_id=cnt.id
-             WHERE cnt.id=COALESCE(dj.contract_id,b.contract_id) AND cnt.asset_id=dj.vehicle_id AND cnt.customer_id=dj.customer_id
+             WHERE cnt.id=COALESCE(dj.contract_id,b.contract_id)
+               AND cnt.customer_id=dj.customer_id
+               AND (
+                 cnt.asset_id=dj.vehicle_id
+                 OR (
+                   cnt.asset_sharing_mode = 'shared_multi_asset'
+                   AND EXISTS (
+                     SELECT 1 FROM public.contract_assets ca
+                     WHERE ca.contract_id = cnt.id AND ca.asset_id = dj.vehicle_id AND ca.is_active = TRUE
+                   )
+                 )
+               )
                AND cnt.status='active' AND cnt.contract_type='dcc' AND cnt.start_date<=$1::date AND cnt.end_date>=$1::date
                AND ea.status='active' AND ea.entitlement_kind='dcc_daily' AND ea.valid_from<=($1::date::timestamp AT TIME ZONE 'Asia/Kolkata') AND ea.valid_to>=($1::date::timestamp AT TIME ZONE 'Asia/Kolkata') AND ea.remaining_qty>0
            ) OR (dj.contract_id IS NULL AND b.id IS NOT NULL AND b.contract_id IS NULL AND LOWER(COALESCE(b.status, '')) = 'active'
