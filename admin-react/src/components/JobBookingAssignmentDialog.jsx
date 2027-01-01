@@ -76,6 +76,11 @@ function getStaffChips(st) {
 function isRecurringDccBooking(b, packages = [], services = []) {
   const f = String(b?.frequency || '').toLowerCase();
   if (f === 'daily' || f === 'alternate') return true;
+  const rc = String(b?.resolved_category || b?.service_category || '').toLowerCase();
+  if (rc === 'dcc' || rc === 'daily_car_cleaning') return true;
+  if (b?.route_id) return true;
+  if (/\bdcc\b|daily\s*car\s*clean/i.test(String(b?.package_name || ''))) return true;
+  if (/\bdcc\b|daily\s*car\s*clean/i.test(String(b?.service_name || ''))) return true;
   if (b?.package_id) {
     const pkg = packages.find((p) => String(p.id) === String(b.package_id));
     if (pkg) {
@@ -692,6 +697,8 @@ export function JobBookingAssignmentDialog({
 
   const resolveBookingLabel = (b) => {
     if (!b) return 'Active Plan';
+    if (b.package_name) return b.package_name;
+    if (b.service_name) return b.service_name;
     const pkg = b.package_id ? (packages || []).find((p) => String(p.id) === String(b.package_id)) : null;
     if (pkg?.name) return pkg.name;
     const svc = b.service_id ? (services || []).find((s) => String(s.id) === String(b.service_id)) : null;
@@ -714,12 +721,12 @@ export function JobBookingAssignmentDialog({
     if (assetType !== 'vehicle' || !vehicleId) return [];
     const fromBookings = (context?.activeBookings || []).filter(
       (b) => String(b.status || '').toLowerCase() === 'active' &&
-        String(b.vehicle_id || '') === String(vehicleId) &&
+        (!b.vehicle_id || String(b.vehicle_id) === String(vehicleId)) &&
         isRecurringDccBooking(b, packages, services)
     );
     const seen = new Set(fromBookings.map((b) => String(b.id)));
     const fromEntitlements = (context?.entitlements || [])
-      .filter((e) => isDccEntitlement(e) && String(e.vehicle_id || '') === String(vehicleId) && !seen.has(String(e.booking_id)))
+      .filter((e) => isDccEntitlement(e) && (!e.vehicle_id || String(e.vehicle_id) === String(vehicleId)) && !seen.has(String(e.booking_id)))
       .map((e) => ({
         id: e.booking_id,
         package_id: null,
@@ -727,19 +734,35 @@ export function JobBookingAssignmentDialog({
         label: e.package_name || e.service_name || 'Daily Car Cleaning Plan',
         frequency: e.frequency || 'daily',
         end_date: e.valid_until || null,
+        route_name: null,
+        route_staff_name: null,
       }));
-    return [
-      ...fromBookings.map((b) => ({
-        id: b.id,
-        package_id: b.package_id,
-        service_id: b.service_id,
-        label: resolveBookingLabel(b),
-        frequency: b.frequency || 'daily',
-        end_date: b.end_date || null,
-      })),
-      ...fromEntitlements,
-    ];
-  }, [context?.activeBookings, context?.entitlements, assetType, vehicleId, packages, services]);
+    const fromContracts = (context?.activeDccContracts || [])
+      .filter((c) => !c.asset_id || String(c.asset_id) === String(vehicleId))
+      .map((c) => ({
+        id: `contract:${c.id}`,
+        package_id: null,
+        service_id: null,
+        label: c.contract_number ? `DCC Contract (${c.contract_number})` : 'Daily Car Cleaning Contract',
+        frequency: 'daily',
+        end_date: c.end_date || null,
+        route_name: null,
+        route_staff_name: c.assigned_staff_name || null,
+      }));
+    const mappedBookings = fromBookings.map((b) => ({
+      id: b.id,
+      package_id: b.package_id,
+      service_id: b.service_id,
+      label: resolveBookingLabel(b),
+      frequency: b.frequency || 'daily',
+      end_date: b.end_date || null,
+      route_name: b.route_name || null,
+      route_staff_name: b.route_staff_name || null,
+    }));
+    const combined = [...mappedBookings, ...fromEntitlements];
+    if (combined.length === 0 && fromContracts.length > 0) return fromContracts;
+    return combined;
+  }, [context?.activeBookings, context?.entitlements, context?.activeDccContracts, assetType, vehicleId, packages, services]);
 
   const activeSolarContractsForAsset = useMemo(() => {
     return (solarContracts || []).filter((c) => {
@@ -1590,7 +1613,8 @@ export function JobBookingAssignmentDialog({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {(context?.vehicles || []).map((v) => {
                       const ents = (context?.entitlements || []).filter((e) => !isDccEntitlement(e) && String(e.vehicle_id) === String(v.id) && Number(e.available_qty || 0) > 0);
-                      const dccPlans = (context?.activeBookings || []).filter((b) => String(b.status || '').toLowerCase() === 'active' && String(b.vehicle_id || '') === String(v.id) && isRecurringDccBooking(b, packages, services));
+                      const dccPlans = (context?.activeBookings || []).filter((b) => String(b.status || '').toLowerCase() === 'active' && (!b.vehicle_id || String(b.vehicle_id) === String(v.id)) && isRecurringDccBooking(b, packages, services));
+                      const dccContracts = dccPlans.length === 0 ? (context?.activeDccContracts || []).filter((c) => !c.asset_id || String(c.asset_id) === String(v.id)) : [];
                       const active = String(vehicleId) === String(v.id);
                       return (
                         <button
@@ -1617,11 +1641,16 @@ export function JobBookingAssignmentDialog({
                             {v.verification_status === 'verified' && <span className="text-[10px] text-emerald-700 font-semibold">· Verified</span>}
                             {v.verification_status === 'recheck_required' && <span className="text-[10px] text-amber-700 font-semibold">· Recheck</span>}
                           </div>
-                          {(dccPlans.length > 0 || ents.length > 0) && (
+                          {(dccPlans.length > 0 || dccContracts.length > 0 || ents.length > 0) && (
                             <div className="pt-0.5 flex flex-wrap gap-1">
                               {dccPlans.map((b) => (
                                 <span key={b.id} className="inline-flex items-center gap-1 rounded-md bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800">
                                   Active DCC: {resolveBookingLabel(b)}
+                                </span>
+                              ))}
+                              {dccContracts.map((c) => (
+                                <span key={c.id} className="inline-flex items-center gap-1 rounded-md bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800">
+                                  Active DCC{c.contract_number ? `: ${c.contract_number}` : ''}
                                 </span>
                               ))}
                               {ents.map((e) => (
@@ -1893,7 +1922,10 @@ export function JobBookingAssignmentDialog({
                               <StatusBadge label={rp.frequency === 'alternate' ? 'Alternate Days' : 'Daily DCC'} tone="info" />
                             </div>
                             <p className="text-indigo-900/90">
-                              Active recurring plan{rp.end_date ? ` (valid until ${formatIstDateDisplay(rp.end_date)})` : ''}. Daily washes are managed automatically in <strong>Route Planning</strong> — no visit booking needed here.
+                              Active recurring plan{rp.end_date ? ` (valid until ${formatIstDateDisplay(rp.end_date)})` : ''}
+                              {rp.route_name ? ` · Route: ${rp.route_name}` : ''}
+                              {rp.route_staff_name ? ` (${rp.route_staff_name})` : ''}.
+                              {' '}Daily washes are managed automatically in <strong>Route Planning</strong> — no visit booking needed here.
                             </p>
                           </div>
                         ))}

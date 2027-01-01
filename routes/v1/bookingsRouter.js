@@ -270,7 +270,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         orgScopeService.assertCityAccess(scope, customer.city_id, customer.business_unit_id || null);
       }
     }
-    const [vehiclesRes, solarsRes, locsRes, entRes, activeBookingsRes] = await Promise.all([
+    const [vehiclesRes, solarsRes, locsRes, entRes, activeBookingsRes, activeDccContractsRes] = await Promise.all([
       db.query(
         `SELECT id, registration_no, car_make, car_model, brand_or_model, car_color, seater_type, vehicle_type, location_id, is_active
          FROM public.vehicles WHERE customer_id = $1 AND deleted_at IS NULL ORDER BY is_active DESC, created_at ASC`,
@@ -308,10 +308,43 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         [customer.id]
       ),
       db.query(
-        `SELECT id, vehicle_id, solar_id, service_id, package_id, asset_type, status, frequency, start_date, end_date
-         FROM public.bookings WHERE customer_id = $1 AND status = 'active' ORDER BY created_at DESC LIMIT 50`,
+        `SELECT b.id, b.vehicle_id, b.solar_id, b.service_id, b.package_id, b.asset_type, b.status, b.frequency, b.start_date, b.end_date,
+                p.name AS package_name,
+                svc.name AS service_name, svc.category AS service_category,
+                (${BOOKING_RESOLVED_CATEGORY_SQL}) AS resolved_category,
+                r_info.route_id, r_info.route_name, r_info.route_staff_name
+         FROM public.bookings b
+         LEFT JOIN public.packages p ON b.package_id = p.id
+         LEFT JOIN public.services svc ON b.service_id = svc.id
+         LEFT JOIN LATERAL (
+           SELECT r.id AS route_id, r.name AS route_name, r_st.name AS route_staff_name
+           FROM public.route_stops rs
+           JOIN public.routes r ON rs.route_id = r.id AND r.is_active = TRUE
+           LEFT JOIN public.staff r_st ON r.staff_id = r_st.id
+           WHERE b.status = 'active'
+             AND b.asset_type = 'vehicle'
+             AND rs.is_active = TRUE
+             AND (rs.booking_id = b.id OR (b.vehicle_id IS NOT NULL AND rs.vehicle_id = b.vehicle_id))
+           ORDER BY (rs.booking_id = b.id) DESC, rs.updated_at DESC NULLS LAST, rs.created_at DESC
+           LIMIT 1
+         ) r_info ON TRUE
+         WHERE b.customer_id = $1 AND b.status = 'active'
+         ORDER BY b.created_at DESC
+         LIMIT 50`,
         [customer.id]
       ),
+      db.query(
+        `SELECT cnt.id, cnt.contract_number, cnt.asset_id, cnt.status, cnt.start_date, cnt.end_date,
+                st.name AS assigned_staff_name
+         FROM public.contracts cnt
+         LEFT JOIN public.staff st ON cnt.assigned_staff_id = st.id
+         WHERE cnt.customer_id = $1
+           AND cnt.contract_type = 'dcc'
+           AND cnt.status = 'active'
+         ORDER BY cnt.created_at DESC
+         LIMIT 20`,
+        [customer.id]
+      ).catch(() => ({ rows: [] })),
     ]);
     return sendSuccess(res, {
       customer,
@@ -328,6 +361,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         remaining_unconsumed_qty: Number(e.remaining_unconsumed_qty || 0),
       })),
       activeBookings: activeBookingsRes.rows,
+      activeDccContracts: activeDccContractsRes.rows,
       persistenceMode: 'postgresql',
     });
   }
