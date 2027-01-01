@@ -303,21 +303,36 @@ async function getAdminCaptcha({ req, res, payload = {} }) {
   const username = String(payload.username || 'admin').trim();
   const tsCfg = turnstileService.getTurnstileConfig({ modeEnvKey: 'ADMIN_TURNSTILE_MODE' });
 
+  // Explicit OFF mode: admin-specific Turnstile enforcement is disabled even if
+  // shared credentials exist for public enquiry forms.
+  if (tsCfg.mode === 'off') {
+    return sendJson(res, 200, {
+      success: true,
+      provider: 'none',
+      mode: 'off',
+      challengeRequired: false,
+      siteKey: null,
+    });
+  }
+
+  if (tsCfg.isProd && (!tsCfg.configured || tsCfg.hostnamePolicyMissingInProd)) {
+    return sendJson(res, 503, {
+      success: false,
+      code: 'TURNSTILE_NOT_CONFIGURED',
+      provider: 'unconfigured_prod',
+      mode: tsCfg.mode,
+      error: 'Bot protection service is not configured in production.',
+    });
+  }
+
   if (tsCfg.configured) {
     return sendJson(res, 200, {
       success: true,
       provider: 'turnstile',
       siteKey: tsCfg.siteKey,
       mode: tsCfg.mode,
-    });
-  }
-
-  if (tsCfg.isProd && tsCfg.blockedByExternalConfig) {
-    return sendJson(res, 503, {
-      success: false,
-      code: 'TURNSTILE_NOT_CONFIGURED',
-      provider: 'unconfigured_prod',
-      error: 'Bot protection service is not configured in production.',
+      action: 'admin_login',
+      challengeRequired: tsCfg.mode === 'always',
     });
   }
 
@@ -334,7 +349,7 @@ async function getAdminCaptcha({ req, res, payload = {} }) {
     summary: 'Security verification challenge issued for admin login.',
     isNeon,
   });
-  return sendJson(res, 200, { ...challenge, provider: 'dev_challenge' });
+  return sendJson(res, 200, { ...challenge, provider: 'dev_challenge', mode: tsCfg.mode });
 }
 
 // ---------------------------------------------------------------------------
@@ -415,27 +430,60 @@ async function loginAdmin({ req, res, payload = {}, deps = {} }) {
   }
 
   const tsCfg = turnstileService.getTurnstileConfig({ modeEnvKey: 'ADMIN_TURNSTILE_MODE' });
-  const needCaptcha = rateCheck.captchaRequired || tsCfg.mode === 'always';
+  const adminTurnstileActive = tsCfg.mode !== 'off';
+  const needCaptcha = adminTurnstileActive && (rateCheck.captchaRequired || tsCfg.mode === 'always');
   if (needCaptcha) {
     if (tsCfg.configured) {
+      const tsToken = payload.turnstileToken || payload.captchaToken || '';
+      if (!String(tsToken).trim()) {
+        return sendJson(res, 403, {
+          success: false,
+          code: 'CAPTCHA_REQUIRED',
+          captchaRequired: true,
+          provider: 'turnstile',
+          mode: tsCfg.mode,
+          action: 'admin_login',
+          siteKey: tsCfg.siteKey,
+          error: 'Security verification is required. Please complete the check and try again.',
+        });
+      }
       const tsRes = await turnstileService.verifyTurnstileToken({
-        token: payload.turnstileToken || payload.captchaToken,
+        token: tsToken,
         remoteIp: clientIp,
         expectedAction: 'admin_login',
         noncePrefix: 'adm_ts_nonce',
+        fetchImpl: deps.fetchImpl,
+        repo: deps.authRateLimitsRepo,
       });
       if (!tsRes.ok) {
-        await persistentRateLimitService.recordAdminLoginFailure({ clientIp, username });
-        return sendJson(res, tsRes.statusCode || 403, {
+        // Only record a failed login attempt for client verification errors (400/403).
+        // Do NOT increment password lockout counters for 503 infrastructure outages.
+        if (tsRes.statusCode !== 503) {
+          await persistentRateLimitService.recordAdminLoginFailure({ clientIp, username });
+        }
+        return sendJson(res, tsRes.statusCode === 400 ? 403 : (tsRes.statusCode || 403), {
           success: false,
           code: tsRes.code || 'CAPTCHA_INVALID',
           captchaRequired: true,
           provider: 'turnstile',
+          mode: tsCfg.mode,
+          action: 'admin_login',
           siteKey: tsCfg.siteKey,
           error: tsRes.error,
         });
       }
-    } else if (!tsCfg.isProd || tsCfg.mode !== 'off') {
+    } else if (tsCfg.isProd) {
+      // Fail closed in production when adaptive/always mode is enabled without valid Turnstile config/hostname policy
+      logger.error('admin_turnstile_unconfigured_prod', { mode: tsCfg.mode, testKeyRejected: tsCfg.testKeyRejectedInProd });
+      return sendJson(res, 503, {
+        success: false,
+        code: 'CAPTCHA_NOT_CONFIGURED',
+        captchaRequired: true,
+        provider: 'unconfigured_prod',
+        mode: tsCfg.mode,
+        error: 'Security verification service is not configured. Please contact the administrator.',
+      });
+    } else {
       const hasAnswer = payload.captchaId && payload.captchaAnswer !== undefined && String(payload.captchaAnswer).trim() !== '';
       if (!hasAnswer) {
         const freshCap = await persistentRateLimitService.generateCaptchaChallenge({ clientIp, username });
@@ -499,19 +547,20 @@ async function loginAdmin({ req, res, payload = {}, deps = {} }) {
       isNeon,
     });
     let nextCaptcha = null;
-    if (failInfo.captchaRequired && !failInfo.locked && !tsCfg.configured) {
+    if (adminTurnstileActive && failInfo.captchaRequired && !failInfo.locked && !tsCfg.configured && !tsCfg.isProd) {
       const cap = await persistentRateLimitService.generateCaptchaChallenge({ clientIp, username });
       if (cap.success) nextCaptcha = { ...cap, provider: 'dev_challenge' };
     }
+    const showTurnstileChallenge = adminTurnstileActive && tsCfg.configured && (failInfo.captchaRequired || tsCfg.mode === 'always');
     const headers = failInfo.locked && failInfo.retryAfterSec ? { 'Retry-After': String(failInfo.retryAfterSec) } : {};
     return sendJson(res, failInfo.locked ? 429 : 401, {
       success: false,
       code: failInfo.locked ? 'RATE_LIMITED' : 'INVALID_CREDENTIALS',
       rateLimited: failInfo.locked,
       retryAfterSeconds: failInfo.retryAfterSec || null,
-      captchaRequired: failInfo.captchaRequired,
+      captchaRequired: adminTurnstileActive && (failInfo.captchaRequired || tsCfg.mode === 'always'),
       captcha: nextCaptcha,
-      ...(tsCfg.configured ? { provider: 'turnstile', siteKey: tsCfg.siteKey } : {}),
+      ...(showTurnstileChallenge ? { provider: 'turnstile', siteKey: tsCfg.siteKey, mode: tsCfg.mode, action: 'admin_login' } : {}),
       error: failInfo.locked
         ? 'Too many failed login attempts. Please try again in 5 minute(s).'
         : 'Invalid administrator credentials.',
@@ -979,7 +1028,7 @@ async function getAdminSecurityOverview({ req, res, authContext }) {
     } catch (_) {}
   }
 
-  const tsCfg = turnstileService.getTurnstileConfig({ modeEnvKey: 'ADMIN_TURNSTILE_MODE' });
+  const botProtection = turnstileService.getTurnstileStatus({ modeEnvKey: 'ADMIN_TURNSTILE_MODE' });
 
   return sendJson(res, 200, {
     success: true,
@@ -1006,12 +1055,7 @@ async function getAdminSecurityOverview({ req, res, authContext }) {
       maxActiveSessions: adminSecurityService.MAX_ACTIVE_SESSIONS,
       auditRetentionDays: adminSecurityService.AUDIT_RETENTION_DAYS,
       stepUpEnforcement: adminStepUpService.isStepUpEnforced() ? 'enforced' : 'optional',
-      botProtection: {
-        provider: tsCfg.provider,
-        mode: tsCfg.mode,
-        configured: tsCfg.configured,
-        blockedByExternalConfig: tsCfg.blockedByExternalConfig,
-      },
+      botProtection,
       proxyTrustMode: proxyTrustService.getTrustedProxyMode(),
       currentDeviceRecognized: Boolean(devRecog.recognized),
       currentSessionAuthMethod: adminSess.authMethod || 'password',

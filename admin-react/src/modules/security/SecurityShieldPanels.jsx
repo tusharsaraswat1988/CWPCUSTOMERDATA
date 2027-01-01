@@ -282,11 +282,25 @@ export function SecurityShieldPanels({ overview = {}, onRefresh }) {
             <div className="text-[11px] text-slate-500 mt-1">Recovery codes: {acct.recoveryCodesRemaining ?? 0} left</div>
           </div>
           <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
-            <div className="text-slate-500">Perimeter &amp; Policy</div>
+            <div className="text-slate-500">Bot Protection</div>
+            <div className="mt-1">
+              <StatusBadge
+                label={acct.botProtection?.statusLabel || 'Unknown'}
+                tone={
+                  acct.botProtection?.status === 'adaptive_enabled' || acct.botProtection?.status === 'always_enabled'
+                    ? 'success'
+                    : acct.botProtection?.status === 'config_invalid' || acct.botProtection?.status === 'unavailable'
+                      ? 'danger'
+                      : 'warning'
+                }
+                dot
+              />
+            </div>
             <div className="text-[11px] text-slate-700 mt-1 space-y-0.5">
-              <div>Proxy trust: <strong>{acct.proxyTrustMode || 'off'}</strong></div>
-              <div>Bot shield: <strong>{acct.botProtection?.provider || 'dev_challenge'}</strong></div>
-              <div>Step-up: <strong>{acct.stepUpEnforcement || 'optional'}</strong></div>
+              <div>Provider: <strong>{acct.botProtection?.providerLabel || 'Not Configured'}</strong></div>
+              <div>Mode: <strong>{acct.botProtection?.modeLabel || 'Off'}</strong></div>
+              <div>Configuration: <strong>{acct.botProtection?.configurationLabel || 'Not Configured'}</strong></div>
+              <div>Proxy trust: <strong>{acct.proxyTrustMode || 'off'}</strong> · Step-up: <strong>{acct.stepUpEnforcement || 'optional'}</strong></div>
             </div>
           </div>
         </div>

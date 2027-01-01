@@ -1,8 +1,10 @@
 import BrandLogo from '../lib/BrandLogo';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../lib/authContext';
 import { restRequest } from '../lib/apiClient';
 import { Button, Input, AppIcon } from '../components/ui';
+
+const TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 
 export function LoginGate() {
   const {
@@ -22,6 +24,9 @@ export function LoginGate() {
   const [showPassword, setShowPassword] = useState(false);
   const [captcha, setCaptcha] = useState(null);
   const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileState, setTurnstileState] = useState('idle'); // 'idle' | 'loading' | 'ready' | 'verified' | 'expired' | 'error'
   const [mfaChallenge, setMfaChallenge] = useState(null); // { token, methods, mode: 'totp'|'recovery' }
   const [mfaCode, setMfaCode] = useState('');
   const [error, setError] = useState('');
@@ -34,6 +39,9 @@ export function LoginGate() {
   const [lockdownNonce, setLockdownNonce] = useState('');
   const [lockdownTotp, setLockdownTotp] = useState('');
 
+  const turnstileContainerRef = useRef(null);
+  const turnstileWidgetIdRef = useRef(null);
+
   const isServiceUnavailable = authState === 'service_unavailable';
   const isAuthorizationDenied = authState === 'authorization_denied';
   const isSessionExpired = authState === 'session_expired';
@@ -44,6 +52,110 @@ export function LoginGate() {
     const t = window.setInterval(() => setCooldownSec((v) => Math.max(0, v - 1)), 1000);
     return () => window.clearInterval(t);
   }, [cooldownSec]);
+
+  const resetTurnstileWidget = useCallback(() => {
+    setTurnstileToken('');
+    if (window.turnstile && turnstileWidgetIdRef.current !== null) {
+      try {
+        window.turnstile.reset(turnstileWidgetIdRef.current);
+        setTurnstileState('ready');
+      } catch {
+        setTurnstileState('error');
+      }
+    }
+  }, []);
+
+  // Probe policy once on mount ONLY to pre-render Turnstile when server enforces ALWAYS mode.
+  // In OFF and ADAPTIVE modes, no widget or Cloudflare script is loaded until challenged.
+  useEffect(() => {
+    let active = true;
+    fetchCaptcha('admin').then((res) => {
+      if (!active || !res) return;
+      if (res.mode === 'always' && res.challengeRequired && res.provider === 'turnstile' && res.siteKey) {
+        setTurnstileSiteKey(res.siteKey);
+        setCaptcha(null);
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [fetchCaptcha]);
+
+  // Dynamically load and render Cloudflare Turnstile only when required by backend policy.
+  useEffect(() => {
+    if (!turnstileSiteKey || mfaChallenge || showRecoveryPanel) return undefined;
+    let cancelled = false;
+
+    const renderWidget = () => {
+      if (cancelled || !window.turnstile || !turnstileContainerRef.current) return;
+      if (turnstileWidgetIdRef.current !== null) {
+        setTurnstileState((prev) => (prev === 'loading' ? 'ready' : prev));
+        return;
+      }
+      try {
+        turnstileWidgetIdRef.current = window.turnstile.render(turnstileContainerRef.current, {
+          sitekey: turnstileSiteKey,
+          action: 'admin_login',
+          theme: 'light',
+          size: 'flexible',
+          callback: (token) => {
+            if (cancelled) return;
+            setTurnstileToken(token || '');
+            setTurnstileState(token ? 'verified' : 'ready');
+          },
+          'expired-callback': () => {
+            if (cancelled) return;
+            setTurnstileToken('');
+            setTurnstileState('expired');
+          },
+          'error-callback': () => {
+            if (cancelled) return;
+            setTurnstileToken('');
+            setTurnstileState('error');
+          },
+          'timeout-callback': () => {
+            if (cancelled) return;
+            setTurnstileToken('');
+            setTurnstileState('expired');
+          },
+        });
+        setTurnstileState('ready');
+      } catch {
+        setTurnstileState('error');
+      }
+    };
+
+    setTurnstileState('loading');
+    if (window.turnstile) {
+      renderWidget();
+    } else {
+      let script = document.querySelector('script[data-cwp-admin-turnstile]');
+      if (!script) {
+        script = document.createElement('script');
+        script.dataset.cwpAdminTurnstile = 'true';
+        script.src = TURNSTILE_SCRIPT_SRC;
+        script.async = true;
+        script.defer = true;
+        script.onload = renderWidget;
+        script.onerror = () => {
+          if (!cancelled) setTurnstileState('error');
+        };
+        document.head.appendChild(script);
+      } else {
+        script.addEventListener('load', renderWidget);
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      if (window.turnstile && turnstileWidgetIdRef.current !== null) {
+        try {
+          window.turnstile.remove(turnstileWidgetIdRef.current);
+        } catch {
+          // ignore teardown errors
+        }
+        turnstileWidgetIdRef.current = null;
+      }
+    };
+  }, [turnstileSiteKey, mfaChallenge, showRecoveryPanel]);
 
   const statusBannerMessage =
     error ||
@@ -133,6 +245,10 @@ export function LoginGate() {
       setError('Please enter your admin username.');
       return;
     }
+    if (turnstileSiteKey && !turnstileToken) {
+      setError('Please complete the security verification check before signing in.');
+      return;
+    }
     setError('');
     setInfo('');
     setSubmitting(true);
@@ -142,8 +258,10 @@ export function LoginGate() {
         username: cleanUsername,
         captchaId: captcha?.challengeId,
         captchaAnswer: captcha ? captchaAnswer : undefined,
+        turnstileToken: turnstileSiteKey ? turnstileToken : undefined,
       });
       if (result.mfaRequired) {
+        setTurnstileToken('');
         setMfaChallenge({
           token: result.mfaChallengeToken,
           methods: result.methods || ['totp'],
@@ -161,9 +279,20 @@ export function LoginGate() {
         if (result.lockdownActive) {
           setShowRecoveryPanel(true);
         }
-        if (result.requiresCaptcha && result.captcha) {
+        if (result.requiresCaptcha && result.provider === 'turnstile' && result.siteKey) {
+          if (turnstileSiteKey === result.siteKey) {
+            resetTurnstileWidget();
+          } else {
+            setTurnstileSiteKey(result.siteKey);
+            setTurnstileToken('');
+          }
+          setCaptcha(null);
+        } else if (result.requiresCaptcha && result.captcha) {
           setCaptcha(result.captcha);
           setCaptchaAnswer('');
+        } else if (turnstileSiteKey) {
+          // Turnstile tokens are single-use; always reset widget after a failed submit
+          resetTurnstileWidget();
         }
       }
     } finally {
@@ -340,7 +469,39 @@ export function LoginGate() {
                   )}
                 />
 
-                {captcha && (
+                {turnstileSiteKey && (
+                  <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2" aria-live="polite">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5">
+                        <AppIcon name="verified_user" size={14} className="text-slate-600" />
+                        Security Verification
+                      </span>
+                      <button
+                        type="button"
+                        onClick={resetTurnstileWidget}
+                        className="text-xs font-medium text-blue-600 hover:underline cursor-pointer"
+                      >
+                        Retry check
+                      </button>
+                    </div>
+                    {turnstileState === 'loading' && (
+                      <p className="text-[11px] text-slate-500">Loading security verification…</p>
+                    )}
+                    <div ref={turnstileContainerRef} className="min-h-[65px] w-full overflow-hidden" />
+                    {turnstileState === 'expired' && (
+                      <p className="text-[11px] text-amber-800">
+                        Verification expired. Please complete the check again.
+                      </p>
+                    )}
+                    {turnstileState === 'error' && (
+                      <p className="text-[11px] text-rose-700">
+                        Security verification could not be completed. Select Retry check or try again shortly.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {captcha && !turnstileSiteKey && (
                   <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-slate-700">Security Verification</span>
@@ -369,7 +530,7 @@ export function LoginGate() {
                   variant="primary"
                   size="lg"
                   loading={submitting}
-                  disabled={cooldownSec > 0}
+                  disabled={cooldownSec > 0 || (Boolean(turnstileSiteKey) && !turnstileToken)}
                   className="w-full"
                 >
                   {cooldownSec > 0 ? `Retry in ${cooldownSec}s` : 'Sign In'}

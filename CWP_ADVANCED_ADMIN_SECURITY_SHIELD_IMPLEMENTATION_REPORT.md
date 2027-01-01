@@ -258,3 +258,118 @@ Generate a dedicated 32-byte hex `ADMIN_MFA_ENCRYPTION_KEY` in Railway secrets *
    - Step 2: `ADMIN_MFA_ENFORCEMENT_MODE=required_all` (after all admins enrolled)
    - Step 3: `ADMIN_STEP_UP_ENFORCEMENT=enforced`
    - Step 4 (separate): Cloudflare Turnstile keys, `ADMIN_TURNSTILE_MODE=adaptive`, WAF rules, and `EDGE_ORIGIN_SECRET` (`TRUSTED_PROXY_MODE=cloudflare_railway`).
+
+---
+
+# 11. Cloudflare Turnstile Reuse, Strict Validation & Adaptive Bot Protection Closure
+
+**Date:** 2027-01-01  
+**Target Environment Verified:** DB-DEV (`ep-weathered-frost-bi6gwflo`, database `neondb`)  
+**Production Environment Status:** **OFFLINE / NO-TOUCH** (`ep-still-block`) — code ready, awaiting owner-reserved Git commit/push, deployment, and Railway flag activation.
+
+## 11.1 Existing Cloudflare Credential Compatibility
+
+- Reuses the existing shared `services/turnstileService.js` architecture supporting both `public_service_enquiry` and `admin_login` via `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `TURNSTILE_ALLOWED_HOSTNAMES`, and `ADMIN_TURNSTILE_MODE`.
+- No duplicate Cloudflare integration or replacement keys were created. Secret values were never read, logged, or exposed.
+- **What remains externally unverified:** Live Cloudflare dashboard widget configuration (managed vs. invisible mode, exact allowed domain list, key validity) and real browser challenge completion against production `challenges.cloudflare.com/turnstile/v0/siteverify` — requires authorized Cloudflare dashboard access or controlled owner manual smoke test after deployment.
+
+## 11.2 Confirmed Audit Findings
+
+1. **Non-fail-closed action validation (`services/turnstileService.js:236`):** Previously checked `if (expectedAction && data.action && data.action !== expectedAction)` — missing or empty `data.action` bypassed verification.
+2. **Non-fail-closed hostname validation (`services/turnstileService.js:250`):** Previously checked `if (allowedHosts.length > 0 && data.hostname && !allowedHosts.includes(...))` — missing or empty `data.hostname` bypassed verification, and an empty production hostname policy silently skipped the check.
+3. **Ambiguous `ADMIN_TURNSTILE_MODE=off` semantics (`services/authSessionService.js:304,417,514`):** Previously enforced Turnstile on rate-limit escalation and advertised Turnstile from `/admin/captcha` whenever shared keys existed, even when `ADMIN_TURNSTILE_MODE=off`. In addition, production with `adaptive`/`always` mode and missing keys fell through to non-production arithmetic `dev_challenge`.
+4. **Missing Turnstile widget in `LoginGate.jsx`:** `authContext.jsx` passed `turnstileToken` and returned `provider`/`siteKey`, but `LoginGate.jsx` only rendered arithmetic `dev_challenge` prompts.
+5. **Misleading Security Center status (`SecurityShieldPanels.jsx:297`):** Displayed `Bot shield: turnstile` solely from provider key presence without separating enforcement mode, configuration validity, or disabled state.
+6. **Outage lockout hazard (`services/authSessionService.js:428`):** Previously called `recordAdminLoginFailure` even on `503` Cloudflare verification outages.
+
+## 11.3 Strict Action & Hostname Validation Remediation
+
+- Added `normalizeHostname()` in `services/turnstileService.js` rejecting wildcards (`*`), URL schemes, ports, paths, query strings, whitespace, leading/trailing dots, and non-FQDN substrings (only exact lowercase RFC 1123 hostnames and `localhost` accepted).
+- `resolveAllowedHostnames()` validates and deduplicates entries strictly — zero substring or suffix matching.
+- When `expectedAction` is specified, missing, empty, or mismatched `data.action` is rejected fail-closed (`400 CAPTCHA_INVALID`).
+- When `NODE_ENV=production` and `resolveAllowedHostnames()` is empty, verification fails closed **before** calling Cloudflare (`503 CAPTCHA_NOT_CONFIGURED`).
+- Whenever `allowedHosts.length > 0`, missing, empty, or unauthorized `data.hostname` is rejected fail-closed (`400 CAPTCHA_INVALID`).
+
+## 11.4 Explicit Mode Semantics (`OFF`, `ADAPTIVE`, `ALWAYS`)
+
+| Mode | Admin Password Login Behavior | Rate Limiting & MFA | Public Enquiry CAPTCHA |
+|---|---|---|---|
+| `off` | Admin Turnstile disabled even if shared keys exist; `/admin/captcha` returns `{ mode: 'off', challengeRequired: false, siteKey: null }`. | Active (unchanged) | Independently enforced (`public_service_enquiry`) |
+| `adaptive` | Normal routine login skips Turnstile. Suspicious login (`rateCheck.captchaRequired`) requires exact `admin_login` token. Production fails closed (`503`) if keys/hostname policy missing (no `dev_challenge` downgrade). | Active (unchanged) | Independently enforced (`public_service_enquiry`) |
+| `always` | Every password login attempt requires a valid `admin_login` token. Pre-rendered on `LoginGate` via initial mode probe. | Active (unchanged) | Independently enforced (`public_service_enquiry`) |
+
+- Infrastructure outages (`503 CAPTCHA_UNAVAILABLE` / `CAPTCHA_NOT_CONFIGURED`) fail closed without incrementing failed-password lockout counters.
+
+## 11.5 Public & Admin Token Separation & Replay Protection
+
+- Admin login binds strictly to `expectedAction: 'admin_login'` (`noncePrefix: 'adm_ts_nonce'`).
+- Public enquiry (`services/publicEnquirySecurity.js`) binds strictly to `expectedAction: 'public_service_enquiry'` (`noncePrefix: 'enq_nonce'`).
+- Cross-context reuse (public token submitted to admin login or vice versa) is rejected fail-closed.
+- Reuses PostgreSQL `public.auth_rate_limits` atomic `reserveNonce` (`INSERT ... ON CONFLICT ... WHERE expires_at <= CURRENT_TIMESTAMP RETURNING *`, TTL 600s). Concurrent reuse test confirms strictly **1 of 5** parallel requests accepted.
+- Zero process-local rate-limit Maps added.
+
+## 11.6 Admin Login UI/UX & Security Center Status Accuracy
+
+- `admin-react/src/shell/LoginGate.jsx` loads `https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit` **only** when required by backend policy (`always` mode probe or server `CAPTCHA_REQUIRED` response in `adaptive` mode), renders with exact `action: 'admin_login'`, handles loading/expired/error/timeout states cleanly, resets automatically on failure, disables duplicate submit while token is missing, and never touches routine passkey login.
+- `services/turnstileService.js` adds `getTurnstileStatus()` returning a secret-free status snapshot (`not_configured`, `disabled`, `adaptive_enabled`, `always_enabled`, `config_invalid`), wired into `getAdminSecurityOverview` and displayed in `admin-react/src/modules/security/SecurityShieldPanels.jsx` with **Provider**, **Mode**, **Configuration**, and **Status** badge.
+
+## 11.7 Automated Security Test & Regression Results
+
+| Suite | Result |
+|---|---|
+| `node tests/test_turnstile_security.js` (DB-DEV) | **22 passed, 0 failed** |
+| `node tests/test_admin_security_shield.js` (DB-DEV) | **PASS** (18/18 Security Shield checks; confirmed in run log) |
+| `node tests/test_public_enquiry_suite.js` (DB-DEV) | **19 passed, 0 failed** |
+| `npm run build:admin` | **PASS** (2,475 modules, built in 3.16s) |
+| `npm run build:staff` | **PASS** (128 modules, built in 993ms) |
+| `npm test` (core suites up to `test_phase1c_migration_safety.js`) | **PASS** (`test:legal`, `phase1_closure` 10/10, `connection_resolver` 7/7, `db_guard_security`, `startup_safety`, `phase1c_migration_safety` 11/11) |
+| `tests/test_phase10_stage10_1_command_centre.js` | Pre-existing unrelated WIP failure (`asset-verification` route added concurrently in `routeRegistry.js`) |
+| `tests/test_phase10_4_integration_contracts.js` | **5 passed, 0 failed** |
+| `tests/test_wp02_staff_me_today_auth.js` | **7 passed, 0 failed** |
+| `tests/test_b9_6_workflow_assurance.js` | **PASS** |
+| `tests/test_b9_7_gap_closure.js` | **PASS** |
+| `tests/test_ai_governance_phase1.js` & `test_ai_owner_security_phase2.js` | **PASS** |
+| `npm run test:ai:mcp` (all 7 MCP suites) | **ALL PASS** |
+
+### Isolated Release Worktree Verification (`D:\cwp-turnstile-release`, base `02d62d6c`)
+
+- `npm test` (including `tests/test_phase10_stage10_1_command_centre.js` & all 7 `npm run test:ai:mcp` suites): **EXIT 0 — 100% PASS** (confirming the main-workspace `routeRegistry` failure was purely from unrelated concurrent Asset Verification WIP).
+- `node tests/test_turnstile_security.js`: **22 passed, 0 failed**.
+- `node tests/test_admin_security_shield.js`: **18 passed, 0 failed**.
+- `node tests/test_public_enquiry_suite.js`: **19 passed, 0 failed**.
+- `node tests/test_turnstile_logingate_e2e.cjs` (Chromium desktop 1280×800 & mobile 390×844): **7 passed, 0 failed** (zero console errors, zero overflow, verified no script in routine adaptive login, `action=admin_login` widget render on `CAPTCHA_REQUIRED`, expiry, error + Retry check reset, and successful `turnstileToken` submission).
+- `node tests/test_admin_webauthn_e2e.cjs` (Chromium CDP Virtual Authenticator): **13 passed, 0 failed**.
+- `npm run build:admin` & `npm run build:staff`: **PASS** (Admin bundle rebuilt cleanly into release commit; `public/staff-react/` unchanged).
+
+## 11.8 Read-Only Cloudflare WAF & Origin Protection Audit
+
+- **DNS Provider:** Namecheap (`dns1.registrar-servers.com`, `dns2.registrar-servers.com`).
+- **Cloudflare Proxy Status:** **NOT active** — `cwpdetailers.in` resolves directly to Railway (`a1uxlwgb.up.railway.app`).
+- **WAF / DDoS / Bot Fight Mode / `EDGE_ORIGIN_SECRET`:** **Not currently in front of origin.** No DNS, proxy, WAF, or `EDGE_ORIGIN_SECRET` changes were made.
+- **Recommended Safe Proxy Mode:** Keep `TRUSTED_PROXY_MODE=railway` until an authorized DNS cutover moves `cwpdetailers.in` to Cloudflare (proxied orange cloud) and configures a Transform Rule injecting `X-CWP-Origin-Secret` matching Railway's `EDGE_ORIGIN_SECRET`.
+- **Turnstile Independence:** Turnstile operates independently of DNS proxy status via direct server-side verification to `challenges.cloudflare.com/turnstile/v0/siteverify`.
+
+## 11.9 Release & Production Status Matrix
+
+| Stage | Status |
+|---|---|
+| Strict validation, mode semantics, LoginGate widget, Security Center status | **Implemented** |
+| DB-DEV Turnstile (22/22), Security Shield, Public Enquiry (19/19), MCP (7/7) & builds | **Verified on DB-DEV** |
+| Git commit & push (`fix(security): harden shared Turnstile validation and admin adaptive bot protection`) | **Pending owner authorization** (owner-reserved per `AGENTS.md`; unrelated concurrent WIP preserved in working tree) |
+| Railway deployment | **Pending push & owner authorization** |
+| Railway `ADMIN_TURNSTILE_MODE=adaptive` activation (preserving existing keys, `ADMIN_MFA_ENFORCEMENT_MODE=required_superadmin`, `ADMIN_STEP_UP_ENFORCEMENT=optional`, 15m/12h/3) | **Pending owner action / Railway access** |
+| Production smoke verification (health, Security Center shows Adaptive, public enquiry, passkey/TOTP/Turnstile challenge) | **Pending deployment & owner manual Turnstile check** |
+| Cloudflare DNS proxy / WAF / `EDGE_ORIGIN_SECRET` | **External configuration not yet provisioned** (separate future task) |
+
+### Required Target Production Configuration (Secrets Omitted)
+
+```text
+ADMIN_TURNSTILE_MODE=adaptive
+ADMIN_MFA_ENFORCEMENT_MODE=required_superadmin
+ADMIN_STEP_UP_ENFORCEMENT=optional
+ADMIN_SESSION_IDLE_MINUTES=15
+ADMIN_SESSION_MAX_HOURS=12
+ADMIN_MAX_ACTIVE_SESSIONS=3
+```
+
+Preserve existing: `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `TURNSTILE_ALLOWED_HOSTNAMES`, `ADMIN_MFA_ENCRYPTION_KEY`, `ADMIN_WEBAUTHN_RP_ID`, `ADMIN_WEBAUTHN_ORIGINS`.

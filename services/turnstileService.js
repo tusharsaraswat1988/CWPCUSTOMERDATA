@@ -9,7 +9,8 @@
  * Security invariants:
  * - SHA-256 single-use replay protection in public.auth_rate_limits (TTL 600s).
  * - 4s AbortController timeout on Cloudflare siteverify calls.
- * - Action & allowed-hostname verification when returned by Turnstile.
+ * - Strict fail-closed action & exact allowed-hostname verification.
+ * - Production verification requires an authoritative allowed-hostname policy.
  * - Never accepts Cloudflare dummy/test keys in production (NODE_ENV=production).
  * - Client IP normalized via proxyTrustService.
  * =========================================================================
@@ -24,6 +25,7 @@ const logger = require('../lib/logger');
 const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const TURNSTILE_TIMEOUT_MS = 4000;
 const TURNSTILE_NONCE_TTL_MS = 600 * 1000; // 600s
+const VALID_TURNSTILE_MODES = new Set(['off', 'adaptive', 'always']);
 
 const CLOUDFLARE_DUMMY_TEST_KEYS = new Set([
   '1x00000000000000000000aa',
@@ -45,6 +47,58 @@ function isCloudflareTestKey(key) {
   return /^[123]x0{15,}[a-z0-9]{0,4}$/i.test(clean);
 }
 
+/**
+ * Safely normalizes an exact hostname value.
+ * Rejects wildcards, protocols, paths, ports, whitespace, leading/trailing dots,
+ * and malformed labels. Never permits substring or suffix matching.
+ */
+function normalizeHostname(raw) {
+  if (typeof raw !== 'string') return '';
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return '';
+  if (clean.includes('*') || clean.includes('/') || clean.includes(':') || clean.includes('?') || clean.includes('#') || /\s/.test(clean)) {
+    return '';
+  }
+  if (clean.startsWith('.') || clean.endsWith('.') || clean.includes('..')) {
+    return '';
+  }
+  if (clean === 'localhost') return 'localhost';
+  // Valid RFC 1123 hostname (at least one dot for non-localhost FQDNs)
+  if (!clean.includes('.')) return '';
+  const labels = clean.split('.');
+  if (labels.some((l) => !l || l.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(l))) {
+    return '';
+  }
+  if (clean.length > 253) return '';
+  return clean;
+}
+
+function resolveAllowedHostnames(allowedHostnames = null) {
+  const parseList = (items) => {
+    const out = [];
+    for (const item of items) {
+      const normalized = normalizeHostname(String(item || ''));
+      if (normalized && !out.includes(normalized)) {
+        out.push(normalized);
+      }
+    }
+    return out;
+  };
+
+  if (Array.isArray(allowedHostnames)) {
+    return parseList(allowedHostnames);
+  }
+  if (typeof allowedHostnames === 'string' && allowedHostnames.trim()) {
+    return parseList(allowedHostnames.split(','));
+  }
+
+  const allowedHostsEnv = String(process.env.TURNSTILE_ALLOWED_HOSTNAMES || '').trim();
+  if (allowedHostsEnv) {
+    return parseList(allowedHostsEnv.split(','));
+  }
+  return parseList([process.env.CUSTOM_DOMAIN, process.env.RAILWAY_PUBLIC_DOMAIN].filter(Boolean));
+}
+
 function getTurnstileConfig({ modeEnvKey = 'ADMIN_TURNSTILE_MODE' } = {}) {
   const siteKey = String(
     process.env.TURNSTILE_SITE_KEY ||
@@ -58,42 +112,110 @@ function getTurnstileConfig({ modeEnvKey = 'ADMIN_TURNSTILE_MODE' } = {}) {
   ).trim();
   const isProd = String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
   const rawConfigured = Boolean(siteKey && secretKey);
+  const partialConfig = Boolean(siteKey) !== Boolean(secretKey);
   const testKeyRejectedInProd = isProd && (isCloudflareTestKey(siteKey) || isCloudflareTestKey(secretKey));
   if (testKeyRejectedInProd) {
     logger.error('turnstile_test_key_blocked_in_prod', {});
   }
+  const allowedHostnames = resolveAllowedHostnames();
+  const hostnamePolicyConfigured = allowedHostnames.length > 0;
+  const rawAllowedHostsEnv = String(process.env.TURNSTILE_ALLOWED_HOSTNAMES || '').trim();
+  const invalidHostnamePolicy = Boolean(rawAllowedHostsEnv && !hostnamePolicyConfigured);
   const configured = rawConfigured && !testKeyRejectedInProd;
-  const rawMode = String(process.env[modeEnvKey] || 'off').trim().toLowerCase();
-  const mode = (rawMode === 'adaptive' || rawMode === 'always') ? rawMode : 'off';
+
+  const rawMode = String(process.env[modeEnvKey] ?? '').trim().toLowerCase();
+  const invalidMode = Boolean(rawMode && !VALID_TURNSTILE_MODES.has(rawMode));
+  const mode = VALID_TURNSTILE_MODES.has(rawMode) ? rawMode : 'off';
+  const hostnamePolicyMissingInProd = isProd && !hostnamePolicyConfigured;
 
   return {
     provider: configured ? 'turnstile' : (isProd ? 'unconfigured_prod' : 'dev_challenge'),
     configured,
+    partialConfig,
     siteKey: configured ? siteKey : null,
     secretKey: configured ? secretKey : null,
     isProd,
     mode,
+    invalidMode,
+    allowedHostnames,
+    hostnamePolicyConfigured,
+    invalidHostnamePolicy,
+    hostnamePolicyMissingInProd,
     testKeyRejectedInProd,
-    blockedByExternalConfig: isProd && mode !== 'off' && !configured,
+    blockedByExternalConfig: isProd && mode !== 'off' && (!configured || hostnamePolicyMissingInProd),
   };
 }
 
-function resolveAllowedHostnames(allowedHostnames = null) {
-  if (Array.isArray(allowedHostnames)) {
-    const list = allowedHostnames.map((h) => String(h || '').trim().toLowerCase()).filter(Boolean);
-    if (list.length > 0) return list;
-  } else if (typeof allowedHostnames === 'string' && allowedHostnames.trim()) {
-    const list = allowedHostnames.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
-    if (list.length > 0) return list;
+/**
+ * Returns a sanitized, secret-free status snapshot for the Security Center UI.
+ * Clearly separates provider configuration from active enforcement mode.
+ */
+function getTurnstileStatus({ modeEnvKey = 'ADMIN_TURNSTILE_MODE' } = {}) {
+  const cfg = getTurnstileConfig({ modeEnvKey });
+
+  let provider = 'none';
+  let providerLabel = 'Not Configured';
+  if (cfg.configured) {
+    provider = 'turnstile';
+    providerLabel = 'Cloudflare Turnstile';
+  } else if (!cfg.isProd) {
+    provider = 'dev_challenge';
+    providerLabel = 'Dev Challenge (Non-Prod)';
   }
 
-  const allowedHostsEnv = String(process.env.TURNSTILE_ALLOWED_HOSTNAMES || '').trim();
-  if (allowedHostsEnv) {
-    return allowedHostsEnv.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+  let configurationState = 'not_configured';
+  let configurationLabel = 'Not Configured';
+  const configIssues = [];
+  if (cfg.testKeyRejectedInProd) configIssues.push('dummy_test_key_in_prod');
+  if (cfg.partialConfig) configIssues.push('partial_credentials');
+  if (cfg.invalidMode) configIssues.push('invalid_mode');
+  if (cfg.invalidHostnamePolicy) configIssues.push('invalid_hostname_policy');
+  if (cfg.isProd && cfg.configured && cfg.hostnamePolicyMissingInProd) configIssues.push('missing_hostname_policy');
+
+  if (configIssues.length > 0) {
+    configurationState = 'invalid';
+    configurationLabel = 'Configuration Invalid';
+  } else if (cfg.configured) {
+    configurationState = 'configured';
+    configurationLabel = 'Configured';
   }
-  return [process.env.CUSTOM_DOMAIN, process.env.RAILWAY_PUBLIC_DOMAIN]
-    .filter(Boolean)
-    .map((h) => String(h).trim().toLowerCase());
+
+  const modeLabel = cfg.mode === 'adaptive' ? 'Adaptive' : (cfg.mode === 'always' ? 'Always On' : 'Off');
+
+  let status = 'not_configured';
+  let statusLabel = 'Not Configured';
+  if (configurationState === 'invalid') {
+    status = 'config_invalid';
+    statusLabel = 'Configuration Invalid';
+  } else if (cfg.mode === 'off') {
+    status = cfg.configured ? 'disabled' : 'not_configured';
+    statusLabel = cfg.configured ? 'Disabled' : 'Not Configured';
+  } else if (!cfg.configured) {
+    status = cfg.isProd ? 'not_configured' : 'adaptive_enabled';
+    statusLabel = cfg.isProd ? 'Not Configured' : 'Dev Challenge Active';
+  } else if (cfg.mode === 'adaptive') {
+    status = 'adaptive_enabled';
+    statusLabel = 'Enabled (Adaptive)';
+  } else if (cfg.mode === 'always') {
+    status = 'always_enabled';
+    statusLabel = 'Enabled (Always On)';
+  }
+
+  return {
+    provider,
+    providerLabel,
+    mode: cfg.mode,
+    modeLabel,
+    configured: cfg.configured,
+    configurationState,
+    configurationLabel,
+    status,
+    statusLabel,
+    hostnamePolicyConfigured: cfg.hostnamePolicyConfigured,
+    testKeyRejectedInProd: cfg.testKeyRejectedInProd,
+    blockedByExternalConfig: cfg.blockedByExternalConfig,
+    configIssues,
+  };
 }
 
 async function reserveTurnstileNonce(rawToken, {
@@ -152,6 +274,17 @@ async function verifyTurnstileToken({
       error: cfg.isProd
         ? 'Security verification is not configured.'
         : 'Turnstile keys are not configured.',
+    };
+  }
+
+  const allowedHosts = resolveAllowedHostnames(allowedHostnames);
+  if (cfg.isProd && allowedHosts.length === 0) {
+    logger.error('turnstile_hostname_policy_missing_in_prod', {});
+    return {
+      ok: false,
+      statusCode: 503,
+      code: 'CAPTCHA_NOT_CONFIGURED',
+      error: 'Security verification hostname policy is not configured.',
     };
   }
 
@@ -235,10 +368,14 @@ async function verifyTurnstileToken({
       };
     }
 
-    if (expectedAction && data.action && String(data.action).trim() !== String(expectedAction).trim()) {
+    const cleanExpectedAction = expectedAction === null || expectedAction === undefined
+      ? ''
+      : String(expectedAction).trim();
+    const actualAction = typeof data.action === 'string' ? data.action.trim() : '';
+    if (cleanExpectedAction && actualAction !== cleanExpectedAction) {
       logger.warn('turnstile_action_mismatch', {
-        expected: String(expectedAction).slice(0, 40),
-        actual: String(data.action).slice(0, 40),
+        expected: cleanExpectedAction.slice(0, 40),
+        actual: actualAction ? actualAction.slice(0, 40) : '(missing)',
       });
       return {
         ok: false,
@@ -248,10 +385,12 @@ async function verifyTurnstileToken({
       };
     }
 
-    const allowedHosts = resolveAllowedHostnames(allowedHostnames);
-    if (allowedHosts.length > 0 && data.hostname && !allowedHosts.includes(String(data.hostname).trim().toLowerCase())) {
+    const actualHostname = typeof data.hostname === 'string' ? normalizeHostname(data.hostname) : '';
+    if (allowedHosts.length > 0 && (!actualHostname || !allowedHosts.includes(actualHostname))) {
       logger.warn('turnstile_hostname_mismatch', {
-        hostname: String(data.hostname).slice(0, 80),
+        hostname: typeof data.hostname === 'string' && data.hostname.trim()
+          ? data.hostname.trim().slice(0, 80)
+          : '(missing)',
       });
       return {
         ok: false,
@@ -264,8 +403,8 @@ async function verifyTurnstileToken({
     return {
       ok: true,
       provider: 'turnstile',
-      hostname: data.hostname || null,
-      action: data.action || null,
+      hostname: actualHostname || null,
+      action: actualAction || null,
     };
   } catch (err) {
     logger.error('turnstile_verify_error', {
@@ -286,9 +425,12 @@ module.exports = {
   TURNSTILE_VERIFY_URL,
   TURNSTILE_TIMEOUT_MS,
   TURNSTILE_NONCE_TTL_MS,
+  VALID_TURNSTILE_MODES,
   sha256,
   isCloudflareTestKey,
+  normalizeHostname,
   getTurnstileConfig,
+  getTurnstileStatus,
   resolveAllowedHostnames,
   reserveTurnstileNonce,
   verifyTurnstileToken,
