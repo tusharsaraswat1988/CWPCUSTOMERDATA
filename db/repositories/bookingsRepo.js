@@ -346,7 +346,7 @@ async function isDccBookingInput({ packageId = null, serviceId = null, frequency
   return false;
 }
 
-async function findActiveDccByVehicleId(vehicleId, client = null) {
+async function findActiveDccByVehicleId(vehicleId, client = null, excludeBookingId = null) {
   if (!vehicleId) return null;
   const runner = client || db;
   const res = await runner.query(
@@ -359,6 +359,8 @@ async function findActiveDccByVehicleId(vehicleId, client = null) {
      WHERE b.vehicle_id = $1
        AND b.asset_type = 'vehicle'
        AND b.status = 'active'
+       AND ($2::uuid IS NULL OR b.id<>$2)
+       AND (b.contract_id IS NULL OR EXISTS (SELECT 1 FROM public.contracts cc WHERE cc.id=b.contract_id AND cc.status IN ('active','renewal_pending')))
        AND (
          svc.category = 'dcc'
          OR svc.name ILIKE '%Daily Car Cleaning%'
@@ -378,7 +380,7 @@ async function findActiveDccByVehicleId(vehicleId, client = null) {
        )
      ORDER BY b.created_at ASC
      LIMIT 1`,
-    [vehicleId]
+    [vehicleId,excludeBookingId]
   );
   return res.rows[0] || null;
 }
@@ -404,7 +406,8 @@ async function createBooking({
   notes = null,
   actor = 'system',
   idempotencyKey = null,
-  pricingSnapshot = null
+  pricingSnapshot = null,
+  autoRenew = true
 }, addons = [], client = null) {
   const execute = async (runner) => {
     if (!customerId || !locationId || !assetType) {
@@ -443,11 +446,14 @@ async function createBooking({
       }
     }
 
+    let isDcc = false;
     if (assetType === 'vehicle' && vehicleId && (status || 'active') === 'active') {
-      const isDcc = await isDccBookingInput({ packageId, serviceId, frequency }, runner);
+      isDcc = await isDccBookingInput({ packageId, serviceId, frequency }, runner);
       if (isDcc) {
         // Hold a transaction-scoped vehicle lock across duplicate check and insertion.
         await runner.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['cwp:dcc-vehicle:' + String(vehicleId).toLowerCase()]);
+        const activeContract = (await runner.query(`SELECT id FROM public.contracts WHERE asset_id=$1 AND contract_type='dcc' AND status IN ('active','renewal_pending') LIMIT 1`,[vehicleId])).rows[0];
+        if(activeContract) throw Object.assign(new Error('Vehicle already has a canonical DCC contract; manage that contract before creating a new DCC booking.'),{statusCode:409,code:'DUPLICATE_ACTIVE_DCC_CONTRACT'});
         const existingActive = await findActiveDccByVehicleId(vehicleId, runner);
         if (existingActive) {
           const dupErr = new Error(
@@ -577,15 +583,20 @@ async function createBooking({
     if (idempotencyKey) {
       basePricingSnap.clientIdempotencyKey = String(idempotencyKey);
     }
-    await entRepo.issueBookingEntitlements({
+    const issuance = await entRepo.issueBookingEntitlements({
       booking,
       provisionedItems,
       addons,
       pricingSnapshot: basePricingSnap,
+      forceSnapshot: isDcc,
       actor: actor || 'system',
       client: runner,
     });
 
+    if (isDcc) {
+      const { linkNewDccBooking } = require('../../services/dccBookingContractService');
+      await linkNewDccBooking({db,client:runner,booking,snapshot:issuance.snapshot,pricingSnapshot:basePricingSnap,frequency,autoRenew,actor,location:locRes.rows[0]});
+    }
     return findById(booking.id, runner);
   };
 
@@ -594,6 +605,22 @@ async function createBooking({
 
 async function updateBooking(id, updates = {}, client = null) {
   const execute = async (runner) => {
+    const eligibilityChanged = ['status','packageId','serviceId','vehicleId','frequency'].some(k=>updates[k]!==undefined);
+    if(eligibilityChanged) {
+      const current=(await runner.query('SELECT id,vehicle_id,asset_type,package_id,service_id,frequency,status,contract_id FROM public.bookings WHERE id=$1',[id])).rows[0];
+      if(current) {
+        const vehicleId=updates.vehicleId===undefined?current.vehicle_id:updates.vehicleId;
+        const nextStatus=updates.status===undefined?current.status:updates.status;
+        const planChanged=['packageId','serviceId','vehicleId','frequency'].some(k=>updates[k]!==undefined);
+        if(current.asset_type==='vehicle' && vehicleId && nextStatus==='active' && (planChanged||current.status!=='active') && await isDccBookingInput({packageId:updates.packageId===undefined?current.package_id:updates.packageId,serviceId:updates.serviceId===undefined?current.service_id:updates.serviceId,frequency:updates.frequency===undefined?current.frequency:updates.frequency},runner)) {
+          if(current.contract_id) throw Object.assign(new Error('Manage the linked DCC contract instead of changing or reactivating its booking.'),{statusCode:409,code:'DCC_USE_CONTRACT_LIFECYCLE'});
+          await runner.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',['cwp:dcc-vehicle:'+String(vehicleId).toLowerCase()]);
+          const contract=(await runner.query("SELECT id FROM public.contracts WHERE asset_id=$1 AND contract_type='dcc' AND status IN ('active','renewal_pending') LIMIT 1",[vehicleId])).rows[0];
+          if(contract) throw Object.assign(new Error('Vehicle already has a DCC contract'),{statusCode:409,code:'DUPLICATE_ACTIVE_DCC_CONTRACT'});
+          if(await findActiveDccByVehicleId(vehicleId,runner,id)) throw Object.assign(new Error('Vehicle already has an active DCC booking'),{statusCode:409,code:'DUPLICATE_ACTIVE_DCC_BOOKING'});
+        }
+      }
+    }
     const fields = [];
     const params = [id];
 

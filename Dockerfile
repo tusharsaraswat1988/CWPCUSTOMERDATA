@@ -12,7 +12,7 @@ RUN npm ci --omit=dev \
 COPY . .
 
 # Build from the exact deployed source rather than stale checked-in assets.
-RUN npm ci --include=dev && npm run build:admin && npm prune --omit=dev
+RUN npm ci --include=dev && npm run build:admin && npm run build:staff && npm prune --omit=dev
 
 EXPOSE 3000
 

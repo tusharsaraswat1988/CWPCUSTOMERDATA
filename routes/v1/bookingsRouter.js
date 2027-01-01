@@ -1234,6 +1234,15 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     return sendSuccess(res, { booking });
   }
 
+  const stopNoticeHistoryMatch=subPath.match(/^\/([^/]+)\/stop-notices$/);
+  if(method==='GET'&&stopNoticeHistoryMatch){
+    orgScopeService.assertPermission(scope,'ops.bookings.manage');
+    if(!usePg)return sendError(res,'PostgreSQL required',503,'PG_REQUIRED');
+    const bookingId=decodeURIComponent(stopNoticeHistoryMatch[1]);
+    if(!await assertVisitOrBookingScope('bookings',bookingId))return sendError(res,'Booking not found',404,'NOT_FOUND');
+    return sendSuccess(res,{notices:await require('../../services/dccStopNoticeService').historyForSource(db,'booking',bookingId)});
+  }
+
   // GET /api/v1/bookings/:bookingId/entitlements
   const entSummaryMatch = subPath.match(/^\/([^/]+)\/entitlements$/);
   if (method === 'GET' && entSummaryMatch) {

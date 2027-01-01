@@ -137,6 +137,7 @@ export function scrubRosterForOffline(rawData, staffKey) {
     isDccEligible: Boolean(rawData.isDccEligible),
     businessUnitId: rawData.businessUnitId || rawData.business_unit_id || null,
     dailyCarCleaning: scrubJobs(rawData.dailyCarCleaning),
+    dccStopNotices: (Array.isArray(rawData.dccStopNotices)?rawData.dccStopNotices:[]).map(n=>({id:String(n.id||''),vehicleId:String(n.vehicleId||''),customerName:String(n.customerName||''),vehicle:String(n.vehicle||''),sequenceOrder:Number(n.sequenceOrder||0),reasonType:n.reasonType==='expired'?'expired':'cancelled',dayNumber:Number(n.dayNumber||0),serviceDate:String(n.serviceDate||''),acknowledged:Boolean(n.acknowledged)})).filter(n=>n.id&&n.dayNumber>=1&&n.dayNumber<=3),
     otherJobs: scrubJobs(rawData.otherJobs),
     serviceDate: rawData.serviceDate || '',
     cachedAt: new Date().toISOString(),

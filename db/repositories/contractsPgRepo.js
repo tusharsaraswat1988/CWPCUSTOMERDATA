@@ -13,6 +13,7 @@
 const defaultDb = require('../index');
 const { withTransaction, createPersistenceUnavailableError } = require('./catalogueEntitlementsPgRepo');
 const cycleCalendar = require('../../services/cycleCalendarService');
+const { DCC_BOOKING } = require('../../services/dccCancellationImpactService');
 
 const ALLOWED_CONTRACT_TRANSITIONS = Object.freeze({
   draft: ['quoted', 'pending_confirmation', 'active', 'cancelled'],
@@ -62,6 +63,17 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     return status;
   }
 
+  // Use the same transaction-scoped vehicle lock as booking creation and cancellation.
+  // Linked booking + contract are one purchase, not two competing DCC services.
+  async function assertNoOtherDccCoverage(client, assetId, contractId = null) {
+    if (!assetId) throw createRepoError('A DCC contract requires a vehicle', 400, 'DCC_VEHICLE_REQUIRED');
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['cwp:dcc-vehicle:' + String(assetId).toLowerCase()]);
+    const competing = await client.query(`SELECT id FROM public.contracts WHERE asset_id=$1 AND contract_type='dcc' AND status IN ('active','renewal_pending') AND ($2::uuid IS NULL OR id<>$2) LIMIT 1`, [assetId, contractId]);
+    if (competing.rows.length) throw createRepoError('Vehicle already has an active DCC contract or pending renewal', 409, 'DUPLICATE_ACTIVE_DCC_CONTRACT');
+    const legacy = await client.query(`SELECT b.id FROM public.bookings b WHERE b.vehicle_id=$1 AND b.status='active' AND b.contract_id IS NULL AND ${DCC_BOOKING} LIMIT 1`, [assetId]);
+    if (legacy.rows.length) throw createRepoError('Vehicle already has an active DCC booking; reconcile it before activating another contract', 409, 'DUPLICATE_ACTIVE_DCC_BOOKING');
+  }
+
   async function createContract(input, externalClient = null) {
     const exec = async (client) => {
       await assertReady(client);
@@ -74,6 +86,7 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
       }
 
       const isDcc = String(input.contractType || '').toLowerCase() === 'dcc';
+      if (isDcc && ['active','renewal_pending'].includes(input.status)) await assertNoOtherDccCoverage(client,input.assetId);
       const anchorRef = input.firstBookingDate || input.startDate;
       const derivedAnchorDay = isDcc && anchorRef ? cycleCalendar.parseYmd(anchorRef).day : null;
       const anniversaryDay = input.anniversaryDay != null ? Number(input.anniversaryDay) : derivedAnchorDay;
@@ -266,6 +279,8 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
         }
       }
 
+      const pre = (await client.query('SELECT asset_id,contract_type FROM public.contracts WHERE id=$1',[contractId])).rows[0];
+      if (pre?.contract_type === 'dcc' && pre.asset_id) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['cwp:dcc-vehicle:' + String(pre.asset_id).toLowerCase()]);
       const cur = await client.query(`SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`, [contractId]);
       const contract = cur.rows[0];
       if (!contract) throw createRepoError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
@@ -278,11 +293,13 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
         throw createRepoError(`Cannot activate contract from status '${contract.status}'`, 409, 'INVALID_CONTRACT_TRANSITION');
       }
 
+      if (contract.contract_type === 'dcc') await assertNoOtherDccCoverage(client,contract.asset_id,contract.id);
+
       const saleReference = `contract:${contract.id}:v${contract.version_number || 1}`;
-      let snapshotRow = (await client.query(
-        `SELECT * FROM public.purchase_snapshots WHERE sale_reference = $1 LIMIT 1`,
-        [saleReference]
-      )).rows[0];
+      let snapshotRow = contract.purchase_snapshot_id
+        ? (await client.query(`SELECT * FROM public.purchase_snapshots WHERE id=$1 AND customer_id=$2 AND business_unit_id IS NOT DISTINCT FROM $3::uuid AND package_id IS NOT DISTINCT FROM $4::uuid LIMIT 1`,[contract.purchase_snapshot_id,contract.customer_id,contract.business_unit_id||null,contract.package_id||null])).rows[0]
+        : (await client.query(`SELECT * FROM public.purchase_snapshots WHERE sale_reference = $1 LIMIT 1`,[saleReference])).rows[0];
+      if (contract.purchase_snapshot_id && !snapshotRow) throw createRepoError('Contract purchase snapshot does not match customer/business/package',409,'CONTRACT_PURCHASE_SCOPE_MISMATCH');
 
       if (!snapshotRow) {
         const insSnap = await client.query(
@@ -441,6 +458,10 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
   }) {
     return withTransaction(db, async (client) => {
       await assertReady(client);
+      if(targetStatus==='active') {
+        const pre=(await client.query('SELECT asset_id,contract_type FROM public.contracts WHERE id=$1',[contractId])).rows[0];
+        if(pre?.contract_type==='dcc' && pre.asset_id) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',['cwp:dcc-vehicle:'+String(pre.asset_id).toLowerCase()]);
+      }
       const cur = await client.query(`SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`, [contractId]);
       const contract = cur.rows[0];
       if (!contract) throw createRepoError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
@@ -455,6 +476,7 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
         );
       }
 
+      if(contract.contract_type==='dcc' && targetStatus==='active') await assertNoOtherDccCoverage(client,contract.asset_id,contract.id);
       const upd = await client.query(
         `UPDATE public.contracts
          SET status = $2, updated_by = $3, updated_at = CURRENT_TIMESTAMP

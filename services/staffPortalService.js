@@ -44,6 +44,7 @@ function computeStaffDataVersion(data) {
     staffName: data.staffName,
     workType: data.workType,
     serviceCapabilities: data.serviceCapabilities,
+    stopNotices: (data.dccStopNotices || []).map(n=>[n.id,n.dayNumber,n.acknowledged]),
     dc: (data.dailyCarCleaning || []).map(c => [c.dccJobId || c.vehicleId, c.customerName, c.vehicle, c.active, c.isStopped, c.stoppedReason, c.status, c.completedToday, c.sequenceOrder]),
     cw: (data.carWashing || []).map(j => [j.jobId || j.id, j.status, j.scheduledDate, j.scheduledTime, j.startedAt, j.completedAt, j.cancellationReason]),
     sc: (data.solarCleaning || []).map(j => [j.jobId || j.id, j.status, j.scheduledDate, j.scheduledTime, j.startedAt, j.completedAt, j.cancellationReason]),
@@ -403,6 +404,8 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
   const activeWoDays = authWo?.schedule?.weeklyOffDays || [];
   const weeklyOffLabel = activeWoDays.map((d) => DAY_NAMES[Number(d)]).filter(Boolean).join(', ');
 
+  const dccStopNotices = isDccAllowed ? await require('./dccStopNoticeService').listStaffStopNotices(db,staff.id,currentDate) : [];
+
   const responsePayload = {
     staffId: staff.staff_code,
     staffName: staff.name,
@@ -440,6 +443,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     teamName: staff.team_name || '',
     operationalScope: staff.operational_scope || '',
     dailyCarCleaning,
+    dccStopNotices,
     otherJobs,
     carWashing,
     solarCleaning,

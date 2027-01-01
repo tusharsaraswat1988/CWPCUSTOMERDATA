@@ -55,7 +55,7 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
     'COALESCE(rta.cover_staff_id, r.staff_id) IS NOT NULL',
     `(
       (cnt.id IS NOT NULL AND ea.id IS NOT NULL)
-      OR (b.id IS NOT NULL AND b.status = 'active' AND b.start_date <= $1::date AND (b.end_date IS NULL OR b.end_date >= $1::date))
+      OR (b.id IS NOT NULL AND b.contract_id IS NULL AND b.status = 'active' AND b.start_date <= $1::date AND (b.end_date IS NULL OR b.end_date >= $1::date))
       OR (
         b.id IS NULL
         AND (
@@ -64,6 +64,7 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
             LEFT JOIN public.services svc2 ON b2.service_id = svc2.id
             LEFT JOIN public.packages pkg2 ON b2.package_id = pkg2.id
             WHERE b2.vehicle_id = v.id
+              AND b2.contract_id IS NULL
               AND b2.status = 'active'
               AND b2.start_date <= $1::date
               AND (b2.end_date IS NULL OR b2.end_date >= $1::date)
@@ -244,54 +245,22 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
        AND dj.status <> 'cancelled'
        AND (dj.assigned_staff_id = $2 OR dj.actual_staff_id = $2)
        AND (
-         dj.status <> 'auto_generated'
-         OR (
-           (
-             b.id IS NOT NULL
-             AND LOWER(COALESCE(b.status, '')) = 'active'
-             AND b.start_date <= $1::date
-             AND (b.end_date IS NULL OR b.end_date >= $1::date)
-           )
-           OR (
-             b.id IS NULL
-             AND (
-               EXISTS (
-                 SELECT 1 FROM public.bookings b2
-                 LEFT JOIN public.services svc2 ON b2.service_id = svc2.id
-                 LEFT JOIN public.packages pkg2 ON b2.package_id = pkg2.id
-                 WHERE b2.vehicle_id = dj.vehicle_id
-                   AND b2.status = 'active'
-                   AND b2.start_date <= $1::date
-                   AND (b2.end_date IS NULL OR b2.end_date >= $1::date)
-                   AND (
-                     b2.frequency IN ('daily', 'alternate')
-                     OR svc2.category = 'dcc'
-                     OR svc2.name ILIKE '%Daily Car Cleaning%'
-                     OR pkg2.name ILIKE '%DCC%'
-                     OR pkg2.name ILIKE '%Daily Car Cleaning%'
-                     OR EXISTS (
-                       SELECT 1 FROM public.package_items pi2
-                       JOIN public.services s3 ON pi2.service_id = s3.id
-                       WHERE pi2.package_id = b2.package_id AND (s3.category = 'dcc' OR s3.name ILIKE '%Daily Car Cleaning%')
-                     )
-                   )
-               )
-               OR EXISTS (
-                 SELECT 1 FROM public.contracts cnt
-                 JOIN public.entitlement_accounts ea ON ea.contract_id = cnt.id
-                 WHERE cnt.id = dj.contract_id
-                   AND cnt.status = 'active'
-                   AND cnt.contract_type = 'dcc'
-                   AND cnt.start_date <= $1::date
-                   AND cnt.end_date >= $1::date
-                   AND ea.status = 'active'
-                   AND ea.entitlement_kind = 'dcc_daily'
-                   AND ea.valid_from <= $1::date
-                   AND ea.valid_to >= $1::date
-                   AND ea.remaining_qty > 0
-               )
-             )
-           )
+         dj.status <> 'auto_generated' OR (
+           EXISTS (
+             SELECT 1 FROM public.contracts cnt JOIN public.entitlement_accounts ea ON ea.contract_id=cnt.id
+             WHERE cnt.id=COALESCE(dj.contract_id,b.contract_id) AND cnt.asset_id=dj.vehicle_id AND cnt.customer_id=dj.customer_id
+               AND cnt.status='active' AND cnt.contract_type='dcc' AND cnt.start_date<=$1::date AND cnt.end_date>=$1::date
+               AND ea.status='active' AND ea.entitlement_kind='dcc_daily' AND ea.valid_from<=($1::date::timestamp AT TIME ZONE 'Asia/Kolkata') AND ea.valid_to>=($1::date::timestamp AT TIME ZONE 'Asia/Kolkata') AND ea.remaining_qty>0
+           ) OR (dj.contract_id IS NULL AND b.id IS NOT NULL AND b.contract_id IS NULL AND LOWER(COALESCE(b.status, '')) = 'active'
+             AND b.start_date <= $1::date AND (b.end_date IS NULL OR b.end_date >= $1::date))
+           OR (dj.contract_id IS NULL AND b.id IS NULL AND EXISTS (
+             SELECT 1 FROM public.bookings b2
+             LEFT JOIN public.services svc2 ON b2.service_id=svc2.id
+             LEFT JOIN public.packages pkg2 ON b2.package_id=pkg2.id
+             WHERE b2.vehicle_id=dj.vehicle_id AND b2.contract_id IS NULL AND b2.status='active'
+               AND b2.start_date<=$1::date AND (b2.end_date IS NULL OR b2.end_date >= $1::date)
+               AND (b2.frequency IN ('daily','alternate') OR svc2.category='dcc' OR svc2.name ILIKE '%Daily Car Cleaning%' OR pkg2.name ILIKE '%DCC%' OR pkg2.name ILIKE '%Daily Car Cleaning%' OR EXISTS (SELECT 1 FROM public.package_items pi2 JOIN public.services s3 ON pi2.service_id=s3.id WHERE pi2.package_id=b2.package_id AND (s3.category='dcc' OR s3.name ILIKE '%Daily Car Cleaning%')))
+           ))
          )
        )
      ORDER BY rs.sequence_order ASC NULLS LAST, dj.created_at ASC`,

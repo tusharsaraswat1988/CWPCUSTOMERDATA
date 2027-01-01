@@ -686,7 +686,7 @@ async function evaluateOperationalIntelligence({
      JOIN public.service_locations loc ON v.location_id = loc.id
      LEFT JOIN public.bookings b ON rs.booking_id = b.id
      WHERE r.is_active = TRUE
-       AND (b.id IS NULL OR b.status = 'active')
+       AND (b.id IS NULL OR b.status = 'active' AND (b.contract_id IS NULL OR EXISTS (SELECT 1 FROM public.contracts linked WHERE linked.id=b.contract_id AND linked.status='active')))
        AND (
          r.staff_id = $1
          OR EXISTS (

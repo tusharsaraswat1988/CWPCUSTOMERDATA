@@ -925,6 +925,21 @@ function createDccRenewalService({ db = defaultDb } = {}) {
           ]
         );
 
+        // Only when the service really ends; switching auto-renew off mid-cycle never creates a stop warning.
+        if(!contract.auto_renew) {
+          const {DCC_BOOKING}=require('./dccCancellationImpactService');
+          const stillActive=(await client.query(`SELECT 1 FROM public.contracts co WHERE co.asset_id=$1 AND co.customer_id=$2 AND co.contract_type='dcc' AND co.status='active' AND co.start_date<=$3::date AND co.end_date>=$3::date
+              UNION ALL SELECT 1 FROM public.bookings b WHERE b.vehicle_id=$1 AND b.customer_id=$2 AND b.contract_id IS NULL AND b.status='active' AND b.start_date<=$3::date AND (b.end_date IS NULL OR b.end_date>=$3::date) AND ${DCC_BOOKING} LIMIT 1`,[contract.asset_id,contract.customer_id,asOfIst])).rows.length>0;
+          if(!stillActive) {
+            const stops=(await client.query(`SELECT rs.id FROM public.route_stops rs LEFT JOIN public.bookings b ON b.id=rs.booking_id
+              WHERE rs.vehicle_id=$1 AND rs.is_active AND (rs.booking_id IS NULL OR b.contract_id=$2) ORDER BY rs.id FOR UPDATE OF rs`,[contract.asset_id,contract.id])).rows;
+            if(stops.length){
+              const ids=stops.map(x=>x.id);
+              await require('./dccStopNoticeService').captureStopNotices(client,{sourceType:'contract',sourceId:contract.id,routeStopIds:ids,effectiveDate:asOfIst,reasonType:'expired'});
+              await client.query('UPDATE public.route_stops SET is_active=false,updated_at=CURRENT_TIMESTAMP WHERE id=ANY($1::uuid[])',[ids]);
+            }
+          }
+        }
         expiredContracts.push(upd.rows[0]);
       });
     }

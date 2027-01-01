@@ -1400,6 +1400,8 @@ async function deallocateBookingOperationalState({
       otherActiveDccBookingId = otherActiveRes.rows[0]?.id || null;
     }
 
+    const survivingContract = !otherActiveDccBookingId && resolvedVehicleId ? (await runner.query(`SELECT id FROM public.contracts WHERE asset_id=$1 AND contract_type='dcc' AND status='active' AND start_date<=$2::date AND end_date>=$2::date LIMIT 1`,[resolvedVehicleId,istToday])).rows[0] : null;
+
     let stoppedSubscriptions = 0;
     let cancelledDccDailyJobs = 0;
     let removedRouteStops = 0;
@@ -1420,30 +1422,33 @@ async function deallocateBookingOperationalState({
            AND job_date >= $3::date`,
         [bookingId, otherActiveDccBookingId, istToday]
       );
+    } else if (survivingContract) {
+      await runner.query(`UPDATE public.route_stops SET booking_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE booking_id=$1 AND is_active=TRUE`,[bookingId]);
+      await runner.query(`UPDATE public.dcc_daily_jobs SET booking_id=NULL,contract_id=$2,updated_at=CURRENT_TIMESTAMP WHERE booking_id=$1 AND (contract_id IS NULL OR contract_id=$2) AND status='auto_generated' AND actual_staff_id IS NULL AND photo_url IS NULL AND job_date>=$3::date`,[bookingId,survivingContract.id,istToday]);
     } else {
-      // Purge uncompleted auto_generated DCC daily jobs (never deletes completed/missed/car_not_available history)
+      // Cancel uncompleted auto_generated DCC daily jobs, preserving audit history. (never deletes completed/missed/car_not_available history)
       const purgeConditionDate = effDate > istToday ? effDate : istToday;
       const dateOp = effDate > istToday ? '>' : '>=';
       if (resolvedVehicleId) {
         const delDccRes = await runner.query(
-          `DELETE FROM public.dcc_daily_jobs
+          `UPDATE public.dcc_daily_jobs SET status='cancelled',cancelled_at=CURRENT_TIMESTAMP,cancelled_by=$4,cancellation_reason=$5,updated_at=CURRENT_TIMESTAMP
            WHERE status = 'auto_generated'
              AND actual_staff_id IS NULL
              AND photo_url IS NULL
              AND job_date ${dateOp} $2::date
              AND (booking_id = $1 OR (vehicle_id = $3 AND booking_id IS NULL))`,
-          [bookingId, purgeConditionDate, resolvedVehicleId]
+          [bookingId, purgeConditionDate, resolvedVehicleId, actor, reason]
         );
         cancelledDccDailyJobs = delDccRes.rowCount || 0;
       } else {
         const delDccRes = await runner.query(
-          `DELETE FROM public.dcc_daily_jobs
+          `UPDATE public.dcc_daily_jobs SET status='cancelled',cancelled_at=CURRENT_TIMESTAMP,cancelled_by=$3,cancellation_reason=$4,updated_at=CURRENT_TIMESTAMP
            WHERE booking_id = $1
              AND status = 'auto_generated'
              AND actual_staff_id IS NULL
              AND photo_url IS NULL
              AND job_date ${dateOp} $2::date`,
-          [bookingId, purgeConditionDate]
+          [bookingId, purgeConditionDate, actor, reason]
         );
         cancelledDccDailyJobs = delDccRes.rowCount || 0;
       }
@@ -1463,11 +1468,14 @@ async function deallocateBookingOperationalState({
                  AND booking_id = $1`,
               [bookingId]
             );
+        if(['cancelled','expired'].includes(String(targetStatus||'').toLowerCase()) && stopQuery.rows.length) {
+          const {DCC_BOOKING}=require('./dccCancellationImpactService');
+          const dcc=(await runner.query(`SELECT 1 FROM public.bookings b WHERE b.id=$1 AND ${DCC_BOOKING}`,[bookingId])).rows.length;
+          if(dcc)await require('./dccStopNoticeService').captureStopNotices(runner,{sourceType:'booking',sourceId:bookingId,routeStopIds:stopQuery.rows.map(r=>r.id),effectiveDate:istToday,reasonType:targetStatus==='expired'?'expired':'cancelled'});
+        }
         for (const st of stopQuery.rows) {
-          if (repos.routes && typeof repos.routes.removeStopFromRoute === 'function') {
-            await repos.routes.removeStopFromRoute(st.id, runner);
-            removedRouteStops += 1;
-          }
+          const stopped=await runner.query('UPDATE public.route_stops SET is_active=FALSE,updated_at=CURRENT_TIMESTAMP WHERE id=$1 AND is_active=TRUE RETURNING id',[st.id]);
+          removedRouteStops += stopped.rowCount||0;
         }
       }
     }
@@ -1477,7 +1485,8 @@ async function deallocateBookingOperationalState({
       stoppedSubscriptions,
       cancelledDccDailyJobs,
       removedRouteStops,
-      relinkedToBookingId: otherActiveDccBookingId
+      relinkedToBookingId: otherActiveDccBookingId,
+      survivingContractId: survivingContract?.id || null
     };
   };
 
@@ -1736,6 +1745,12 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
     const existing = await repos.bookings.findByIdForUpdate(bookingId, client);
     if (!existing) {
       throw new Error(`Booking '${bookingId}' not found.`);
+    }
+    if(existing.contract_id) {
+      const linked=(await client.query('SELECT contract_type,status FROM public.contracts WHERE id=$1',[existing.contract_id])).rows[0];
+      if(linked?.contract_type==='dcc' && linked.status==='active') {
+        throw Object.assign(new Error('Cancel the linked DCC contract in DCC Lifecycle before using Finance settlement.'),{statusCode:409,code:'DCC_USE_CONTRACT_LIFECYCLE'});
+      }
     }
     const curStatus = String(existing.status || '').toLowerCase();
     if (['cancelled', 'expired', 'completed'].includes(curStatus)) {

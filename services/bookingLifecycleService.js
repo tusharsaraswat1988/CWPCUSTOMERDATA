@@ -14,6 +14,7 @@ const routeService = require('./routeService');
 const staffCapabilityService = require('./staffCapabilityService');
 const realtimeEventService = require('./realtimeEventService');
 const bookingCheckoutService = require('./bookingCheckoutService');
+const cycleCalendar = require('./cycleCalendarService');
 
 function createHttpError(message, statusCode = 400, code = 'VALIDATION_ERROR', extra = {}) {
   const err = new Error(message);
@@ -141,7 +142,7 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
   const hasDcc = items.some((it) => itemCat(it) === 'dcc');
   const dccItem = items.find((it) => itemCat(it) === 'dcc');
   const rawFreq = payload.frequency || (dccItem && dccItem.frequency) || (items[0] && items[0].frequency) || null;
-  const frequency = (!hasDcc && (rawFreq === 'daily' || rawFreq === 'alternate')) ? 'one_time' : rawFreq;
+  const frequency = hasDcc ? ((dccItem?.frequency === 'alternate' || rawFreq === 'alternate') ? 'alternate' : 'daily') : (rawFreq === 'daily' || rawFreq === 'alternate' ? 'one_time' : rawFreq);
 
   let assignedDccStaffId = null;
   if (hasDcc) {
@@ -296,7 +297,10 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
   const startDate = payload.startDate || r.routes.getTodayIstDate();
   const [sy, sm, sd] = String(startDate).slice(0, 10).split('-').map(Number);
   const endDateObj = new Date(Date.UTC(sy, sm - 1, sd + validityDays));
-  const endDate = `${endDateObj.getUTCFullYear()}-${String(endDateObj.getUTCMonth() + 1).padStart(2, '0')}-${String(endDateObj.getUTCDate()).padStart(2, '0')}`;
+  // Monthly DCC cycles use the exact anniversary boundary, not a fixed 30-day offset.
+  const monthlyDcc = hasDcc && Boolean(pkg) && Number(validityDays)>=28 && Number(validityDays)<=31;
+  const dccAutoRenew = monthlyDcc && payload.autoRenew !== false;
+  const endDate = monthlyDcc ? cycleCalendar.computeCycleBounds(startDate,1).endDate : `${endDateObj.getUTCFullYear()}-${String(endDateObj.getUTCMonth() + 1).padStart(2, '0')}-${String(endDateObj.getUTCDate()).padStart(2, '0')}`;
 
   const effIdemKey = payload.idempotencyKey || idempotencyKey || null;
   const hasCheckoutPayload = Boolean(payload.checkout && typeof payload.checkout === 'object');
@@ -333,6 +337,7 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
         locationId,
         businessUnitId: cust.business_unit_id || null,
         assignedDccStaffId,
+        autoRenew: dccAutoRenew,
         frequency,
         startDate,
         endDate,
@@ -362,6 +367,7 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
           businessUnitId: cust.business_unit_id || null,
           cityId: locObj.city_id || cust.city_id || null,
           bookingId: createdBooking.id,
+          contractId: createdBooking.contract_id || null,
           lineItems: checkoutLineItems,
           checkoutInput: payload.checkout,
           actor,
@@ -387,6 +393,7 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
       locationId,
       businessUnitId: cust.business_unit_id || null,
       assignedDccStaffId,
+      autoRenew: dccAutoRenew,
       frequency,
       startDate,
       endDate,
@@ -725,6 +732,12 @@ async function updateBooking(bookingId, payload = {}, { actor = 'admin', scope =
   const prevStatus = String(existingBooking.status || '').toLowerCase();
   const nextStatus = updates.status ? String(updates.status).toLowerCase() : prevStatus;
   const leavingActive = prevStatus === 'active' && ['cancelled', 'expired', 'completed', 'paused'].includes(nextStatus);
+  if (existingBooking.contract_id && (leavingActive || dateWindowChanged || ['packageId','serviceId','vehicleId','frequency'].some(k=>updates[k]!==undefined))) {
+    const linked = (await database.query('SELECT contract_type,status FROM public.contracts WHERE id=$1',[existingBooking.contract_id])).rows[0];
+    if (linked?.contract_type === 'dcc' && linked.status === 'active') {
+      throw createHttpError('This DCC booking is managed by its active contract. Use Contracts & Entitlements → DCC Lifecycle to manage its dates, plan, cancellation or renewal.',409,'DCC_USE_CONTRACT_LIFECYCLE');
+    }
+  }
   if (leavingActive && ['cancelled', 'expired'].includes(nextStatus) && updates.assignedDccStaffId === undefined) {
     updates.assignedDccStaffId = null;
   }
@@ -739,7 +752,7 @@ async function updateBooking(bookingId, payload = {}, { actor = 'admin', scope =
         customerId: existingBooking.customer_id,
         reason: payload.reason ? String(payload.reason).trim() : `Booking marked ${nextStatus}`,
         actor,
-        effectiveEndDate: updates.endDate !== undefined ? updates.endDate : bookingService.toYmdDate(existingBooking.end_date),
+        effectiveEndDate: nextStatus === 'cancelled' ? r.routes.getTodayIstDate() : (updates.endDate !== undefined ? updates.endDate : bookingService.toYmdDate(existingBooking.end_date)),
         targetStatus: nextStatus
       }, client);
     } else if (dateWindowChanged && nextStatus === 'active' && existingBooking.vehicle_id) {

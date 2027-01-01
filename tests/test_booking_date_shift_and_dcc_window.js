@@ -273,8 +273,8 @@ async function runTests() {
     });
     assert.match(staffQueries[0], /b\.start_date <= \$1::date/);
     assert.match(staffQueries[0], /b\.end_date IS NULL OR b\.end_date >= \$1::date/);
-    assert.match(staffQueries[0], /b2\.start_date <= \$1::date/);
-    assert.match(staffQueries[0], /cnt\.start_date <= \$1::date/);
+    assert.match(staffQueries[0], /b2\.start_date\s*<=\s*\$1::date/);
+    assert.match(staffQueries[0], /cnt\.start_date\s*<=\s*\$1::date/);
 
     const adminQueries = [];
     await dccDailyJobsRepo.queryDailyJobs({ startDate: '2026-12-24', endDate: '2026-12-24' }, {

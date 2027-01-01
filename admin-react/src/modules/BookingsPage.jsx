@@ -382,6 +382,12 @@ export default function BookingsPage() {
     enabled: Boolean(canReadCustomers && selectedBooking?.customer_id),
   });
 
+  const stopNoticeHistoryQuery=useQuery({
+    queryKey:['booking-dcc-stop-notices',selectedBooking?.id],
+    queryFn:()=>restRequest('/api/v1/bookings/'+encodeURIComponent(selectedBooking.id)+'/stop-notices'),
+    enabled:Boolean(selectedBooking?.id&&canManageBookings&&['cancelled','expired'].includes(selectedBooking.status)&&getBookingCategory(selectedBooking)==='dcc'),retry:false
+  });
+
   const cancelPreviewQuery = useQuery({
     queryKey: ['booking-cancel-preview', cancelBookingTarget?.id],
     queryFn: () => restRequest(`/api/v1/bookings/${encodeURIComponent(cancelBookingTarget.id)}/cancellation-preview`),
@@ -1559,6 +1565,10 @@ export default function BookingsPage() {
       >
         {selectedBooking ? (
           <div className="space-y-4 text-xs">
+            {canManageBookings&&['cancelled','expired'].includes(selectedBooking.status)&&getBookingCategory(selectedBooking)==='dcc' ? <section className="rounded-md border border-slate-200 p-3 space-y-2">
+              <div className="font-semibold text-sm">Do not clean • Staff acknowledgments</div>
+              {stopNoticeHistoryQuery.isLoading?<div>Loading…</div>:stopNoticeHistoryQuery.isError?<div className="text-rose-700">Unable to load acknowledgments.</div>:!(stopNoticeHistoryQuery.data?.notices||[]).length?<div className="text-slate-500">No route warning recorded for this booking.</div>:(stopNoticeHistoryQuery.data.notices||[]).map(n=><div key={n.id} className="border-t border-slate-200 pt-2"><div className="font-semibold">{n.staff_name||'Staff'} · {n.registration_no}</div><div>Acknowledged: {(n.acknowledgements||[]).length}/3 working days</div>{(n.acknowledgements||[]).map(a=><div key={a.date}>{formatIstDateDisplay(a.date,{compact:true})} ✓</div>)}</div>)}
+            </section>:null}
             {/* Key Status & Payment Row (Read-Only Finance Status) */}
             <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
