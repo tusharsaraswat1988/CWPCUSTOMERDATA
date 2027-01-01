@@ -175,6 +175,7 @@ export default function ContractsPage() {
   const [lifecycleAction, setLifecycleAction] = useState(null); // { contract, action: 'suspend'|'resume'|'cancel'|'renew'|'stop-renewal'|'resume-renewal' }
   const [lifecycleReason, setLifecycleReason] = useState('');
   const [cancelStaleConflict, setCancelStaleConflict] = useState('');
+  const [cancelStaleRevision, setCancelStaleRevision] = useState(0);
   const isDccCancel = lifecycleAction?.action === 'cancel' && lifecycleAction?.contract?.contract_type === 'dcc';
   const cancelImpactQuery = useQuery({
     queryKey: ['dcc-cancel-impact', lifecycleAction?.contract?.id],
@@ -552,6 +553,7 @@ export default function ContractsPage() {
       if (err?.code === 'CANCELLATION_PREVIEW_STALE') {
         const msg = err?.message || 'Contract data changed since preview. Please review the updated summary.';
         setCancelStaleConflict(msg);
+        setCancelStaleRevision(n => n + 1);
         if (err?.details?.preview && vars?.contractId) {
           queryClient.setQueryData(['dcc-cancel-impact', vars.contractId], {
             impact: err.details.impact || cancelImpact,
@@ -1528,12 +1530,14 @@ export default function ContractsPage() {
           setCancelStaleConflict('');
         }}
         preview={cancelPreview}
-        loading={cancelImpactQuery.isLoading || (cancelImpactQuery.isFetching && !cancelPreview)}
+        loading={cancelImpactQuery.isLoading || cancelImpactQuery.isFetching}
         error={cancelImpactQuery.isError ? (cancelImpactQuery.error?.message || 'Impact could not be verified.') : null}
         staleConflict={cancelStaleConflict}
+        staleRevision={cancelStaleRevision}
         submitting={v1LifecycleMutation.isPending}
         onRetryPreview={() => {
           setCancelStaleConflict('');
+          setCancelStaleRevision(n => n + 1);
           cancelImpactQuery.refetch();
         }}
         onSubmit={(payload) => {

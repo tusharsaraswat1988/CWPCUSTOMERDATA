@@ -333,6 +333,8 @@ async function main() {
       await page.waitForSelector('text=Summary updated', { timeout: 10000 });
       await page.waitForSelector('text=1 / 26 cleanings done', { timeout: 10000 });
       await page.waitForSelector('text=₹50.00', { timeout: 10000 });
+      assert.strictEqual(await page.locator('input[type="radio"][value="cancel_full"]').isChecked(), false, 'stale full waiver choice must be cleared');
+      assert.strictEqual(await page.getByRole('button', { name: /Cancel service & apply billing change/i }).isDisabled(), true, 'must explicitly choose again');
       await page.waitForTimeout(300);
       await page.screenshot({ path: path.join(outDir, 'live_dev_stale_conflict.png') });
       assert.strictEqual((await db.query('SELECT status FROM contracts WHERE id=$1', [staleCase.contractId])).rows[0].status, 'active');
