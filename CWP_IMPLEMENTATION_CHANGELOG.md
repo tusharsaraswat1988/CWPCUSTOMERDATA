@@ -1,5 +1,18 @@
 # CWP Implementation Changelog — Product Architecture V2 & Engineering Audit
 
+## 0E. CWP MCP Owner Security, Trusted Sessions, Mobile Approval & Batch Approvals (P0–P6 + Independent Closure — 01 January 2027)
+
+**Scope:** Complete P0–P6 security & authorization hardening PLUS independent security closure (Tasks 1–9) across MCP Gateway, OAuth, WebAuthn Owner Passkey Approvals, Trusted Sessions, Owner-Specific Push Notifications, Batch Approvals, and Owner Security Command Centre. Backed exclusively by DB-DEV (`ep-weathered-frost-bi6gwflo`).
+
+- **Closure Migration:** `migrations/122_ai_security_closure_claims_and_push_worker.sql` (additive; `121` kept frozen, checksum `0c5813b11300...` intact).
+- **Tasks 1 & 2 (Batch Auth & Tx Integrity):** Shared `services/aiExecutionAuthGuard.js` reused by batch execution; single-tx atomic verify+claim+execute; per-item `claim_token` + atomic item receipt persistence + fatal-auth halt; single-tx `excludeItems`; `recoverInterruptedBatches()`.
+- **Task 3 (Trusted Session Grant Binding & TTL):** Strict `INNER JOIN` on active OAuth grant + client (zero null-grant fallback), exact grant equality in runtime consumption, full UI status revalidation, single `clock_timestamp()` CTE for exact 10-min TTL precision.
+- **Task 4 (Durable Push Worker, Passkey Enrollment & DNS SSRF):** `FOR UPDATE SKIP LOCKED` claim leases, backoff, rate limits (20/hr owner, 30/hr agent), append-only `ai_owner_push_attempts`, `startPushWorker` wired into `server.js` `runtimeTimers`, passkey-bound `/devices/enroll/start|finish` (legacy session-only `/enroll` returns `403 PASSKEY_REQUIRED`), cross-owner endpoint takeover blocked, tightened host allowlist + DNS private-IP SSRF check.
+- **Tasks 5 & 6 (Mobile UX & Lockdown):** Single-flight duplicate-click guard in `AiMobileApprovalPage.jsx`, lockdown cascade covers `executing` batches & `claimed` push dispatches; wired `test_ai_security_p0_p5.js` & `test_ai_security_closure.js` into `npm run test:ai`.
+- **Report:** `docs/reports/CWP_MCP_OWNER_SECURITY_P0_P6_IMPLEMENTATION_REPORT.md` (status: `DEV-VERIFIED`).
+
+---
+
 ## 0D. Phase 3 Comprehensive System Regression, Data Integrity & Operational Acceptance (30 December 2026)
 
 **Scope:** Complete CWP Admin Portal, Staff PWA, Public Lead Capture, Node.js backend, Neon PostgreSQL (`DB-DEV`, 83 migrations `000`–`113`). Baseline: `HEAD` = `origin/main` = `2f690c013c0ee7fbf06f63ecb3c053134ea28aae`.

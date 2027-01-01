@@ -85,11 +85,49 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     orgScopeService.assertPermission(scope, 'ops.contracts.read');
     if (!usePg) return sendSuccess(res, { runs: [] });
     const statusFilter = query && query.get('status');
+    const searchFilter = query && String(query.get('search') || '').trim();
     const params = [];
     const where = [];
     if (statusFilter && statusFilter !== 'all') {
       params.push(statusFilter);
       where.push(`r.status = $${params.length}`);
+    }
+    if (searchFilter) {
+      params.push(`%${searchFilter}%`);
+      const rawIdx = params.length;
+      const searchClauses = [
+        `c.contract_number ILIKE $${rawIdx}`,
+        `cust.name ILIKE $${rawIdx}`,
+        `cust.phone ILIKE $${rawIdx}`,
+        `cust.alt_phone ILIKE $${rawIdx}`,
+        `cust.customer_code ILIKE $${rawIdx}`,
+        `v.registration_no ILIKE $${rawIdx}`,
+        `pkg.name ILIKE $${rawIdx}`,
+        `inv.document_number ILIKE $${rawIdx}`,
+      ];
+      const compactPlate = searchFilter.replace(/[\s-]+/g, '');
+      if (compactPlate.length >= 2) {
+        if (compactPlate.toLowerCase() !== searchFilter.toLowerCase()) {
+          params.push(`%${compactPlate}%`);
+          searchClauses.push(`REGEXP_REPLACE(COALESCE(v.registration_no, ''), '[[:space:]-]+', '', 'g') ILIKE $${params.length}`);
+        } else {
+          searchClauses.push(`REGEXP_REPLACE(COALESCE(v.registration_no, ''), '[[:space:]-]+', '', 'g') ILIKE $${rawIdx}`);
+        }
+      }
+      const rawDigits = searchFilter.replace(/\D/g, '');
+      const normalizedDigits =
+        rawDigits.length === 12 && rawDigits.startsWith('91')
+          ? rawDigits.slice(2)
+          : rawDigits.length === 11 && rawDigits.startsWith('0')
+            ? rawDigits.slice(1)
+            : rawDigits;
+      if (normalizedDigits.length >= 3 && !/[a-z]/i.test(searchFilter)) {
+        params.push(`%${normalizedDigits}%`);
+        const phoneIdx = params.length;
+        searchClauses.push(`REGEXP_REPLACE(COALESCE(cust.phone, ''), '[^0-9]', '', 'g') LIKE $${phoneIdx}`);
+        searchClauses.push(`REGEXP_REPLACE(COALESCE(cust.alt_phone, ''), '[^0-9]', '', 'g') LIKE $${phoneIdx}`);
+      }
+      where.push(`(${searchClauses.join(' OR ')})`);
     }
     if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
       params.push(Array.from(scope.businessUnitIds));
@@ -109,6 +147,8 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
              c.city_id,
              cust.name AS customer_name,
              cust.phone AS customer_phone,
+             cust.alt_phone AS customer_alt_phone,
+             cust.customer_code AS customer_code,
              v.registration_no AS vehicle_registration_no,
              pkg.name AS package_name,
              inv.document_number AS invoice_number,

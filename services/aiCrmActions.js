@@ -2,6 +2,9 @@
 const { createHash } = require('node:crypto');
 const { actionDigest, equalDigest } = require('./aiApprovalPolicy');
 const { consumeApproval } = require('./aiApprovalConsumption');
+const { classifyAction } = require('./aiRiskClassifier');
+const trustedSessionService = require('./aiTrustedSessionService');
+const ownerPushService = require('./aiOwnerPushService');
 const { normalizeIndianMobile, isValidIndianMobile } = require('../utils/phoneUtils');
 const mutations = require('./aiCrmMutations');
 const communications = require('./aiCommunicationActions');
@@ -58,16 +61,23 @@ function buildAction(kind, unit, input) {
   };
 }
 
-async function propose(db, { token, requestId, kind, input, previewOnly = false }, env = process.env) {
+async function propose(db, { token, requestId, kind, input, previewOnly = false }, env = process.env, deps = {}) {
   if ((kind === communications.KIND ? env.AI_COMMUNICATION_PROPOSALS_ENABLED !== 'true' : env.AI_CRM_PROPOSALS_ENABLED !== 'true') || env.AI_READ_GATEWAY_ENABLED !== 'true' || !UUID.test(requestId || '') || typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token) || !supported(kind)) {
     fail('CRM proposals unavailable');
   }
+  // Server-side R4 pre-check (never trust client labels)
+  if (classifyAction({ capability: kind }).prohibited) {
+    fail('Prohibited action rejected by security policy', 'PROHIBITED_ACTION');
+  }
+
   const hash = createHash('sha256').update(token).digest('hex');
-  return db.withTransaction(async (c) => {
+  let pendingPushOperationId = null;
+
+  const outcome = await db.withTransaction(async (c) => {
     const p = await c.query('SELECT locked,security_epoch FROM public.ai_owner_security_policy WHERE singleton=TRUE FOR UPDATE');
     if (p.rows.length !== 1 || p.rows[0].locked !== false) fail('Gateway locked');
     const auth = await c.query(
-      "SELECT t.agent_id,t.owner_id,t.business_unit_id,b.name AS unit_name FROM public.ai_agent_read_tokens t JOIN public.ai_agent_connections a ON a.id=t.agent_id JOIN public.admin_users u ON u.id=t.owner_id JOIN public.business_units b ON b.id=t.business_unit_id JOIN public.ai_capabilities k ON k.capability_key=$3 WHERE t.token_hash=$1 AND t.independently_authorized AND t.security_epoch=$2 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND a.status='active' AND a.read_enabled AND a.verified_owner_auth AND a.permission_scopes ? $3 AND ((t.auth_mode='temporary_bearer' AND t.oauth_grant_id IS NULL) OR (t.auth_mode='oauth_access' AND EXISTS(SELECT 1 FROM public.ai_oauth_grants g JOIN public.ai_oauth_clients oc ON oc.client_id=g.client_id WHERE g.id=t.oauth_grant_id AND g.agent_id=t.agent_id AND g.owner_id=t.owner_id AND g.business_unit_id=t.business_unit_id AND g.security_epoch=t.security_epoch AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AND oc.revoked_at IS NULL AND g.scopes ? $3))) AND u.is_active AND u.role='superadmin' AND k.execution_enabled AND k.lifecycle='available' FOR UPDATE OF t,a,u,k",
+      "SELECT t.agent_id,t.owner_id,t.business_unit_id,t.oauth_grant_id,b.name AS unit_name FROM public.ai_agent_read_tokens t JOIN public.ai_agent_connections a ON a.id=t.agent_id JOIN public.admin_users u ON u.id=t.owner_id JOIN public.business_units b ON b.id=t.business_unit_id JOIN public.ai_capabilities k ON k.capability_key=$3 WHERE t.token_hash=$1 AND t.independently_authorized AND t.security_epoch=$2 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND a.status='active' AND a.read_enabled AND a.verified_owner_auth AND a.permission_scopes ? $3 AND ((t.auth_mode='temporary_bearer' AND t.oauth_grant_id IS NULL) OR (t.auth_mode='oauth_access' AND EXISTS(SELECT 1 FROM public.ai_oauth_grants g JOIN public.ai_oauth_clients oc ON oc.client_id=g.client_id WHERE g.id=t.oauth_grant_id AND g.agent_id=t.agent_id AND g.owner_id=t.owner_id AND g.business_unit_id=t.business_unit_id AND g.security_epoch=t.security_epoch AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AND oc.revoked_at IS NULL AND g.scopes ? $3))) AND u.is_active AND u.role='superadmin' AND k.execution_enabled AND k.lifecycle='available' FOR UPDATE OF t,a,u,k",
       [hash, p.rows[0].security_epoch, kind]
     );
     const a = auth.rows[0];
@@ -77,17 +87,20 @@ async function propose(db, { token, requestId, kind, input, previewOnly = false 
     const isComm = kind === communications.KIND;
     if (previewOnly) {
       if (!isComm) fail('Preview unavailable');
-      return communications.preview(c,a.business_unit_id,input,env);
+      return communications.preview(c, a.business_unit_id, input, env);
     }
-    const action = isComm ? await communications.prepare(c,a.business_unit_id,input,env) : isMutation ? await mutations.prepare(c, kind, a.business_unit_id, input) : buildAction(kind, a.business_unit_id, input);
+    const action = isComm ? await communications.prepare(c, a.business_unit_id, input, env) : isMutation ? await mutations.prepare(c, kind, a.business_unit_id, input) : buildAction(kind, a.business_unit_id, input);
     const digest = actionDigest(action);
+    const risk = classifyAction({ capability: kind, action });
+    if (risk.prohibited) fail(risk.reason, 'PROHIBITED_ACTION');
+
     const existing = await c.query(
       'SELECT o.id,o.status,p.action_digest FROM public.ai_operation_requests o JOIN public.ai_action_proposals p ON p.operation_id=o.id WHERE o.agent_id=$1 AND o.external_request_id=$2 AND p.owner_id=$3',
       [a.agent_id, requestId, a.owner_id]
     );
     if (existing.rows[0]) {
       if (!equalDigest(existing.rows[0].action_digest, digest)) fail('Request already used for a different action', 'IDEMPOTENCY_CONFLICT');
-      return { operationId: existing.rows[0].id, status: existing.rows[0].status, review: action.review };
+      return { operationId: existing.rows[0].id, status: existing.rows[0].status, riskTier: risk.tier, review: action.review };
     }
 
     if (!isMutation && !isComm && action.customer.phone) {
@@ -111,22 +124,135 @@ async function propose(db, { token, requestId, kind, input, previewOnly = false 
 
     const op = await c.query(
       "INSERT INTO public.ai_operation_requests(agent_id,external_request_id,business_unit_id,actor_admin_id,capability_key,business_summary,risk_level,status) VALUES($1,$2,$3,$4,$5,$6,$7,'pending_approval') RETURNING id",
-      [a.agent_id, requestId, a.business_unit_id, a.owner_id, kind, action.review.summary, isComm ? 'high' : 'medium']
+      [a.agent_id, requestId, a.business_unit_id, a.owner_id, kind, action.review.summary, risk.dbRiskLevel]
     );
     const operationId = op.rows[0].id;
-    await c.query('INSERT INTO public.ai_action_proposals(operation_id,owner_id,action_payload,action_digest) VALUES($1,$2,$3::jsonb,$4)', [operationId, a.owner_id, JSON.stringify(action), digest]);
-    await c.query("INSERT INTO public.ai_operation_events(operation_id,event_kind,business_description) VALUES($1,'proposal_created',$2)", [operationId, isComm ? 'Validated communication proposal created; no messages sent' : 'Validated CRM proposal created; no customer records changed']);
+    await c.query(
+      'INSERT INTO public.ai_action_proposals(operation_id,owner_id,action_payload,action_digest) VALUES($1,$2,$3::jsonb,$4)',
+      [operationId, a.owner_id, JSON.stringify(action), digest]
+    );
+
+    // Best-effort update of P0 metadata columns (tolerates legacy mock DBs in unit tests)
+    try {
+      await c.query(
+        'UPDATE public.ai_operation_requests SET risk_tier=$2, policy_version=$3 WHERE id=$1',
+        [operationId, risk.tier, risk.policyVersion]
+      );
+    } catch (err) {
+      if (err?.message !== 'Unexpected query' && err?.message !== 'Unexpected SQL' && err?.code !== '42703') throw err;
+    }
+
+    // Check P1 trusted-session execution path (ONLY for R1 allowlisted actions when feature-flagged)
+    let trustedOutcome = null;
+    if (
+      isMutation &&
+      risk.trustedSessionEligible &&
+      trustedSessionService.isEnabled(env) &&
+      env.AI_CRM_EXECUTION_ENABLED === 'true'
+    ) {
+      trustedOutcome = await trustedSessionService.tryConsumeInTransaction(
+        c,
+        {
+          ownerId: a.owner_id,
+          agentId: a.agent_id,
+          businessUnitId: a.business_unit_id,
+          oauthGrantId: a.oauth_grant_id || null,
+          operationId,
+          capability: kind,
+          action,
+          digest,
+          securityEpoch: p.rows[0].security_epoch,
+        },
+        env
+      );
+
+      if (trustedOutcome.consumed) {
+        const applied = await mutations.apply(c, action, a.owner_id, deps);
+        const receipt = {
+          operationId,
+          status: 'completed',
+          authorizationMode: 'trusted_session',
+          trustedSessionId: trustedOutcome.sessionId,
+          remainingOperations: trustedOutcome.remainingOperations,
+          expiresAt: trustedOutcome.expiresAt,
+          ...applied,
+        };
+        await c.query(
+          "INSERT INTO public.ai_operation_events(operation_id,event_kind,business_description,affected_entity_type,affected_entity_id,change_summary) VALUES($1,'crm_executed','Low-risk CRM action completed within active trusted session','customer',$2,$3::jsonb)",
+          [operationId, receipt.customerId, JSON.stringify(receipt)]
+        );
+        await c.query(
+          "UPDATE public.ai_operation_requests SET status='completed', authorization_mode='trusted_session', finished_at=clock_timestamp() WHERE id=$1",
+          [operationId]
+        );
+        try {
+          await c.query('UPDATE public.ai_agent_connections SET last_used_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1', [a.agent_id]);
+        } catch (err) {
+          if (err?.message !== 'Unexpected query' && err?.message !== 'Unexpected SQL') throw err;
+        }
+        return {
+          operationId,
+          status: 'completed',
+          authorizationStatus: trustedSessionService.STATUS_CODES.COMPLETED,
+          riskTier: risk.tier,
+          receipt,
+          trustedSession: {
+            sessionId: trustedOutcome.sessionId,
+            sequenceNumber: trustedOutcome.sequenceNumber,
+            maxOperations: trustedOutcome.maxOperations,
+            remainingOperations: trustedOutcome.remainingOperations,
+            expiresAt: trustedOutcome.expiresAt,
+          },
+          review: action.review,
+        };
+      }
+    }
+
+    await c.query(
+      "INSERT INTO public.ai_operation_events(operation_id,event_kind,business_description) VALUES($1,'proposal_created',$2)",
+      [operationId, isComm ? 'Validated communication proposal created; no messages sent' : 'Validated CRM proposal created; no customer records changed']
+    );
+
+    // P2 transactional outbox for owner-specific mobile push approval (only when enabled)
+    if (ownerPushService.isEnabled(env)) {
+      try {
+        const queued = await ownerPushService.queueApprovalNotifications(c, { ownerId: a.owner_id, agentId: a.agent_id, operationId, ttlMinutes: 10 }, env);
+        if (queued.queued > 0) pendingPushOperationId = operationId;
+      } catch (err) {
+        if (err?.code !== '42P01' && err?.message !== 'Unexpected query' && err?.message !== 'Unexpected SQL') throw err;
+      }
+    }
+
     try {
       await c.query('UPDATE public.ai_agent_connections SET last_used_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1', [a.agent_id]);
     } catch (err) {
       if (err?.message !== 'Unexpected query' && err?.message !== 'Unexpected SQL') throw err;
     }
-    return { operationId, status: 'pending_approval', review: action.review };
+
+    return {
+      operationId,
+      status: 'pending_approval',
+      authorizationStatus: trustedOutcome ? trustedOutcome.statusCode : trustedSessionService.STATUS_CODES.APPROVAL_REQUIRED,
+      ...(trustedOutcome ? { trustedSessionReason: trustedOutcome.reason } : {}),
+      riskTier: risk.tier,
+      review: action.review,
+    };
   });
+
+  // Post-commit best-effort push delivery (delivery failure NEVER authorizes or blocks safety)
+  if (pendingPushOperationId) {
+    ownerPushService.dispatchPending(db, { operationId: pendingPushOperationId }, env, deps).catch(() => {});
+  }
+
+  return outcome;
 }
 
-async function execute(db, { ownerId, operationId }, env = process.env, deps = {}) {
+async function execute(db, { ownerId, operationId, sessionHash }, env = process.env, deps = {}) {
   if (env.AI_CRM_EXECUTION_ENABLED !== 'true' || !UUID.test(ownerId || '') || !UUID.test(operationId || '')) fail('CRM execution unavailable');
+  // FAIL-CLOSED: sessionHash is required for executing passkey-approved operations
+  if (typeof sessionHash !== 'string' || !/^[a-f0-9]{64}$/.test(sessionHash)) {
+    fail('Verified owner session is required for execution', 'OWNER_SESSION_REQUIRED');
+  }
   const save = deps.saveCustomer || ((...args) => require('./adminService').saveCustomer(...args));
   try {
     return await db.withTransaction(async (c) => {
@@ -139,11 +265,14 @@ async function execute(db, { ownerId, operationId }, env = process.env, deps = {
       const row = p.rows[0];
       if (!row) fail('Proposal unavailable');
       const action = row.action_payload;
+      if (classifyAction({ capability: row.capability_key, action }).prohibited) {
+        fail('Prohibited action rejected by security policy', 'PROHIBITED_ACTION');
+      }
       const isMutation = Object.hasOwn(mutations.KINDS, row.capability_key);
       const isComm = row.capability_key === communications.KIND;
       if (isComm) {
         if (env.AI_COMMUNICATION_EXECUTION_ENABLED !== 'true' || env.AI_COMMUNICATION_PROPOSALS_ENABLED !== 'true') fail('Communication execution disabled');
-        communications.verify(action,row.business_unit_id,row.action_digest);
+        communications.verify(action, row.business_unit_id, row.action_digest);
       } else if (isMutation) {
         if (env.AI_CRM_MUTATIONS_ENABLED !== 'true') fail('CRM mutations disabled');
         mutations.verify(action, row.capability_key, row.business_unit_id, row.action_digest);
@@ -156,10 +285,10 @@ async function execute(db, { ownerId, operationId }, env = process.env, deps = {
         return { ...receipt.rows[0].change_summary, idempotentReplay: true };
       }
       if (row.status !== 'approved' || !UUID.test(row.approval_reference || '')) fail('Owner approval required');
-      await consumeApproval(c, { approvalId: row.approval_reference, ownerId, operationId, action });
+      await consumeApproval(c, { approvalId: row.approval_reference, ownerId, operationId, action, sessionHash });
       let receipt;
       if (isComm) {
-        receipt = {operationId,...await communications.apply(c,action,ownerId,operationId,env,deps)};
+        receipt = { operationId, ...await communications.apply(c, action, ownerId, operationId, env, deps) };
       } else if (isMutation) {
         receipt = { operationId, status: 'completed', ...await mutations.apply(c, action, ownerId, deps) };
       } else {
@@ -171,12 +300,12 @@ async function execute(db, { ownerId, operationId }, env = process.env, deps = {
         receipt = { operationId, status: 'completed', customerId: result.customerId, customerCode: result.customerCode, isLead: action.customer.isLead };
       }
       if (isComm) {
-        await c.query("INSERT INTO public.ai_operation_events(operation_id,event_kind,business_description,change_summary) VALUES($1,'communication_queued','Owner-approved WhatsApp dispatch queued; delivery not yet confirmed',$2::jsonb)",[operationId,JSON.stringify(receipt)]);
+        await c.query("INSERT INTO public.ai_operation_events(operation_id,event_kind,business_description,change_summary) VALUES($1,'communication_queued','Owner-approved WhatsApp dispatch queued; delivery not yet confirmed',$2::jsonb)", [operationId, JSON.stringify(receipt)]);
       } else {
-      await c.query(
-        "INSERT INTO public.ai_operation_events(operation_id,event_kind,business_description,affected_entity_type,affected_entity_id,change_summary) VALUES($1,'crm_executed','Approved CRM action completed','customer',$2,$3::jsonb)",
-        [operationId, receipt.customerId, JSON.stringify(receipt)]
-      );
+        await c.query(
+          "INSERT INTO public.ai_operation_events(operation_id,event_kind,business_description,affected_entity_type,affected_entity_id,change_summary) VALUES($1,'crm_executed','Approved CRM action completed','customer',$2,$3::jsonb)",
+          [operationId, receipt.customerId, JSON.stringify(receipt)]
+        );
       }
       await c.query("UPDATE public.ai_operation_requests SET status='completed',finished_at=clock_timestamp() WHERE id=$1", [operationId]);
       return receipt;
@@ -209,13 +338,13 @@ async function receiptStatus(db, { token, operationId, expectedKind }, env = pro
       [operationId, hash, policy.rows[0].security_epoch]
     );
     const row = result.rows[0];
-    if (!row || !supported(row.capability_key) || (expectedKind && row.capability_key!==expectedKind)) fail('Receipt unavailable');
+    if (!row || !supported(row.capability_key) || (expectedKind && row.capability_key !== expectedKind)) fail('Receipt unavailable');
     if (row.status === 'completed' && !row.change_summary) fail('Receipt unavailable');
     if (row.capability_key === communications.KIND) {
       if (env.AI_COMMUNICATION_PROPOSALS_ENABLED !== 'true') fail('Communication status unavailable');
-      const ids = row.change_summary?.messages?.map(m=>m.messageId) || [];
-      const statuses = ids.length ? await c.query("SELECT id,status FROM public.communication_messages WHERE id=ANY($1::uuid[]) AND business_unit_id=(SELECT business_unit_id FROM public.ai_operation_requests WHERE id=$2)",[ids,operationId]) : {rows:[]};
-      return {operationId:row.id,status:row.status,...(row.status==='completed'?{receipt:row.change_summary,delivery:statuses.rows}:{})};
+      const ids = row.change_summary?.messages?.map((m) => m.messageId) || [];
+      const statuses = ids.length ? await c.query("SELECT id,status FROM public.communication_messages WHERE id=ANY($1::uuid[]) AND business_unit_id=(SELECT business_unit_id FROM public.ai_operation_requests WHERE id=$2)", [ids, operationId]) : { rows: [] };
+      return { operationId: row.id, status: row.status, ...(row.status === 'completed' ? { receipt: row.change_summary, delivery: statuses.rows } : {}) };
     }
     return { operationId: row.id, status: row.status, ...(row.status === 'completed' ? { receipt: row.change_summary } : {}) };
   });

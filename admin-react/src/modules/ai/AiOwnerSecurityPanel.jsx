@@ -22,6 +22,8 @@ import {
   useAiQuery,
   verifyPasskeyAction,
 } from './aiHelpers';
+import { AiTrustedSessionCard } from './AiTrustedSessionCard';
+import { AiOwnerDevicesCard } from './AiOwnerDevicesCard';
 
 function SinglePasskeyRevokeRow({ reference }) {
   const queryClient = useQueryClient();
@@ -106,10 +108,12 @@ export function AiOwnerSecurityPanel() {
   const readinessQuery = useAiQuery('readiness', '/readiness');
   const credentialsQuery = useAiQuery('credentials', '/security/credentials');
   const historyQuery = useAiQuery('security-history', '/security/history?limit=100');
+  const commandQuery = useAiQuery('command-centre', '/security/command-centre', { refetchInterval: 30_000 });
 
   const security = asObject(securityQuery.data);
   const readiness = asObject(readinessQuery.data);
   const credData = asObject(credentialsQuery.data);
+  const cmdData = asObject(commandQuery.data);
 
   const credentials = asArray(credData.credentials);
   const activeCredentials = credentials.filter((c) => c?.status === 'active');
@@ -186,6 +190,41 @@ export function AiOwnerSecurityPanel() {
 
   return (
     <div className="space-y-4">
+      {/* P4 Compact Command Centre Summary Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 text-xs">
+        <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+          <div className="text-[11px] text-slate-500">Security State</div>
+          <div className={`font-semibold mt-0.5 ${isLocked ? 'text-rose-700' : 'text-emerald-700'}`}>
+            {isLocked ? 'Locked' : 'Unlocked'}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+          <div className="text-[11px] text-slate-500">Active Passkeys</div>
+          <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">{activeCredentials.length}</div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+          <div className="text-[11px] text-slate-500">Push Devices</div>
+          <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">{cmdData.activeApprovalDevices ?? 0}</div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+          <div className="text-[11px] text-slate-500">Pending Approvals</div>
+          <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">{cmdData.pendingApprovals ?? 0}</div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+          <div className="text-[11px] text-slate-500">Pending Batches</div>
+          <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">{cmdData.pendingBatches ?? 0}</div>
+        </div>
+      </div>
+
+      {/* P1 Trusted Session Control Card */}
+      <AiTrustedSessionCard
+        agents={asArray(cmdData.agents)}
+        defaultUnitId={readiness.configuredUnitId || null}
+      />
+
+      {/* P2 Owner-Specific Private Push Approval Devices */}
+      <AiOwnerDevicesCard />
+
       {/* 1. Protection Status & Emergency Lockdown / Passkey Restoration */}
       <Card
         title="Protection Status & Emergency Controls"

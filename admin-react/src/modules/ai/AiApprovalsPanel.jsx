@@ -26,6 +26,7 @@ import {
   useAiQuery,
   verifyPasskeyAction,
 } from './aiHelpers';
+import { AiBatchApprovalsPanel } from './AiBatchApprovalsPanel';
 
 function deriveApprovalState(row) {
   const status = String(row?.status || '').toLowerCase();
@@ -93,13 +94,30 @@ function ApprovalDetailDrawer({ item, onClose }) {
   });
 
   const approveMutation = useMutation({
-    mutationFn: () => verifyPasskeyAction(`/approvals/${encodeURIComponent(id)}`, {}),
-    onSuccess: () => {
-      toast.success('Owner passkey verified and approval recorded. No database change executed yet.');
+    mutationFn: async () => {
+      const { startAuthentication } = await import('@simplewebauthn/browser');
+      const start = await restRequest(`/api/v1/ai/approvals/${encodeURIComponent(id)}/start`, {
+        method: 'POST',
+        body: {},
+      });
+      const response = await startAuthentication({ optionsJSON: start.options });
+      return restRequest(`/api/v1/ai/approvals/${encodeURIComponent(id)}/verify-and-execute`, {
+        method: 'POST',
+        body: { challenge: start.challenge, response },
+      });
+    },
+    onSuccess: (data) => {
+      if (data?.approvedOnly) {
+        toast.warning(data.executionError || 'Owner passkey verified. Execution is currently unavailable.');
+      } else {
+        setLocalReceipt(data);
+        toast.success('Owner passkey verified and action executed. Receipt saved.');
+      }
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
     },
     onError: (err) => {
-      toast.error(getAiErrorMessage(err, 'Passkey approval was not completed.'));
+      toast.error(getAiErrorMessage(err, 'Approval or execution did not complete. Check the recorded status before retrying.'));
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
     },
   });
 
@@ -202,11 +220,27 @@ function ApprovalDetailDrawer({ item, onClose }) {
                 <span>Requested {formatIst(item.occurred_at)}</span>
                 <span aria-hidden="true">·</span>
                 <SeverityIndicator level={item.risk_level || 'medium'} prefix="Risk" size="sm" />
+                {review?.riskTier && (
+                  <StatusBadge
+                    label={`Tier ${review.riskTier}`}
+                    tone={review.riskTier === 'R3' || review.riskTier === 'R4' ? 'danger' : review.riskTier === 'R2' ? 'warning' : 'info'}
+                  />
+                )}
               </div>
             </div>
-            {review?.targetRecordLabel && (
-              <span className="text-xs font-medium text-slate-700">{review.targetRecordLabel}</span>
-            )}
+            <div className="flex items-center gap-2">
+              {id && isReviewable && (
+                <Link
+                  href={`/approve/${encodeURIComponent(id)}`}
+                  className="text-[11px] font-medium text-sky-700 hover:underline px-2 py-1 rounded border border-sky-200 bg-sky-50"
+                >
+                  Mobile View
+                </Link>
+              )}
+              {review?.targetRecordLabel && (
+                <span className="text-xs font-medium text-slate-700">{review.targetRecordLabel}</span>
+              )}
+            </div>
           </div>
 
           {/* Persistent Completion Receipt (survives refresh) */}
@@ -354,7 +388,7 @@ function ApprovalDetailDrawer({ item, onClose }) {
                           />
                         </div>
                         <p className="text-[11px] text-slate-600">
-                          Confirm with your owner passkey. Approving records permission without writing customer data yet.
+                          {review?.canExecuteAfterApproval ? 'Review the exact changes above. Your passkey verification authorizes and immediately executes this action.' : 'Confirm with your owner passkey. No execution is currently available.'}
                         </p>
                         {review?.status !== 'approved' && (
                           <div className="flex flex-wrap gap-2 pt-1">
@@ -366,7 +400,7 @@ function ApprovalDetailDrawer({ item, onClose }) {
                               loading={approveMutation.isPending}
                               onClick={() => approveMutation.mutate()}
                             >
-                              Verify Passkey & Approve
+                              {review?.canExecuteAfterApproval ? 'Verify & Execute' : 'Verify Passkey & Approve'}
                             </Button>
                             {!confirmReject ? (
                               <Button
@@ -425,7 +459,7 @@ function ApprovalDetailDrawer({ item, onClose }) {
                           size="sm"
                           variant="primary"
                           icon="play_arrow"
-                          disabled={!review?.executionEnabled || executeMutation.isPending}
+                          disabled={!review?.executionEnabled || executeMutation.isPending || approveMutation.isPending}
                           loading={executeMutation.isPending}
                           onClick={() => executeMutation.mutate()}
                         >
@@ -629,6 +663,9 @@ export function AiApprovalsPanel({ initialStatus = 'all', onStatusChange }) {
       </Card>
 
       <ApprovalDetailDrawer item={activeItem} onClose={() => setSelectedItem(null)} />
+
+      {/* P3 Immutable Batch Approvals */}
+      <AiBatchApprovalsPanel />
     </div>
   );
 }

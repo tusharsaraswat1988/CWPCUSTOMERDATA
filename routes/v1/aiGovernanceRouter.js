@@ -228,13 +228,174 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
   if (method === 'POST' && executePath && UUID.test(executePath[1])) {
     try {
       if (!authContext.token || (await readJsonBody(req, 4096)).confirm !== true) throw Error('Confirmation required');
-      const receipt = await require('../../services/aiCrmActions').execute(db, { ownerId: authContext.actor.adminId, operationId: executePath[1] });
+      const receipt = await require('../../services/aiCrmActions').execute(db, { ownerId: authContext.actor.adminId, operationId: executePath[1], sessionHash: require('node:crypto').createHash('sha256').update(authContext.token).digest('hex') });
       deps.invalidateLiveCustomersCache?.();
       return sendSuccess(res, receipt);
     } catch (err) {
-      const safeDomainCodes = new Set(['CRM_SAVE_FAILED', 'DUPLICATE_CUSTOMER_PHONE', 'AI_CRM_MUTATION_DENIED', 'AI_CRM_DENIED', 'INVALID_ACTION']);
+      const safeDomainCodes = new Set(['CRM_SAVE_FAILED', 'DUPLICATE_CUSTOMER_PHONE', 'AI_CRM_MUTATION_DENIED', 'AI_CRM_DENIED', 'INVALID_ACTION', 'PROHIBITED_ACTION', 'OWNER_SESSION_REQUIRED']);
       const msg = safeDomainCodes.has(err?.code) && err?.message ? err.message : 'CRM execution denied or unavailable';
       return sendError(res, msg, 403, err?.code || 'AI_CRM_EXECUTION_DENIED');
+    }
+  }
+
+  // P2.5 — Single orchestrated Verify & Execute endpoint
+  const verifyExecPath = subPath.match(/^\/approvals\/([^/]+)\/verify-and-execute$/);
+  if (method === 'POST' && verifyExecPath && UUID.test(verifyExecPath[1])) {
+    try {
+      const body = await readJsonBody(req, 32768);
+      const outcome = await require('../../services/aiApprovalEndpoint').verifyAndExecute(db, authContext, verifyExecPath[1], body);
+      if (!outcome.approvedOnly) deps.invalidateLiveCustomersCache?.();
+      return sendSuccess(res, outcome);
+    } catch (err) {
+      return sendError(res, err?.message || 'Verification or execution failed', 403, err?.code || 'APPROVAL_UNAVAILABLE');
+    }
+  }
+
+  // P1 — Trusted Sessions (10 min / 5 ops max, append-only notes only, feature-flagged)
+  if (method === 'GET' && subPath === '/trusted-session') {
+    try {
+      return sendSuccess(res, await require('../../services/aiTrustedSessionService').getStatus(db, authContext.actor.adminId));
+    } catch (err) {
+      if (err?.code === '42P01') return sendSuccess(res, { enabled: false, locked: true, ttlMinutes: 10, maxOperations: 5, allowedScopes: ['crm.customers.update', 'crm.leads.update'], activeSession: null, recentUsage: [], migrationPending: true });
+      return sendError(res, 'Trusted session status unavailable', 503, 'TRUSTED_SESSION_UNAVAILABLE');
+    }
+  }
+  if (method === 'POST' && ['/trusted-session/activate/start', '/trusted-session/activate/finish'].includes(subPath)) {
+    try {
+      const ts = require('../../services/aiTrustedSessionService');
+      const body = await readJsonBody(req, 32768);
+      return sendSuccess(res, subPath.endsWith('/start') ? await ts.beginActivation(db, authContext, body) : await ts.finishActivation(db, authContext, body));
+    } catch (err) {
+      return sendError(res, err?.message || 'Trusted session activation denied', err?.statusCode || 403, err?.code || 'AI_TRUSTED_SESSION_DENIED');
+    }
+  }
+  const tsRevoke = subPath.match(/^\/trusted-session\/([^/]+)\/revoke$/);
+  if (method === 'POST' && tsRevoke && UUID.test(tsRevoke[1])) {
+    try {
+      const body = await readJsonBody(req, 2048);
+      if (!authContext.token || body.confirm !== true) throw Error('Confirmation required');
+      return sendSuccess(res, await require('../../services/aiTrustedSessionService').revokeSession(db, authContext.actor.adminId, tsRevoke[1], 'owner_revoked'));
+    } catch (err) {
+      return sendError(res, err?.message || 'Unable to end trusted session', err?.statusCode || 403, err?.code || 'TRUSTED_SESSION_REVOKE_DENIED');
+    }
+  }
+
+  // P2 — Owner-Specific Push Approval Devices (bound to immutable owner UUID)
+  if (method === 'GET' && subPath === '/devices') {
+    try {
+      const pushSvc = require('../../services/aiOwnerPushService');
+      const result = await pushSvc.listDevices(db, authContext.actor.adminId);
+      return sendSuccess(res, { ...result, enabled: pushSvc.isEnabled() });
+    } catch (err) {
+      if (err?.code === '42P01') return sendSuccess(res, { enabled: false, devices: [], migrationPending: true });
+      return sendError(res, 'Owner devices unavailable', 503, 'OWNER_DEVICES_UNAVAILABLE');
+    }
+  }
+  if (method === 'POST' && subPath === '/devices/enroll') {
+    return sendError(res, 'Fresh owner passkey verification is required to enroll an approval device (/devices/enroll/start and /finish).', 403, 'PASSKEY_REQUIRED');
+  }
+  if (method === 'POST' && ['/devices/enroll/start', '/devices/enroll/finish'].includes(subPath)) {
+    try {
+      const pushSvc = require('../../services/aiOwnerPushService');
+      const body = await readJsonBody(req, 8192);
+      const enriched = { ...body, userAgent: req.headers['user-agent'] || '' };
+      return sendSuccess(res, subPath.endsWith('/start') ? await pushSvc.beginDeviceEnrollment(db, authContext, enriched) : await pushSvc.finishDeviceEnrollment(db, authContext, enriched));
+    } catch (err) {
+      return sendError(res, err?.message || 'Device enrollment denied', err?.statusCode || 403, err?.code || 'DEVICE_ENROLL_DENIED');
+    }
+  }
+  if (method === 'POST' && subPath === '/devices/revoke-all') {
+    try {
+      const body = await readJsonBody(req, 2048);
+      if (!authContext.token || body.confirm !== true) throw Error('Confirmation required');
+      return sendSuccess(res, await require('../../services/aiOwnerPushService').revokeAllDevices(db, authContext.actor.adminId));
+    } catch (err) {
+      return sendError(res, err?.message || 'Unable to revoke devices', err?.statusCode || 403, err?.code || 'DEVICE_REVOKE_DENIED');
+    }
+  }
+  const deviceRevoke = subPath.match(/^\/devices\/([^/]+)\/revoke$/);
+  if (method === 'POST' && deviceRevoke && UUID.test(deviceRevoke[1])) {
+    try {
+      const body = await readJsonBody(req, 2048);
+      if (!authContext.token || body.confirm !== true) throw Error('Confirmation required');
+      return sendSuccess(res, await require('../../services/aiOwnerPushService').revokeDevice(db, authContext.actor.adminId, deviceRevoke[1]));
+    } catch (err) {
+      return sendError(res, err?.message || 'Unable to revoke device', err?.statusCode || 403, err?.code || 'DEVICE_REVOKE_DENIED');
+    }
+  }
+
+  // P3 — Batch Approval & Immutable Manifest Operations
+  if (method === 'GET' && subPath === '/batches') {
+    try {
+      const batchSvc = require('../../services/aiBatchApprovalService');
+      const result = await batchSvc.listBatches(db, authContext.actor.adminId);
+      return sendSuccess(res, { ...result, enabled: batchSvc.isEnabled() });
+    } catch (err) {
+      if (err?.code === '42P01') return sendSuccess(res, { enabled: false, batches: [], maxBatchSize: 10, migrationPending: true });
+      return sendError(res, 'Batch approvals unavailable', 503, 'BATCH_UNAVAILABLE');
+    }
+  }
+  if (method === 'POST' && subPath === '/batches') {
+    try {
+      const body = await readJsonBody(req, 8192);
+      return sendSuccess(res, await require('../../services/aiBatchApprovalService').createBatch(db, { ownerId: authContext.actor.adminId, operationIds: body.operationIds, executionMode: body.executionMode || 'atomic' }));
+    } catch (err) {
+      return sendError(res, err?.message || 'Unable to create batch proposal', err?.statusCode || 403, err?.code || 'AI_BATCH_DENIED');
+    }
+  }
+  const batchOp = subPath.match(/^\/batches\/([^/]+)\/(exclude|cancel|approve\/start|verify-and-execute)$/);
+  if (method === 'POST' && batchOp && UUID.test(batchOp[1])) {
+    try {
+      const batchSvc = require('../../services/aiBatchApprovalService');
+      const body = await readJsonBody(req, 32768);
+      if (batchOp[2] === 'exclude') return sendSuccess(res, await batchSvc.excludeItems(db, authContext.actor.adminId, batchOp[1], body.excludeOperationIds));
+      if (batchOp[2] === 'cancel') {
+        if (!authContext.token || body.confirm !== true) throw Error('Confirmation required');
+        return sendSuccess(res, await batchSvc.cancelBatch(db, authContext.actor.adminId, batchOp[1]));
+      }
+      if (batchOp[2] === 'approve/start') return sendSuccess(res, await batchSvc.beginBatchApproval(db, authContext, batchOp[1]));
+      const out = await batchSvc.verifyAndExecuteBatch(db, authContext, { batchId: batchOp[1], challenge: body.challenge, response: body.response });
+      deps.invalidateLiveCustomersCache?.();
+      return sendSuccess(res, out);
+    } catch (err) {
+      return sendError(res, err?.message || 'Batch action denied', err?.statusCode || 403, err?.code || 'AI_BATCH_DENIED');
+    }
+  }
+
+  // P4 — Unified Owner Security Command Centre summary
+  if (method === 'GET' && subPath === '/security/command-centre') {
+    try {
+      const ownerId = authContext.actor.adminId;
+      const { createAiOwnerSecurityService } = require('../../services/aiOwnerSecurityService');
+      const security = await createAiOwnerSecurityService(db).status();
+      const [trustedRes, devicesRes, batchesRes, pendingRes, credsRes, agentsRes] = await Promise.all([
+        require('../../services/aiTrustedSessionService').getStatus(db, ownerId).catch(() => ({ enabled: false, activeSession: null, recentUsage: [] })),
+        require('../../services/aiOwnerPushService').listDevices(db, ownerId).catch(() => ({ devices: [] })),
+        require('../../services/aiBatchApprovalService').listBatches(db, ownerId).catch(() => ({ batches: [] })),
+        db.query("SELECT COUNT(*)::int AS pending FROM public.ai_operation_requests o JOIN public.ai_action_proposals p ON p.operation_id=o.id WHERE p.owner_id=$1 AND o.status IN ('pending_approval','approved')", [ownerId]).catch(() => ({ rows: [{ pending: 0 }] })),
+        db.query('SELECT COUNT(*)::int AS active FROM public.ai_owner_credentials WHERE owner_id=$1 AND revoked_at IS NULL', [ownerId]).catch(() => ({ rows: [{ active: 0 }] })),
+        db.query("SELECT id, display_name, provider_code, status, last_used_at FROM public.ai_agent_connections ORDER BY display_name ASC LIMIT 20").catch(() => ({ rows: [] })),
+      ]);
+      const activeDevices = (devicesRes.devices || []).filter((d) => !d.revoked_at).length;
+      const pendingBatches = (batchesRes.batches || []).filter((b) => b.status === 'pending_approval').length;
+      return sendSuccess(res, {
+        security,
+        activePasskeys: credsRes.rows[0]?.active || 0,
+        activeApprovalDevices: activeDevices,
+        pendingApprovals: pendingRes.rows[0]?.pending || 0,
+        pendingBatches,
+        trustedSession: trustedRes,
+        agents: agentsRes.rows,
+        featureFlags: {
+          AI_TRUSTED_SESSIONS_ENABLED: process.env.AI_TRUSTED_SESSIONS_ENABLED === 'true',
+          AI_OWNER_PUSH_APPROVAL_ENABLED: process.env.AI_OWNER_PUSH_APPROVAL_ENABLED === 'true',
+          AI_BATCH_APPROVAL_ENABLED: process.env.AI_BATCH_APPROVAL_ENABLED === 'true',
+          AI_CRM_EXECUTION_ENABLED: process.env.AI_CRM_EXECUTION_ENABLED === 'true',
+          AI_APPROVAL_UI_ENABLED: process.env.AI_APPROVAL_UI_ENABLED === 'true',
+        },
+      });
+    } catch {
+      return sendError(res, 'Security command centre unavailable', 503, 'SECURITY_COMMAND_CENTRE_UNAVAILABLE');
     }
   }
 

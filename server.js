@@ -3054,6 +3054,23 @@ if (require.main === module) {
         }
       }
 
+      // ── Durable AI Owner Approval Push Dispatch Worker (disabled by default) ──
+      if (process.env.AI_OWNER_PUSH_APPROVAL_ENABLED === 'true' && isNeonConfigured() && process.env.NODE_ENV !== 'test') {
+        try {
+          const aiOwnerPushService = require('./services/aiOwnerPushService');
+          const pushWorker = aiOwnerPushService.startPushWorker(db, {
+            pollIntervalMs: Number(process.env.AI_OWNER_PUSH_POLL_MS) || 5000,
+            env: process.env,
+            logger
+          });
+          if (pushWorker.started && pushWorker.timer) {
+            runtimeTimers.add(pushWorker.timer);
+          }
+        } catch (pushErr) {
+          logger.warn('ai_owner_push_worker_start_skipped', { error: pushErr && pushErr.message });
+        }
+      }
+
       lifecycle.timings.schedulerInitMs = elapsedMsSince(tSchedStart);
       lifecycle.timings.totalStartupMs = elapsedMsSince(lifecycle.startedAtNs);
 

@@ -1,0 +1,10 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {eligible,TTL_MINUTES,MAX_ACTIONS}=require('../services/aiTrustedSessionPolicy');
+const a={kind:'crm.customers.update',before:{isActive:true,notes:'Old'},target:{customerId:'id',notes:'Old\nNew'}};
+assert.equal(eligible(a),true);
+for(const kind of ['crm.customers.create','crm.leads.convert','billing.update','comm.whatsapp.dispatch'])assert.equal(eligible({...a,kind}),false);
+for(const patch of [{phone:'123'},{name:'Other'},{email:'a@b.c'},{isActive:false},{notes:'Replacement'}])assert.equal(eligible({...a,target:{...a.target,...patch}}),false);
+assert.equal(eligible({...a,before:{...a.before,isActive:false}}),false);
+assert.equal(TTL_MINUTES,10);assert.equal(MAX_ACTIONS,5);
+console.log('PASS trusted session conservative allowlist and fixed limits');

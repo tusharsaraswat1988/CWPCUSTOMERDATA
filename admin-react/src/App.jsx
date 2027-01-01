@@ -9,6 +9,8 @@ import { AdminShell } from './shell/AdminShell';
 import { LoginGate } from './shell/LoginGate';
 import { ROUTE_REGISTRY, preloadRouteModule } from './shell/routeRegistry';
 
+const AiMobileApprovalPage = React.lazy(() => import('./modules/ai/AiMobileApprovalPage'));
+
 const NON_RETRYABLE_STATUSES = new Set([400, 401, 403, 404, 409, 422]);
 
 const queryClient = new QueryClient({
@@ -72,6 +74,25 @@ const LEGACY_REDIRECTS = {
 function AuthenticatedWorkspace() {
   const [location] = useLocation();
   const { hasPermission } = useAuth();
+
+  // Dedicated lightweight mobile-first owner approval screen (no full dashboard shell)
+  const mobileApproveMatch = String(location || '').match(/^\/approve\/([0-9a-f-]{36})$/i);
+  if (mobileApproveMatch) {
+    if (!hasPermission('admin.users.manage')) {
+      return (
+        <div className="min-h-dvh bg-slate-50 p-4 flex items-center justify-center">
+          <AccessDenied route={{ title: 'Owner Approval' }} />
+        </div>
+      );
+    }
+    return (
+      <ErrorBoundary key="mobile-approval">
+        <Suspense fallback={<ModuleFallback />}>
+          <AiMobileApprovalPage operationId={mobileApproveMatch[1]} />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
 
   const normalizedLoc = location === '' ? '/' : location;
   const redirectTarget = LEGACY_REDIRECTS[normalizedLoc];

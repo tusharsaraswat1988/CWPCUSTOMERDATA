@@ -48,24 +48,29 @@ self.addEventListener('push', (event) => {
   event.waitUntil(self.registration.showNotification(title, options));
 });
 
-// Open or focus /admin when the user taps the notification
+// Open or focus /admin (or dedicated /admin/approve/:id) when the user taps the notification
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const payloadData = (event.notification && event.notification.data) || {};
-  const targetUrl = payloadData.url || '/admin';
+  const rawUrl = typeof payloadData.url === 'string' ? payloadData.url : '/admin';
+  // Same-origin safety guard: never navigate externally from a push notification
+  const targetUrl = rawUrl.startsWith('/admin') && !rawUrl.startsWith('//') ? rawUrl : '/admin';
   const targetTab = payloadData.tab || '';
+  const isOwnerApproval = payloadData.eventType === 'OWNER_APPROVAL_REQUIRED' && targetUrl.startsWith('/admin/approve/');
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      for (const client of clientList) {
-        if (client.url.includes('/admin') && 'focus' in client) {
-          client.postMessage({
-            type: 'ADMIN_PUSH_NAVIGATE',
-            tab: targetTab,
-            url: targetUrl,
-            recordId: payloadData.recordId || ''
-          });
-          return client.focus();
+      if (!isOwnerApproval) {
+        for (const client of clientList) {
+          if (client.url.includes('/admin') && 'focus' in client) {
+            client.postMessage({
+              type: 'ADMIN_PUSH_NAVIGATE',
+              tab: targetTab,
+              url: targetUrl,
+              recordId: payloadData.recordId || ''
+            });
+            return client.focus();
+          }
         }
       }
       if (self.clients.openWindow) {

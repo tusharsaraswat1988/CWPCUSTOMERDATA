@@ -8,6 +8,7 @@ const { authenticateMcp } = require('../../services/aiMcpAuth');
 const protocol = require('./aiMcpProtocol');
 const comm = require('../../services/aiCommunicationActions');
 const aiBiGateway = require('../../services/aiBiGateway');
+const { isProhibitedRequest } = require('../../services/aiRiskClassifier');
 
 const MUTATION_TOOLS = Object.freeze({
   prepare_customer_update: 'crm.customers.update',
@@ -204,7 +205,15 @@ async function handleMcp(req, res, db, env = process.env, run = executeRead, pre
   if (q.method === 'tools/list') return result({ tools: allTools(env) });
   if (q.method !== 'tools/call') return error(-32601, 'Method not found');
   const listedTool = allTools(env).find(tool => tool.name === q.params?.name);
-  if (!listedTool) return error(-32602, 'Invalid or unavailable tool');
+  if (!listedTool) {
+    if (typeof q.params?.name === 'string' && isProhibitedRequest(null, q.params.name)) {
+      return result({
+        content: [{ type: 'text', text: JSON.stringify({ status: 'prohibited_action_denied', riskTier: 'R4', message: 'This operation is strictly prohibited over MCP and cannot be executed by AI agents.' }) }],
+        isError: true
+      });
+    }
+    return error(-32602, 'Invalid or unavailable tool');
+  }
   const required = listedTool.securitySchemes[0].scopes;
   if (required.some(scope => !principal.scopes.includes(scope))) {
     return authError('insufficient_scope', [...new Set([...principal.scopes, ...required])]);

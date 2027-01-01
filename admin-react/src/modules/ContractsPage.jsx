@@ -10,6 +10,7 @@ import {
 } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { formatSolarPanelsLabel } from '../lib/serviceClassification';
+import { formatIndianPhone } from '../lib/customerDisplay';
 import { useAuth } from '../lib/authContext';
 import {
   buildDrillDownHref,
@@ -18,6 +19,7 @@ import {
   updateCurrentQueryParams,
 } from '../lib/drillDown';
 import {
+  AppIcon,
   Button,
   Card,
   DataTable,
@@ -84,6 +86,32 @@ export function computeEntitlementSummary(booking, todayIst = formatIstDate()) {
   return { total, consumed, remaining, endYmd, daysRemaining, isExpiredByDate, isExpiringSoon };
 }
 
+export function matchesDccLifecycleSearch(record, rawQuery, fields = []) {
+  const raw = String(rawQuery || '').trim().toLowerCase();
+  if (!raw) return true;
+  const compactQuery = raw.replace(/[\s-]+/g, '');
+  const rawDigits = raw.replace(/\D/g, '');
+  const normalizedPhoneQuery =
+    rawDigits.length === 12 && rawDigits.startsWith('91')
+      ? rawDigits.slice(2)
+      : rawDigits.length === 11 && rawDigits.startsWith('0')
+        ? rawDigits.slice(1)
+        : rawDigits;
+  const checkPhoneDigits = normalizedPhoneQuery.length >= 3 && !/[a-z]/i.test(raw);
+
+  for (const field of fields) {
+    const val = String(record?.[field] || '').trim().toLowerCase();
+    if (!val) continue;
+    if (val.includes(raw)) return true;
+    if (compactQuery.length >= 2 && val.replace(/[\s-]+/g, '').includes(compactQuery)) return true;
+    if (checkPhoneDigits) {
+      const valDigits = val.replace(/\D/g, '');
+      if (valDigits && valDigits.includes(normalizedPhoneQuery)) return true;
+    }
+  }
+  return false;
+}
+
 export default function ContractsPage() {
   const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
@@ -101,6 +129,7 @@ export default function ContractsPage() {
     urlParams.tab === 'not_integrated' ? 'lifecycle' : (urlParams.tab || 'contracts')
   );
   const [search, setSearch] = useState(urlParams.search || '');
+  const [debouncedSearch, setDebouncedSearch] = useState((urlParams.search || '').trim());
   const [modelFilter, setModelFilter] = useState(urlParams.category || 'all');
   const [statusFilter, setStatusFilter] = useState(urlParams.status || 'all');
   const [renewalFilter, setRenewalFilter] = useState(urlParams.filter || 'all');
@@ -109,6 +138,13 @@ export default function ContractsPage() {
     cityId: urlParams.cityId || '',
     zoneId: urlParams.zoneId || '',
   });
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   useEffect(() => {
     if (urlParams.tab) setActiveTab(urlParams.tab === 'not_integrated' ? 'lifecycle' : urlParams.tab);
@@ -189,6 +225,15 @@ export default function ContractsPage() {
   const v1ContractsQuery = useQuery({
     queryKey: ['v1-contracts'],
     queryFn: () => restRequest('/api/v1/contracts?limit=500'),
+    retry: false,
+  });
+
+  const v1ContractsHasMore = Boolean(v1ContractsQuery.data?.pagination?.hasMore);
+
+  const v1ContractsSearchQuery = useQuery({
+    queryKey: ['v1-contracts-search', debouncedSearch],
+    queryFn: () => restRequest(`/api/v1/contracts?limit=500&search=${encodeURIComponent(debouncedSearch)}`),
+    enabled: activeTab === 'lifecycle' && v1ContractsHasMore && Boolean(debouncedSearch),
     retry: false,
   });
 
@@ -336,6 +381,47 @@ export default function ContractsPage() {
       return true;
     });
   }, [bookings, orgScope, modelFilter, statusFilter, renewalFilter, search, todayIst]);
+
+  const allV1Contracts = v1ContractsQuery.data?.contracts || [];
+  const filteredV1Contracts = useMemo(() => {
+    const q = search.trim();
+    const sourceRows = v1ContractsHasMore && debouncedSearch && v1ContractsSearchQuery.data?.contracts
+      ? v1ContractsSearchQuery.data.contracts
+      : allV1Contracts;
+    return sourceRows.filter((c) => {
+      if (!matchesOrgScopeParams(c, orgScope)) return false;
+      if (!q) return true;
+      return matchesDccLifecycleSearch(c, q, [
+        'customer_name',
+        'customer_phone',
+        'customer_alt_phone',
+        'customer_code',
+        'vehicle_registration_no',
+        'contract_number',
+        'package_name',
+        'latest_invoice_number',
+      ]);
+    });
+  }, [allV1Contracts, v1ContractsHasMore, debouncedSearch, v1ContractsSearchQuery.data, orgScope, search]);
+
+  const allRenewalRuns = renewalRunsQuery.data?.runs || [];
+  const filteredRenewalRuns = useMemo(() => {
+    const q = search.trim();
+    return allRenewalRuns.filter((r) => {
+      if (!matchesOrgScopeParams(r, orgScope)) return false;
+      if (!q) return true;
+      return matchesDccLifecycleSearch(r, q, [
+        'customer_name',
+        'customer_phone',
+        'customer_alt_phone',
+        'customer_code',
+        'vehicle_registration_no',
+        'parent_contract_number',
+        'invoice_number',
+        'package_name',
+      ]);
+    });
+  }, [allRenewalRuns, orgScope, search]);
 
   const contractKpis = useMemo(() => {
     const scopedBookings = bookings.filter((b) => matchesOrgScopeParams(b, orgScope));
@@ -904,6 +990,58 @@ export default function ContractsPage() {
                   ) : null
                 }
               >
+                <div className="mb-4 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                  <div className="w-full sm:max-w-md">
+                    <Input
+                      label="Search Customer / Vehicle"
+                      placeholder="Name, mobile number, vehicle no., or contract…"
+                      aria-label="Search DCC contracts by customer name, mobile number, vehicle number, or contract number"
+                      value={search}
+                      leadingIcon="search"
+                      trailingAction={
+                        search ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearch('');
+                              setDebouncedSearch('');
+                              updateCurrentQueryParams({ search: '' });
+                            }}
+                            aria-label="Clear search"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-700 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600"
+                          >
+                            <AppIcon name="close" size={15} />
+                          </button>
+                        ) : null
+                      }
+                      onChange={(e) => {
+                        setSearch(e.target.value);
+                        updateCurrentQueryParams({ search: e.target.value });
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 text-xs text-slate-600 tabular-nums">
+                    <span>
+                      {search.trim()
+                        ? `Showing ${filteredV1Contracts.length} of ${v1ContractsQuery.data?.pagination?.total ?? allV1Contracts.length} contracts`
+                        : `${v1ContractsQuery.data?.pagination?.total ?? allV1Contracts.length} contracts`}
+                    </span>
+                    {search.trim() ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setSearch('');
+                          setDebouncedSearch('');
+                          updateCurrentQueryParams({ search: '' });
+                        }}
+                      >
+                        Clear
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+
                 <DataTable
                   columns={[
                     {
@@ -913,6 +1051,9 @@ export default function ContractsPage() {
                         <div>
                           <div className="font-mono text-xs font-semibold text-slate-900">{c.contract_number || c.id}</div>
                           <div className="text-[11px] text-slate-600">{c.customer_name || c.customer_id || '—'}</div>
+                          {c.customer_phone ? (
+                            <div className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">{formatIndianPhone(c.customer_phone)}</div>
+                          ) : null}
                           {c.vehicle_registration_no ? (
                             <div className="text-[11px] font-mono text-slate-500">{c.vehicle_registration_no}</div>
                           ) : null}
@@ -1085,16 +1226,21 @@ export default function ContractsPage() {
                     },
                   },
                 ]}
-                rows={v1ContractsQuery.data?.contracts || []}
-                loading={v1ContractsQuery.isLoading}
-                emptyTitle="No contracts found"
+                rows={filteredV1Contracts}
+                loading={v1ContractsQuery.isLoading || (v1ContractsHasMore && Boolean(debouncedSearch) && v1ContractsSearchQuery.isFetching)}
+                emptyTitle={search.trim() ? 'No matching DCC contracts' : 'No contracts found'}
+                emptyDescription={search.trim() ? 'Try another name, mobile number, vehicle number, or clear the search.' : 'No contracts have been created yet.'}
                 keyField="id"
               />
             </Card>
 
               <Card
                 title="DCC Renewal Runs & Failure Recovery"
-                subtitle="Stage A advance invoices, Stage B activations, price-increase notices, and retired-package recovery"
+                subtitle={
+                  search.trim()
+                    ? `Filtered by "${search.trim()}" — ${filteredRenewalRuns.length} of ${allRenewalRuns.length} renewal runs`
+                    : 'Stage A advance invoices, Stage B activations, price-increase notices, and retired-package recovery'
+                }
               >
                 <DataTable
                   columns={[
@@ -1170,9 +1316,9 @@ export default function ContractsPage() {
                       ) : null,
                     },
                   ]}
-                  rows={renewalRunsQuery.data?.runs || []}
+                  rows={filteredRenewalRuns}
                   loading={renewalRunsQuery.isLoading}
-                  emptyTitle="No renewal runs recorded yet"
+                  emptyTitle={search.trim() ? 'No matching renewal runs' : 'No renewal runs recorded yet'}
                   keyField="id"
                 />
               </Card>

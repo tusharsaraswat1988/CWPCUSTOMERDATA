@@ -852,6 +852,45 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     return res.rows[0];
   }
 
+  function appendContractSearchClause(where, params, search) {
+    const raw = String(search || '').trim();
+    if (!raw) return;
+    params.push(`%${raw}%`);
+    const rawIdx = params.length;
+    const clauses = [
+      `c.contract_number ILIKE $${rawIdx}`,
+      `cust.name ILIKE $${rawIdx}`,
+      `cust.phone ILIKE $${rawIdx}`,
+      `cust.alt_phone ILIKE $${rawIdx}`,
+      `cust.customer_code ILIKE $${rawIdx}`,
+      `v.registration_no ILIKE $${rawIdx}`,
+      `pkg.name ILIKE $${rawIdx}`,
+    ];
+    const compactPlate = raw.replace(/[\s-]+/g, '');
+    if (compactPlate.length >= 2) {
+      if (compactPlate.toLowerCase() !== raw.toLowerCase()) {
+        params.push(`%${compactPlate}%`);
+        clauses.push(`REGEXP_REPLACE(COALESCE(v.registration_no, ''), '[[:space:]-]+', '', 'g') ILIKE $${params.length}`);
+      } else {
+        clauses.push(`REGEXP_REPLACE(COALESCE(v.registration_no, ''), '[[:space:]-]+', '', 'g') ILIKE $${rawIdx}`);
+      }
+    }
+    const rawDigits = raw.replace(/\D/g, '');
+    const normalizedDigits =
+      rawDigits.length === 12 && rawDigits.startsWith('91')
+        ? rawDigits.slice(2)
+        : rawDigits.length === 11 && rawDigits.startsWith('0')
+          ? rawDigits.slice(1)
+          : rawDigits;
+    if (normalizedDigits.length >= 3 && !/[a-z]/i.test(raw)) {
+      params.push(`%${normalizedDigits}%`);
+      const phoneIdx = params.length;
+      clauses.push(`REGEXP_REPLACE(COALESCE(cust.phone, ''), '[^0-9]', '', 'g') LIKE $${phoneIdx}`);
+      clauses.push(`REGEXP_REPLACE(COALESCE(cust.alt_phone, ''), '[^0-9]', '', 'g') LIKE $${phoneIdx}`);
+    }
+    where.push(`(${clauses.join(' OR ')})`);
+  }
+
   function buildContractListWhere({ businessUnitId = null, businessUnitIds = null, cityId = null, cityIds = null, customerId = null, status = null, contractType = null, search = null, endFrom = null, endTo = null } = {}) {
     const params = [];
     const where = [];
@@ -874,11 +913,7 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     if (customerId) { params.push(customerId); where.push(`c.customer_id = $${params.length}`); }
     if (status) { params.push(status); where.push(`c.status = $${params.length}`); }
     if (contractType) { params.push(contractType); where.push(`c.contract_type = $${params.length}`); }
-    if (search && String(search).trim()) {
-      params.push(`%${String(search).trim()}%`);
-      const idx = params.length;
-      where.push(`(c.contract_number ILIKE $${idx} OR cust.name ILIKE $${idx} OR cust.phone ILIKE $${idx} OR pkg.name ILIKE $${idx})`);
-    }
+    appendContractSearchClause(where, params, search);
     return { params, whereClause: where.length ? `WHERE ${where.join(' AND ')}` : '' };
   }
 
@@ -896,6 +931,8 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
       SELECT c.*,
              cust.name AS customer_name,
              cust.phone AS customer_phone,
+             cust.alt_phone AS customer_alt_phone,
+             cust.customer_code AS customer_code,
              v.registration_no AS vehicle_registration_no,
              v.seater_type AS vehicle_seater_type,
              pkg.name AS package_name,
@@ -960,6 +997,7 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
       SELECT COUNT(*)::int AS total
       FROM public.contracts c
       LEFT JOIN public.customers cust ON cust.id = c.customer_id
+      LEFT JOIN public.vehicles v ON v.id = c.asset_id
       LEFT JOIN public.packages pkg ON pkg.id = c.package_id
       ${whereClause}
     `;
