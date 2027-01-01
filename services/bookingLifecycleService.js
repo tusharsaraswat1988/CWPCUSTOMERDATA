@@ -638,7 +638,7 @@ async function updateBooking(bookingId, payload = {}, { actor = 'admin', scope =
       }
       const roleSetting = await r.settings.get('negotiated_quote_approver_roles').catch(() => null);
       const allowedRoles = Array.isArray(roleSetting?.roles) && roleSetting.roles.length > 0 ? roleSetting.roles : ['superadmin'];
-      const actorRole = (scope && scope.role) || 'superadmin';
+      const actorRole = (scope && scope.role) || 'unknown';
       if (!(scope && scope.isSuperadmin) && !allowedRoles.includes(actorRole)) {
         throw createHttpError(`Role '${actorRole}' is not authorized to override booking price.`, 403, 'PRICE_OVERRIDE_FORBIDDEN');
       }
@@ -1063,7 +1063,7 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
 
     const resolvedStaffId = policyRes.staffRow ? policyRes.staffRow.id : null;
 
-    // 2. Create canonical booking (always unpaid)
+    // 2. Create canonical booking (always unpaid; mark estimated solar bookings as provisional_estimate)
     const booking = await r.bookings.createBooking({
       customerId: cust.id,
       packageId: null,
@@ -1089,11 +1089,26 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
         baseAmount,
         totalAmount: baseAmount,
         serviceId: svc.id,
+        estimatedPanelCount: serviceCategory === 'solar' ? Number(asset.panel_count) : null,
+        isEstimatedSolar: Boolean(serviceCategory === 'solar' && (asset.is_estimated || asset.verification_status === 'estimated')),
       },
     }, [], client);
 
     if (booking.idempotentReplay) {
       return { success: true, booking, idempotentReplay: true };
+    }
+
+    if (serviceCategory === 'solar' && (asset.is_estimated || asset.verification_status === 'estimated')) {
+      await client.query(
+        `UPDATE public.bookings
+         SET commercial_status = 'provisional_estimate',
+             estimated_panel_count = $2,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1`,
+        [booking.id, Number(asset.panel_count)]
+      );
+      booking.commercial_status = 'provisional_estimate';
+      booking.estimated_panel_count = Number(asset.panel_count);
     }
 
     // 3. Reserve slot atomically when timed

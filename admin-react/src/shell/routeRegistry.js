@@ -38,6 +38,7 @@ export const SolarWorkspacePage = lazyWithRetry(() => import('../modules/SolarWo
 export const BookingsPage = lazyWithRetry(() => import('../modules/BookingsPage'));
 export const RoutesPage = lazyWithRetry(() => import('../modules/RoutesPage'));
 export const OperationsPage = lazyWithRetry(() => import('../modules/OperationsPage'));
+export const AssetVerificationPage = lazyWithRetry(() => import('../modules/AssetVerificationPage'));
 export const ContractsPage = lazyWithRetry(() => import('../modules/ContractsPage'));
 export const StaffPage = lazyWithRetry(() => import('../modules/StaffPage'));
 export const StaffTrackingPage = lazyWithRetry(() => import('../modules/StaffTrackingPage'));
@@ -133,6 +134,16 @@ export const ROUTE_REGISTRY = [
     icon: 'assignment_turned_in',
     permission: 'ops.bookings.manage',
     component: BookingsPage,
+  },
+  {
+    id: 'asset-verification',
+    path: '/asset-verification',
+    group: 'Bookings & Operations',
+    title: 'Asset Verification',
+    subtitle: 'On-site vehicle plate & solar panel count verification queue',
+    icon: 'fact_check',
+    permission: ['ops.work.verify', 'ops.bookings.manage'],
+    component: AssetVerificationPage,
   },
   {
     id: 'operations',

@@ -73,6 +73,7 @@ function emptySolar() {
     id: null,
     siteLabel: '',
     panelCount: '',
+    isEstimated: true,
     kwLoad: '',
     notes: '',
   };
@@ -267,6 +268,7 @@ export function CustomerFormDialog({
             id: s.id,
             siteLabel: s.site_label || '',
             panelCount: s.panel_count != null ? String(s.panel_count) : '',
+            isEstimated: Boolean(s.is_estimated || s.verification_status === 'estimated'),
             kwLoad: s.kw_load != null ? String(s.kw_load) : '',
             notes: s.notes || '',
           }));
@@ -576,7 +578,7 @@ export function CustomerFormDialog({
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
       if (!v.platePending && !String(v.registrationNo || '').trim()) {
-        return `Vehicle #${i + 1}: enter a registration number or mark "Plate Pending".`;
+        return `Vehicle #${i + 1}: enter a registration number or tick "Registration number not available yet".`;
       }
     }
     if (!isEdit) {
@@ -790,6 +792,8 @@ export function CustomerFormDialog({
       out.push({
         siteLabel: s.siteLabel?.trim() || null,
         panelCount: pInfo.panelCount,
+        isEstimated: Boolean(s.isEstimated || pInfo.isEstimated),
+        verificationStatus: (s.isEstimated || pInfo.isEstimated) ? 'estimated' : 'unverified',
         kwLoad: pInfo.kwLoad,
         notes: noteParts.join(' · ') || null,
       });
@@ -902,7 +906,8 @@ export function CustomerFormDialog({
             id: v.id || undefined,
             customerId: initialCustomer.id,
             locationId: targetLoc,
-            registrationNo: cleanReg || 'PLATE-PENDING',
+            registrationNo: cleanReg || null,
+            platePending: Boolean(v.platePending),
             carModel: combinedModel || null,
             seaterType: v.seaterType || '5_seater',
             carColor: String(v.carColor || '').trim() || null,
@@ -1523,13 +1528,13 @@ export function CustomerFormDialog({
                             Set Primary
                           </button>
                         )}
-                        <label className="inline-flex items-center gap-1 cursor-pointer text-slate-600">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer text-amber-900 font-medium">
                           <input
                             type="checkbox"
                             checked={Boolean(v.platePending)}
                             onChange={(e) => updateVehicle(idx, 'platePending', e.target.checked)}
                           />
-                          Plate Pending
+                          Registration number not available yet
                         </label>
                         {!v.id && (
                           <button
@@ -1662,6 +1667,17 @@ export function CustomerFormDialog({
                           />
                         </div>
                       </div>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(s.isEstimated || pInfo.isEstimated)}
+                          onChange={(e) => {
+                            markDirty();
+                            setSolars((prev) => prev.map((it, i) => (i === idx ? { ...it, isEstimated: e.target.checked } : it)));
+                          }}
+                        />
+                        Estimated panel count – verify on site
+                      </label>
                       {pInfo.isEstimated && pInfo.panelCount && (
                         <p className="text-[11px] text-amber-800">
                           Auto-estimated: <strong>~{pInfo.panelCount} panels</strong> from {pInfo.kwLoad} kW (@ {DEFAULT_SOLAR_PANEL_WATTS}W avg). Will be saved as an estimate pending on-site verification — enter exact count if known.

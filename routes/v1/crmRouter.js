@@ -847,6 +847,7 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
   // POST /api/v1/crm/vehicles
   if (method === 'POST' && subPath === '/vehicles') {
     orgScopeService.assertPermission(scope, 'crm.customers.write');
+    const avService = require('../../services/assetVerificationService');
     const raw = await readJsonBody(req);
     const d = raw.vehicle || raw;
     const customerId = d.customerId || d.customer_id || raw.customerId;
@@ -862,18 +863,50 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     if (!['5_seater', '5_plus_seater'].includes(seaterType)) {
       return sendError(res, 'seaterType must be 5_seater or 5_plus_seater', 400, 'VALIDATION_ERROR');
     }
-    const regNo = String(d.registrationNo || d.registration_no || d.carReg || '').trim();
-    if (!regNo) return sendError(res, 'registrationNo is required', 400, 'VALIDATION_ERROR');
-    const vehicleId = d.vehicleId || d.id || null;
-    const existingDup = await repos.vehicles.findByCustomerAndReg(cust.id, regNo);
-    if (existingDup && String(existingDup.id) !== String(vehicleId || '')) {
-      return sendError(res, `Vehicle with registration '${regNo}' already exists for this customer`, 409, 'DUPLICATE_VEHICLE');
+    const rawRegInput = String(d.registrationNo ?? d.registration_no ?? d.carReg ?? '').trim();
+    const isPending = Boolean(d.platePending || d.plate_pending) || avService.isArtificialPlaceholder(rawRegInput) || (d.verificationStatus === 'pending_registration');
+    const regNo = isPending && !rawRegInput ? null : (isPending && avService.isArtificialPlaceholder(rawRegInput) ? null : rawRegInput.toUpperCase());
+    if (!isPending && !regNo) {
+      return sendError(res, 'Enter a registration number or mark "Registration number not available yet".', 400, 'VALIDATION_ERROR');
     }
+    if (regNo) {
+      const regVal = avService.validateRegistrationInput(regNo);
+      if (!regVal.valid) {
+        return sendError(res, regVal.reason, 400, 'INVALID_REGISTRATION');
+      }
+    }
+    const vehicleId = d.vehicleId || d.id || null;
+    // SECURITY FIX: verify existing vehicle belongs to target customer before update (prevents cross-customer IDOR)
+    let existingVehicle = null;
+    if (vehicleId) {
+      existingVehicle = await repos.vehicles.findById(vehicleId);
+      if (!existingVehicle) return sendError(res, 'Vehicle not found', 404, 'NOT_FOUND');
+      if (String(existingVehicle.customer_id) !== String(cust.id)) {
+        return sendError(res, 'Forbidden: Vehicle does not belong to target customer', 403, 'ASSET_CUSTOMER_MISMATCH');
+      }
+    }
+    if (regNo) {
+      const existingDup = await repos.vehicles.findByCustomerAndReg(cust.id, regNo);
+      if (existingDup && String(existingDup.id) !== String(vehicleId || '')) {
+        return sendError(res, `Vehicle with registration '${regNo}' already exists for this customer`, 409, 'DUPLICATE_VEHICLE');
+      }
+    }
+    const nextVerificationStatus = d.markForRecheck
+      ? 'recheck_required'
+      : isPending
+        ? 'pending_registration'
+        : (existingVehicle?.verification_status === 'verified' && avService.normalizeReg(existingVehicle.registration_no) === avService.normalizeReg(regNo)
+            ? 'verified'
+            : (d.verificationStatus || (existingVehicle?.verification_status === 'recheck_required' ? 'recheck_required' : 'unverified')));
+
     let vehicle = null;
     if (vehicleId) {
       vehicle = await repos.vehicles.updateVehicle(vehicleId, {
         locationId: loc.id,
         registrationNo: regNo,
+        platePending: isPending,
+        verificationStatus: nextVerificationStatus,
+        verificationNotes: d.verificationNotes ?? undefined,
         seaterType,
         carModel: d.carModel ?? d.car_model ?? d.model,
         carColor: d.carColor ?? d.car_color ?? d.color
@@ -885,12 +918,15 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
           customerId: cust.id,
           locationId: loc.id,
           registrationNo: regNo,
+          platePending: isPending,
+          verificationStatus: nextVerificationStatus,
+          verificationNotes: d.verificationNotes || null,
           seaterType,
           carModel: d.carModel || d.car_model || d.model || null,
           carColor: d.carColor || d.car_color || d.color || null
         });
       } catch (err) {
-        if (err.code === '23505' && err.constraint === 'uq_vehicles_cust_reg') {
+        if (err.code === '23505' && (err.constraint === 'uq_vehicles_cust_reg' || err.constraint === 'uq_vehicles_cust_reg_norm')) {
           return sendError(res, `Vehicle with registration '${regNo}' already exists for this customer`, 409, 'DUPLICATE_VEHICLE');
         }
         throw err;
@@ -901,8 +937,8 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
       entityId: cust.id,
       action: vehicleId ? 'VEHICLE_UPDATED' : 'VEHICLE_ADDED',
       changedBy: actorName,
-      oldValues: null,
-      newValues: { vehicleId: vehicle.id, registrationNo: vehicle.registration_no, seaterType: vehicle.seater_type }
+      oldValues: existingVehicle ? { registrationNo: existingVehicle.registration_no, verificationStatus: existingVehicle.verification_status } : null,
+      newValues: { vehicleId: vehicle.id, registrationNo: vehicle.registration_no, verificationStatus: vehicle.verification_status, seaterType: vehicle.seater_type }
     }).catch(() => null);
     deps.invalidateLiveCustomersCache?.();
     return sendSuccess(res, { vehicle });
@@ -927,14 +963,28 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
       return sendError(res, 'panelCount must be an integer greater than 0', 400, 'VALIDATION_ERROR');
     }
     const solarId = d.solarId || d.id || null;
+    const isEstimated = d.isEstimated !== undefined ? Boolean(d.isEstimated) : (d.is_estimated !== undefined ? Boolean(d.is_estimated) : undefined);
+    const verificationStatus = d.markForRecheck
+      ? 'recheck_required'
+      : (d.verificationStatus || (isEstimated === true ? 'estimated' : (isEstimated === false ? 'verified' : undefined)));
     let solarInstallation = null;
     if (solarId) {
+      const existingSolar = await repos.solarInstallations.findById(solarId);
+      if (!existingSolar) return sendError(res, 'Solar installation not found', 404, 'NOT_FOUND');
+      if (String(existingSolar.customer_id) !== String(cust.id)) {
+        return sendError(res, 'Forbidden: Solar installation does not belong to target customer', 403, 'ASSET_CUSTOMER_MISMATCH');
+      }
       solarInstallation = await repos.solarInstallations.updateSolarInstallation(solarId, {
         locationId: loc.id,
         siteLabel: d.siteLabel !== undefined ? d.siteLabel : d.site_label,
         panelCount,
+        isEstimated,
+        verificationStatus,
+        verificationNotes: d.verificationNotes ?? undefined,
         kwLoad: d.kwLoad ?? d.kw_load ?? d.capacityKw ?? d.capacity_kw,
-        notes: d.notes
+        notes: d.notes,
+        changedBy: actorName,
+        panelChangeReason: d.reason || d.panelChangeReason || null,
       });
       if (!solarInstallation) return sendError(res, 'Solar installation not found', 404, 'NOT_FOUND');
     } else {
@@ -943,7 +993,13 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
         locationId: loc.id,
         siteLabel: d.siteLabel ?? d.site_label ?? null,
         panelCount,
+        isEstimated: Boolean(isEstimated),
+        verificationStatus: verificationStatus || (isEstimated ? 'estimated' : 'unverified'),
+        verificationNotes: d.verificationNotes || null,
         kwLoad: d.kwLoad ?? d.kw_load ?? d.capacityKw ?? d.capacity_kw ?? null,
+        businessUnitId: cust.business_unit_id || null,
+        cityId: loc.city_id || cust.city_id || null,
+        zoneId: loc.zone_id || cust.zone_id || null,
         notes: d.notes || null
       });
     }
@@ -953,7 +1009,7 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
       action: solarId ? 'SOLAR_UPDATED' : 'SOLAR_ADDED',
       changedBy: actorName,
       oldValues: null,
-      newValues: { solarId: solarInstallation.id, panelCount: solarInstallation.panel_count, kwLoad: solarInstallation.kw_load }
+      newValues: { solarId: solarInstallation.id, panelCount: solarInstallation.panel_count, isEstimated: solarInstallation.is_estimated, verificationStatus: solarInstallation.verification_status, kwLoad: solarInstallation.kw_load }
     }).catch(() => null);
     deps.invalidateLiveCustomersCache?.();
     return sendSuccess(res, { solarInstallation });

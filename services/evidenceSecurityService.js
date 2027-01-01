@@ -57,13 +57,16 @@ function isControlledOfflineSubmission(payload = {}, nowMs = Date.now()) {
   return true;
 }
 
-const VALID_TARGET_TYPES = new Set(['dcc_job', 'service_job', 'solar_visit']);
+const VALID_TARGET_TYPES = new Set(['dcc_job', 'service_job', 'solar_visit', 'asset_verification']);
 const VALID_EVIDENCE_TYPES = new Set([
   'dcc_after',
   'dcc_car_not_present',
   'job_before',
   'job_after',
   'solar_after',
+  'vehicle_plate_proof',
+  'vehicle_plate_exception',
+  'solar_panel_proof',
 ]);
 
 function getEvidencePolicy() {
@@ -203,6 +206,104 @@ async function resolveAuthorizedTarget({ staff, targetType, targetId, evidenceTy
       locationId: job.location_id || null,
       businessUnitId: await resolveEvidenceBusinessUnitId(job.customer_id, r),
       stage: evidenceType === 'job_before' ? 'start' : 'complete',
+    };
+  }
+
+  if (targetType === 'asset_verification') {
+    if (!['vehicle_plate_proof', 'vehicle_plate_exception', 'solar_panel_proof'].includes(evidenceType)) {
+      throw createEvidenceError('Invalid evidenceType for asset verification.', 400, 'EVIDENCE_TYPE_MISMATCH');
+    }
+    const isSolarEvidence = evidenceType === 'solar_panel_proof';
+    if (isSolarEvidence) {
+      const solar = await r.solarInstallations.findById(cleanTargetId);
+      if (!solar || solar.deleted_at) throw createEvidenceError('Solar installation not found.', 404, 'SOLAR_NOT_FOUND');
+      let authorizedBookingId = null;
+      if (!isAdmin) {
+        const sjRes = await db.query(
+          `SELECT id, booking_id FROM public.service_jobs
+           WHERE solar_id = $1::uuid AND assigned_staff_id = $2::uuid
+             AND deleted_at IS NULL AND status NOT IN ('cancelled')
+           ORDER BY scheduled_date DESC NULLS LAST, created_at DESC LIMIT 1`,
+          [solar.id, staff.id]
+        );
+        const occRes = sjRes.rows.length ? { rows: [] } : await db.query(
+          `SELECT id, booking_id FROM public.work_occurrences
+           WHERE solar_installation_id = $1::uuid AND assigned_staff_id = $2::uuid
+             AND COALESCE(work_status, '') <> 'cancelled'
+           ORDER BY scheduled_date DESC NULLS LAST, created_at DESC LIMIT 1`,
+          [solar.id, staff.id]
+        );
+        const match = sjRes.rows[0] || occRes.rows[0];
+        if (!match) {
+          throw createEvidenceError('Forbidden: You are not assigned to any job for this solar installation.', 403, 'STAFF_IDOR_FORBIDDEN');
+        }
+        authorizedBookingId = match.booking_id || null;
+      }
+      return {
+        targetType,
+        targetId: String(solar.id),
+        bookingId: authorizedBookingId,
+        customerId: solar.customer_id || null,
+        vehicleId: null,
+        solarId: solar.id,
+        serviceId: null,
+        locationId: solar.location_id || null,
+        businessUnitId: await resolveEvidenceBusinessUnitId(solar.customer_id, r),
+        stage: 'verify',
+      };
+    }
+    const vehicle = await r.vehicles.findById(cleanTargetId);
+    if (!vehicle || vehicle.deleted_at) throw createEvidenceError('Vehicle not found.', 404, 'VEHICLE_NOT_FOUND');
+    let authorizedBookingId = null;
+    if (!isAdmin) {
+      const sjRes = await db.query(
+        `SELECT id, booking_id FROM public.service_jobs
+         WHERE vehicle_id = $1::uuid AND assigned_staff_id = $2::uuid
+           AND deleted_at IS NULL AND status NOT IN ('cancelled')
+         ORDER BY scheduled_date DESC NULLS LAST, created_at DESC LIMIT 1`,
+        [vehicle.id, staff.id]
+      );
+      if (sjRes.rows[0]) {
+        authorizedBookingId = sjRes.rows[0].booking_id || null;
+      } else {
+        const istDate = r.dccDailyJobs.computeIstServiceDate(new Date().toISOString());
+        const existingDaily = await r.dccDailyJobs.findByDateAndVehicle(istDate, vehicle.id);
+        const activeStop = r.routes && r.routes.findActiveStopByVehicleId
+          ? await r.routes.findActiveStopByVehicleId(vehicle.id)
+          : null;
+        let authorized = false;
+        if (existingDaily && String(existingDaily.assigned_staff_id) === String(staff.id)) {
+          authorized = true;
+          authorizedBookingId = existingDaily.booking_id || null;
+        } else if (activeStop) {
+          const ownerId = activeStop.assigned_staff_id || activeStop.staff_id || '';
+          if (String(ownerId) === String(staff.id)) {
+            authorized = true;
+            authorizedBookingId = activeStop.booking_id || null;
+          } else if (r.routes.findActiveTempAssignments) {
+            const covers = await r.routes.findActiveTempAssignments({ routeId: activeStop.route_id, istDate });
+            if (covers.some((c) => String(c.cover_staff_id) === String(staff.id))) {
+              authorized = true;
+              authorizedBookingId = activeStop.booking_id || null;
+            }
+          }
+        }
+        if (!authorized) {
+          throw createEvidenceError('Forbidden: You are not assigned to any job or route for this vehicle.', 403, 'STAFF_IDOR_FORBIDDEN');
+        }
+      }
+    }
+    return {
+      targetType,
+      targetId: String(vehicle.id),
+      bookingId: authorizedBookingId,
+      customerId: vehicle.customer_id || null,
+      vehicleId: vehicle.id,
+      solarId: null,
+      serviceId: null,
+      locationId: vehicle.location_id || null,
+      businessUnitId: await resolveEvidenceBusinessUnitId(vehicle.customer_id, r),
+      stage: 'verify',
     };
   }
 

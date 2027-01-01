@@ -155,20 +155,29 @@ export function Button({ children = null, variant = 'primary', size = 'md', load
 
 /* ---------------- Status Badge ---------------- */
 /**
- * @param {{ label: string, tone?: string, className?: string, key?: any }} props
+/**
+ * @param {{ label: string, tone?: string, icon?: string, pulse?: boolean, className?: string, key?: any }} props
  */
-export function StatusBadge({ label, tone = 'neutral', className = '' }) {
+export function StatusBadge({ label, tone = 'neutral', icon = '', pulse = false, className = '' }) {
   const tones = {
     success: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    active: 'bg-emerald-50 text-emerald-900 border-emerald-300',
     warning: 'bg-amber-50 text-amber-800 border-amber-200',
     danger: 'bg-rose-50 text-rose-800 border-rose-200',
     info: 'bg-sky-50 text-sky-800 border-sky-200',
+    teal: 'bg-teal-50 text-teal-800 border-teal-200',
     cyan: 'bg-[#0E141B] text-[#05EAF5] border-slate-700',
     neutral: 'bg-slate-100 text-slate-700 border-slate-200',
   };
   return (
     <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${tones[tone] || tones.neutral} ${className}`}>
-      {label}
+      {pulse && (
+        <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 motion-safe:animate-pulse shrink-0" aria-hidden="true" />
+      )}
+      {icon && (
+        <span className="material-symbols-outlined text-[14px] leading-none shrink-0" aria-hidden="true">{icon}</span>
+      )}
+      <span>{label}</span>
     </span>
   );
 }
@@ -368,6 +377,7 @@ export function Dialog({ open, onClose = undefined, title = '', subtitle = '', e
  *   onProcessingChange?: (processing: boolean) => void,
  *   externalError?: string,
  *   emptyHint?: string,
+ *   buttonLabel?: string,
  *   evidenceContext?: { targetType: string, targetId: string, evidenceType: string, title?: string, subtitle?: string } | null
  * }} props
  */
@@ -380,6 +390,7 @@ export function PhotoCaptureField({
   onProcessingChange = undefined,
   externalError = '',
   emptyHint = '',
+  buttonLabel = '',
   evidenceContext = null,
 }) {
   const { t, lang } = useI18n();
@@ -495,10 +506,10 @@ export function PhotoCaptureField({
               size="sm"
               variant="primary"
               icon="photo_camera"
-              className="w-full"
+              className="w-full min-h-12"
               onClick={openCamera}
             >
-              {isHi ? 'लाइव फोटो खींचें' : 'Capture Live Photo'}
+              {buttonLabel || (isHi ? 'लाइव फोटो खींचें' : lang === 'hinglish' ? 'Camera se photo lein' : 'Capture Live Photo')}
             </Button>
           </div>
         )}

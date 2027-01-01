@@ -15,6 +15,7 @@ import { Button, Card, Input, StatusBadge, useToast } from '../components/ui';
 import { WhatsAppShareDialog } from '../components/WhatsAppShareDialog';
 import StaffSolarVisitsPanel from './StaffSolarVisitsPanel';
 import StoppedDccNoticeCard from './jobs/StoppedDccNoticeCard';
+import AssetVerificationModal from '../components/AssetVerificationModal';
 import {
   NON_DCC_CAPABILITIES,
   HISTORY_FILTERS,
@@ -222,6 +223,25 @@ export default function JobsPage() {
   /** @type {[Map<string, { photoUrl: string, completedAt: string, isNotPresent: boolean, createdAt: number }>, Function]} */
   const [localProofByVehicle, setLocalProofByVehicle] = useState(() => new Map());
 
+  // Asset verification modal state (Vehicle Plate + Solar Panel Count)
+  /** @type {[{open:boolean, mode:'vehicle_capture'|'vehicle_correction'|'solar_verify', target:any, onAfterVerify?:Function}, Function]} */
+  const [avState, setAvState] = useState({ open: false, mode: 'vehicle_capture', target: null, onAfterVerify: undefined });
+  const [verifiedLocallyIds, setVerifiedLocallyIds] = useState(() => new Set());
+
+  function needsVehiclePlateVerify(job) {
+    if (!job?.vehicleId) return false;
+    if (verifiedLocallyIds.has(`veh:${job.vehicleId}`)) return false;
+    const st = String(job.vehicleVerificationStatus || '').toLowerCase();
+    return !job.registrationNo || st === 'pending_registration' || st === 'recheck_required';
+  }
+
+  function needsSolarCountVerify(job) {
+    if (!job?.solarId) return false;
+    if (verifiedLocallyIds.has(`sol:${job.solarId}`)) return false;
+    const st = String(job.solarVerificationStatus || '').toLowerCase();
+    return Boolean(job.solarIsEstimated) || st === 'estimated' || st === 'recheck_required';
+  }
+
   // DCC proof modal state
   /** @type {[any, Function]} */
   const [dccTarget, setDccTarget] = useState(null);
@@ -331,13 +351,18 @@ export default function JobsPage() {
     return [...filteredDcc.filter(j=>!stoppedIds.has(String(j.vehicleId))),...notices].sort((a,b)=>(Number(a.stopOrder??a.sequenceOrder??9999)-Number(b.stopOrder??b.sequenceOrder??9999))||Number(Boolean(b.isStopNotice))-Number(Boolean(a.isStopNotice)));
   },[filteredDcc,dccJobs,roster?.dccStopNotices,search]);
 
+  const activeOtherJobs = useMemo(
+    () => otherJobs.filter((j) => !['completed', 'verified', 'cancelled', 'failed'].includes(String(j.status || '').toLowerCase())),
+    [otherJobs]
+  );
+
   const serviceCategoryCounts = useMemo(() => {
-    const counts = { all: otherJobs.length, car_wash: 0, detailing: 0, solar: 0, other: 0 };
-    for (const j of otherJobs) {
+    const counts = { all: activeOtherJobs.length, car_wash: 0, detailing: 0, solar: 0, other: 0 };
+    for (const j of activeOtherJobs) {
       counts[normalizeServiceJobBucket(j)] += 1;
     }
     return counts;
-  }, [otherJobs]);
+  }, [activeOtherJobs]);
 
   const activeServiceCategories = useMemo(
     () => ['car_wash', 'detailing', 'solar', 'other'].filter((k) => serviceCategoryCounts[k] > 0),
@@ -346,15 +371,39 @@ export default function JobsPage() {
 
   const filteredOther = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return otherJobs.filter((j) => {
+    return activeOtherJobs.filter((j) => {
       if (serviceCatFilter !== 'all' && normalizeServiceJobBucket(j) !== serviceCatFilter) return false;
       if (!q) return true;
       return `${j.customerName || ''} ${j.serviceType || ''} ${j.categoryName || ''} ${j.vehicle || ''} ${j.address || ''}`.toLowerCase().includes(q);
     });
-  }, [otherJobs, search, serviceCatFilter]);
+  }, [activeOtherJobs, search, serviceCatFilter]);
 
   /** @param {any} job */
   function openDccModal(job) {
+    if (needsVehiclePlateVerify(job)) {
+      setAvState({
+        open: true,
+        mode: 'vehicle_capture',
+        target: job,
+        onAfterVerify: (res) => {
+          if (res?.autoVerified) {
+            setVerifiedLocallyIds((prev) => new Set([...prev, `veh:${job.vehicleId}`]));
+            refetch();
+            prewarmSoftGps();
+            setDccTarget({ ...job, registrationNo: res?.vehicle?.registration_no || job.registrationNo, vehicleVerificationStatus: 'verified' });
+            setDccPhoto(null);
+            setDccPhotoProcessing(false);
+            setCarNotPresent(false);
+            setDccReason('car_not_present');
+            setDccNotes('');
+            setDccFormError('');
+          } else {
+            refetch();
+          }
+        },
+      });
+      return;
+    }
     prewarmSoftGps();
     setDccTarget(job);
     setDccPhoto(null);
@@ -376,6 +425,52 @@ export default function JobsPage() {
     const jId = String(job?.jobId || job?.id || '');
     if (activeOpenJob && activeOpenJob.id !== jId) {
       toast.warning(t('jobs.closePreviousFirst', { customer: activeOpenJob.customerName }));
+      return;
+    }
+    if (needsVehiclePlateVerify(job)) {
+      setAvState({
+        open: true,
+        mode: 'vehicle_capture',
+        target: job,
+        onAfterVerify: (res) => {
+          if (res?.autoVerified) {
+            setVerifiedLocallyIds((prev) => new Set([...prev, `veh:${job.vehicleId}`]));
+            refetch();
+            prewarmSoftGps();
+            setSpecialStartTarget({ ...job, registrationNo: res?.vehicle?.registration_no || job.registrationNo, vehicleVerificationStatus: 'verified' });
+            setSpecialBeforePhoto(null);
+            setSpecialBeforePhoto2(null);
+            setShowSecondBeforePhoto(false);
+            setSpecialBeforeProcessing(false);
+            setSpecialBefore2Processing(false);
+            setSpecialStartError('');
+          } else {
+            refetch();
+          }
+        },
+      });
+      return;
+    }
+    if (needsSolarCountVerify(job)) {
+      setAvState({
+        open: true,
+        mode: 'solar_verify',
+        target: job,
+        onAfterVerify: (res) => {
+          setVerifiedLocallyIds((prev) => new Set([...prev, `sol:${job.solarId}`]));
+          refetch();
+          if (res?.canProceedWithWork !== false) {
+            prewarmSoftGps();
+            setSpecialStartTarget({ ...job, solarVerificationStatus: res?.autoVerified ? 'verified' : 'pending_review', solarIsEstimated: false });
+            setSpecialBeforePhoto(null);
+            setSpecialBeforePhoto2(null);
+            setShowSecondBeforePhoto(false);
+            setSpecialBeforeProcessing(false);
+            setSpecialBefore2Processing(false);
+            setSpecialStartError('');
+          }
+        },
+      });
       return;
     }
     prewarmSoftGps();
@@ -1109,11 +1204,25 @@ export default function JobsPage() {
                         {job.frequency ? ` · ${job.frequency}` : ''}
                       </div>
                       <h3 className="text-[17px] font-bold text-slate-900 leading-snug break-words">{job.customerName}</h3>
-                      <div className="text-[13px] font-semibold text-slate-700 mt-0.5 tabular-nums">
-                        {job.vehicle || 'Vehicle'}
-                        {job.carMake ? ` · ${job.carMake}` : ''}
-                        {job.carColor ? ` · ${job.carColor}` : ''}
+                      <div className="text-[13px] font-semibold text-slate-700 mt-0.5 tabular-nums flex flex-wrap items-center gap-1.5">
+                        <span>
+                          {job.vehicle || 'Number Plate Pending'}
+                          {job.carMake ? ` · ${job.carMake}` : ''}
+                          {job.carColor ? ` · ${job.carColor}` : ''}
+                        </span>
+                        {needsVehiclePlateVerify(job) && (
+                          <StatusBadge label={t('av.pendingPlateBadge')} tone="warning" />
+                        )}
                       </div>
+                      {job.vehicleId && !needsVehiclePlateVerify(job) && !isDone && !isStopped && (
+                        <button
+                          type="button"
+                          onClick={() => setAvState({ open: true, mode: 'vehicle_correction', target: job, onAfterVerify: () => refetch() })}
+                          className="text-[11px] font-medium text-sky-700 hover:underline mt-0.5"
+                        >
+                          {t('av.reportCorrectionBtn')}
+                        </button>
+                      )}
                     </div>
                     <StatusBadge label={badgeLabel} tone={badgeTone} className="shrink-0 max-w-full leading-tight" />
                   </div>
@@ -1323,10 +1432,14 @@ export default function JobsPage() {
               isVerified: st === 'verified',
             });
             const parsedNotes = parseStaffJobNotes(job.specialInstructions || job.instructions, lang);
-            const showServiceTitle = job.serviceType && job.serviceType.toLowerCase() !== catMeta.label.toLowerCase();
+            const rawSvcType = String(job.serviceType || '').trim();
+            const showServiceTitle = rawSvcType
+              && rawSvcType.toLowerCase() !== catMeta.label.toLowerCase()
+              && !/^(solar\s*(panel\s*)?cleaning|car\s*wash|car\s*washing)$/i.test(rawSvcType);
+            const isActiveInProgress = st === 'in_progress';
 
             return (
-              <div id={`job-card-${jId}`} key={jId} className={`scroll-mt-20 ${isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : ''}`}>
+              <div id={`job-card-${jId}`} key={jId} className={`scroll-mt-20 ${isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : isActiveInProgress ? 'ring-2 ring-emerald-500/70 rounded-2xl' : ''}`}>
               <Card className="!p-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -1344,15 +1457,45 @@ export default function JobsPage() {
                       </div>
                     )}
                     <h3 className="text-[17px] font-bold text-slate-900 leading-snug break-words">{job.customerName}</h3>
-                    <div className="text-[13px] text-slate-600 mt-0.5 font-medium">
-                      {catBucket === 'solar'
-                        ? (job.panelCount ? `${job.panelCount} Solar Panels` : '')
-                        : [job.vehicle || '', job.carColor || ''].filter(Boolean).join(' · ')}
+                    <div className="text-[13px] text-slate-600 mt-0.5 font-medium flex flex-wrap items-center gap-1.5">
+                      <span>
+                        {catBucket === 'solar'
+                          ? (job.panelCount ? `${job.panelCount} Solar Panels` : '')
+                          : [job.vehicle || t('av.pendingPlateBadge'), job.carColor || ''].filter(Boolean).join(' · ')}
+                      </span>
+                      {catBucket !== 'solar' && needsVehiclePlateVerify(job) && (
+                        <StatusBadge label={t('av.pendingPlateBadge')} tone="warning" icon="pin" />
+                      )}
+                      {catBucket === 'solar' && needsSolarCountVerify(job) && (
+                        <StatusBadge label={t('av.estimatedSolarBadge')} tone="warning" icon="solar_power" />
+                      )}
                     </div>
+                    {catBucket !== 'solar' && job.vehicleId && !needsVehiclePlateVerify(job) && !['completed', 'verified', 'cancelled'].includes(st) && (
+                      <button
+                        type="button"
+                        onClick={() => setAvState({ open: true, mode: 'vehicle_correction', target: job, onAfterVerify: () => refetch() })}
+                        className="min-h-9 inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline mt-0.5 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[15px]" aria-hidden="true">edit</span>
+                        {t('av.reportCorrectionBtn')}
+                      </button>
+                    )}
+                    {catBucket === 'solar' && job.solarId && !needsSolarCountVerify(job) && !['completed', 'verified', 'cancelled'].includes(st) && (
+                      <button
+                        type="button"
+                        onClick={() => setAvState({ open: true, mode: 'solar_verify', target: job, onAfterVerify: () => refetch() })}
+                        className="min-h-9 inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline mt-0.5 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[15px]" aria-hidden="true">edit</span>
+                        {t('av.editCountBtn')}
+                      </button>
+                    )}
                   </div>
                   <StatusBadge
                     label={spMeta.label}
                     tone={spMeta.tone}
+                    icon={spMeta.icon}
+                    pulse={Boolean(spMeta.pulse)}
                     className="shrink-0 max-w-full leading-tight"
                   />
                 </div>
@@ -1628,6 +1771,15 @@ export default function JobsPage() {
         onClose={() => !busyJobId && setExceptionTarget(null)}
         onSubmit={submitException}
         t={t}
+      />
+
+      {/* Unified On-Site Asset Verification Modal (Vehicle Plate + Solar Panel Count) */}
+      <AssetVerificationModal
+        open={avState.open}
+        mode={avState.mode}
+        target={avState.target}
+        onClose={() => setAvState((s) => ({ ...s, open: false }))}
+        onVerified={(res) => avState.onAfterVerify?.(res)}
       />
     </div>
   );

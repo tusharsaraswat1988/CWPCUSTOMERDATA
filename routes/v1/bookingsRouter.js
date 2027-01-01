@@ -88,6 +88,14 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         params.push(String(statusFilter).trim().toLowerCase());
         where.push(`LOWER(COALESCE(b.status, '')) = $${params.length}`);
       }
+      const verificationPendingFilter = query && query.get('verificationPending');
+      if (verificationPendingFilter === 'true' || verificationPendingFilter === '1') {
+        where.push(`(
+          (b.vehicle_id IS NOT NULL AND (v.registration_no IS NULL OR v.verification_status IN ('pending_registration','exception_pending','recheck_required','pending_review')))
+          OR (b.solar_id IS NOT NULL AND (si.is_estimated = TRUE OR si.verification_status IN ('estimated','recheck_required','pending_review')))
+          OR b.commercial_status IN ('provisional_estimate','pending_verification','awaiting_customer_ack','pending_finance_settlement')
+        )`);
+      }
       const paymentStatusFilter = query && query.get('paymentStatus');
       if (paymentStatusFilter && paymentStatusFilter !== 'all') {
         const psNorm = String(paymentStatusFilter).trim().toLowerCase();
@@ -152,6 +160,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
          LEFT JOIN public.packages p ON b.package_id = p.id
          LEFT JOIN public.services svc ON b.service_id = svc.id
          LEFT JOIN public.vehicles v ON b.vehicle_id = v.id
+         LEFT JOIN public.solar_installations si ON b.solar_id = si.id
          LEFT JOIN public.service_locations loc ON b.location_id = loc.id
          ${whereSql}`,
         params
@@ -172,8 +181,8 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
                 p.name AS package_name, p.validity_days AS package_validity_days,
                 svc.name AS service_name, svc.category AS service_category,
                 (${resolvedCategoryExpr}) AS resolved_category,
-                v.registration_no, v.seater_type, v.car_model, v.car_color,
-                si.panel_count, si.kw_load,
+                v.registration_no, v.seater_type, v.car_model, v.car_color, v.verification_status AS vehicle_verification_status, v.verified_at AS vehicle_verified_at,
+                si.panel_count, si.kw_load, si.is_estimated AS solar_is_estimated, si.verification_status AS solar_verification_status, si.verified_at AS solar_verified_at,
                 loc.label AS location_label, loc.address_text,
                 r_info.route_id,
                 r_info.route_name,
@@ -272,12 +281,12 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     }
     const [vehiclesRes, solarsRes, locsRes, entRes, activeBookingsRes, activeDccContractsRes] = await Promise.all([
       db.query(
-        `SELECT id, registration_no, car_make, car_model, brand_or_model, car_color, seater_type, vehicle_type, location_id, is_active
+        `SELECT id, registration_no, registration_normalized, verification_status, verified_at, verified_by, legacy_raw_registration, car_make, car_model, brand_or_model, car_color, seater_type, vehicle_type, location_id, is_active
          FROM public.vehicles WHERE customer_id = $1 AND deleted_at IS NULL ORDER BY is_active DESC, created_at ASC`,
         [customer.id]
       ),
       db.query(
-        `SELECT id, site_label, panel_count, kw_load, location_id, business_unit_id, city_id, zone_id, is_active
+        `SELECT id, site_label, panel_count, is_estimated, verification_status, verified_at, verified_by, kw_load, location_id, business_unit_id, city_id, zone_id, is_active
          FROM public.solar_installations WHERE customer_id = $1 AND deleted_at IS NULL ORDER BY is_active DESC, created_at ASC`,
         [customer.id]
       ),

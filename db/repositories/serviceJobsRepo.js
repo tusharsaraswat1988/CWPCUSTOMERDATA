@@ -102,7 +102,8 @@ async function findAll({
     `SELECT j.*,
             c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
             v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
-            si.panel_count, si.kw_load,
+            v.verification_status AS vehicle_verification_status, v.verified_at AS vehicle_verified_at,
+            si.panel_count, si.kw_load, si.is_estimated AS solar_is_estimated, si.verification_status AS solar_verification_status, si.verified_at AS solar_verified_at,
             ${JOB_LOCATION_SELECT},
             s.name AS assigned_staff_name, s.staff_code AS assigned_staff_code, s.phone AS assigned_staff_phone,
             svc.name AS service_name,
@@ -129,7 +130,8 @@ async function findById(id, client = null) {
     `SELECT j.*,
             c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
             v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
-            si.panel_count, si.kw_load,
+            v.verification_status AS vehicle_verification_status, v.verified_at AS vehicle_verified_at,
+            si.panel_count, si.kw_load, si.is_estimated AS solar_is_estimated, si.verification_status AS solar_verification_status, si.verified_at AS solar_verified_at,
             ${JOB_LOCATION_SELECT},
             s.name AS assigned_staff_name, s.staff_code AS assigned_staff_code, s.phone AS assigned_staff_phone,
             svc.name AS service_name
@@ -185,7 +187,8 @@ async function findDispatchedForStaff(staffId, client = null) {
     `SELECT j.*,
             c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
             v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
-            si.panel_count, si.kw_load,
+            v.verification_status AS vehicle_verification_status, v.verified_at AS vehicle_verified_at,
+            si.panel_count, si.kw_load, si.is_estimated AS solar_is_estimated, si.verification_status AS solar_verification_status, si.verified_at AS solar_verified_at,
             ${JOB_LOCATION_SELECT},
             svc.name AS service_name
      FROM public.service_jobs j

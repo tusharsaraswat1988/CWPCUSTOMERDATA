@@ -63,20 +63,26 @@ async function findById(id, client = null) {
 
 async function findByRegistration(registrationNo, client = null) {
   const runner = client || db;
+  const norm = String(registrationNo || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!norm) return [];
   const res = await runner.query(
     `SELECT v.*,
             loc.label AS location_label,
             loc.address_text
      FROM public.vehicles v
      JOIN public.service_locations loc ON v.location_id = loc.id
-     WHERE UPPER(TRIM(v.registration_no)) = UPPER(TRIM($1)) AND v.deleted_at IS NULL`,
-    [String(registrationNo || '')]
+     WHERE v.registration_no IS NOT NULL
+       AND UPPER(REGEXP_REPLACE(TRIM(v.registration_no), '[^A-Za-z0-9]', '', 'g')) = $1
+       AND v.deleted_at IS NULL`,
+    [norm]
   );
   return res.rows;
 }
 
 async function findByCustomerAndReg(customerId, registrationNo, client = null) {
   const runner = client || db;
+  const norm = String(registrationNo || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!norm) return null;
   const res = await runner.query(
     `SELECT v.*,
             loc.label AS location_label,
@@ -84,10 +90,11 @@ async function findByCustomerAndReg(customerId, registrationNo, client = null) {
      FROM public.vehicles v
      JOIN public.service_locations loc ON v.location_id = loc.id
      WHERE v.customer_id = $1
-       AND UPPER(TRIM(v.registration_no)) = UPPER(TRIM($2))
+       AND v.registration_no IS NOT NULL
+       AND UPPER(REGEXP_REPLACE(TRIM(v.registration_no), '[^A-Za-z0-9]', '', 'g')) = $2
        AND v.deleted_at IS NULL
      LIMIT 1`,
-    [customerId, String(registrationNo || '')]
+    [customerId, norm]
   );
   return res.rows[0] || null;
 }
@@ -96,7 +103,9 @@ async function createVehicle({
   customerId,
   locationId = null,
   defaultLocationId = null,
-  registrationNo,
+  registrationNo = null,
+  platePending = false,
+  verificationStatus = null,
   seaterType = null,
   seater_type = null,
   carModel = null,
@@ -107,6 +116,8 @@ async function createVehicle({
   car_color = null,
   photoUrl = null,
   photo_url = null,
+  verificationNotes = null,
+  legacyRawRegistration = null,
   isActive = true
 }, client = null) {
   const runner = client || db;
@@ -114,10 +125,14 @@ async function createVehicle({
   if (!resolvedLocationId) {
     throw new Error('locationId is mandatory for creating a vehicle.');
   }
-  const cleanReg = String(registrationNo || '').trim().toUpperCase().slice(0, 25);
-  if (!cleanReg) {
-    throw new Error('registrationNo is mandatory for creating a vehicle.');
+  const rawReg = registrationNo === null || registrationNo === undefined ? '' : String(registrationNo).trim().toUpperCase().replace(/\s+/g, ' ').slice(0, 25);
+  const isPending = Boolean(platePending) || verificationStatus === 'pending_registration' || verificationStatus === 'exception_pending' || !rawReg;
+  const effectiveStatus = verificationStatus || (isPending ? 'pending_registration' : 'unverified');
+  const cleanReg = isPending && !rawReg ? null : rawReg;
+  if (!cleanReg && !['pending_registration', 'exception_pending'].includes(effectiveStatus)) {
+    throw new Error('registrationNo is mandatory unless the vehicle is marked pending registration.');
   }
+  const normReg = cleanReg ? cleanReg.replace(/[^A-Z0-9]/g, '') : null;
   const cleanSeater = validateSeaterType(seaterType !== null ? seaterType : seater_type);
   const modelVal = carModel || brandOrModel || carMake || car_make;
   const colorVal = carColor || car_color;
@@ -125,13 +140,18 @@ async function createVehicle({
 
   const res = await runner.query(
     `INSERT INTO public.vehicles (
-       customer_id, location_id, registration_no, seater_type, car_model, car_color, photo_url, is_active
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       customer_id, location_id, registration_no, registration_normalized, verification_status,
+       verification_notes, legacy_raw_registration, seater_type, car_model, car_color, photo_url, is_active
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      RETURNING *`,
     [
       customerId,
       resolvedLocationId,
       cleanReg,
+      normReg,
+      effectiveStatus,
+      verificationNotes ? String(verificationNotes).trim() : null,
+      legacyRawRegistration ? String(legacyRawRegistration).trim() : null,
       cleanSeater,
       modelVal ? String(modelVal).trim() : null,
       colorVal ? String(colorVal).trim() : null,
@@ -146,6 +166,11 @@ async function updateVehicle(id, {
   locationId,
   defaultLocationId,
   registrationNo,
+  platePending,
+  verificationStatus,
+  verificationNotes,
+  verifiedAt,
+  verifiedBy,
   seaterType,
   seater_type,
   carModel,
@@ -168,11 +193,40 @@ async function updateVehicle(id, {
     params.push(effLocId);
     updates.push(`location_id = $${params.length}`);
   }
-  if (registrationNo !== undefined) {
-    const cleanReg = String(registrationNo || '').trim().toUpperCase().slice(0, 25);
-    if (!cleanReg) throw new Error('registrationNo cannot be empty.');
-    params.push(cleanReg);
-    updates.push(`registration_no = $${params.length}`);
+  const allowNullReg = Boolean(platePending) || verificationStatus === 'pending_registration' || verificationStatus === 'exception_pending';
+  if (registrationNo !== undefined || platePending === true) {
+    const rawReg = registrationNo === null || registrationNo === undefined ? '' : String(registrationNo).trim().toUpperCase().replace(/\s+/g, ' ').slice(0, 25);
+    if (!rawReg) {
+      if (!allowNullReg) throw new Error('registrationNo cannot be empty unless marked pending registration.');
+      params.push(null);
+      updates.push(`registration_no = $${params.length}`);
+      params.push(null);
+      updates.push(`registration_normalized = $${params.length}`);
+    } else {
+      params.push(rawReg);
+      updates.push(`registration_no = $${params.length}`);
+      params.push(rawReg.replace(/[^A-Z0-9]/g, ''));
+      updates.push(`registration_normalized = $${params.length}`);
+    }
+  }
+  if (verificationStatus !== undefined) {
+    params.push(String(verificationStatus));
+    updates.push(`verification_status = $${params.length}`);
+  } else if (platePending === true) {
+    params.push('pending_registration');
+    updates.push(`verification_status = $${params.length}`);
+  }
+  if (verificationNotes !== undefined) {
+    params.push(verificationNotes ? String(verificationNotes).trim() : null);
+    updates.push(`verification_notes = $${params.length}`);
+  }
+  if (verifiedAt !== undefined) {
+    params.push(verifiedAt);
+    updates.push(`verified_at = $${params.length}`);
+  }
+  if (verifiedBy !== undefined) {
+    params.push(verifiedBy ? String(verifiedBy).trim() : null);
+    updates.push(`verified_by = $${params.length}`);
   }
   const effSeater = seaterType !== undefined ? seaterType : seater_type;
   if (effSeater !== undefined) {

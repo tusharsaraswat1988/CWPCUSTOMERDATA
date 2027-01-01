@@ -992,8 +992,20 @@ export function CustomerDetailPanel({
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="text-xs font-bold font-mono text-slate-900">
-                                    {v.registration_no || 'Plate Pending'}
+                                    {v.registration_no || 'Number Plate Pending'}
                                   </span>
+                                  {(!v.registration_no || v.verification_status === 'pending_registration') && (
+                                    <StatusBadge label="Number Plate Pending" tone="warning" />
+                                  )}
+                                  {v.verification_status === 'verified' && (
+                                    <StatusBadge label="Verified" tone="success" />
+                                  )}
+                                  {v.verification_status === 'recheck_required' && (
+                                    <StatusBadge label="Recheck Required" tone="warning" />
+                                  )}
+                                  {v.verification_status === 'exception_pending' && (
+                                    <StatusBadge label="Plate Exception Pending" tone="danger" />
+                                  )}
                                   {isPrimary && <StatusBadge label="Primary" tone="success" />}
                                   <StatusBadge
                                     label={v.seater_type === '5_plus_seater' ? '5+ Seater' : '5 Seater'}
@@ -1017,7 +1029,7 @@ export function CustomerDetailPanel({
                                 {canWrite && (
                                   <button
                                     type="button"
-                                    aria-label={`Edit vehicle ${v.registration_no}`}
+                                    aria-label={`Edit vehicle ${v.registration_no || v.car_model || 'pending'}`}
                                     onClick={() => setVehModal({ open: true, editing: v })}
                                     className="cwp-icon-action h-7 w-7 rounded inline-flex items-center justify-center text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
                                   >
@@ -1083,6 +1095,15 @@ export function CustomerDetailPanel({
                               <div className="flex flex-wrap items-center gap-1.5">
                                 {s.site_label && <span className="text-xs font-semibold text-amber-900">{s.site_label} ·</span>}
                                 <span className="text-xs font-bold text-slate-900">{formatSolarPanelsLabel(s)}</span>
+                                {(s.is_estimated || s.verification_status === 'estimated') && (
+                                  <StatusBadge label="Estimated – Verify on Site" tone="warning" />
+                                )}
+                                {s.verification_status === 'verified' && (
+                                  <StatusBadge label="Verified" tone="success" />
+                                )}
+                                {s.verification_status === 'recheck_required' && (
+                                  <StatusBadge label="Recheck Required" tone="warning" />
+                                )}
                                 {s.kw_load && <StatusBadge label={`${s.kw_load} kW`} tone="warning" />}
                                 <StatusBadge label={s.is_active === false ? 'Inactive' : 'Active'} tone={s.is_active === false ? 'danger' : 'success'} />
                               </div>

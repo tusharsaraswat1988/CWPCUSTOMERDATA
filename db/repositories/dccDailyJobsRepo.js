@@ -214,6 +214,7 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
   const res = await runner.query(
     `SELECT dj.*,
             v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
+            v.verification_status AS vehicle_verification_status, v.verified_at AS vehicle_verified_at,
             c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
             CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'label', loc.label) ELSE loc.label END AS location_label,
             CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'addressType', loc.address_type) ELSE loc.address_type END AS address_type,
@@ -285,6 +286,7 @@ async function findById(id, client = null) {
   const res = await runner.query(
     `SELECT dj.*,
             v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
+            v.verification_status AS vehicle_verification_status, v.verified_at AS vehicle_verified_at,
             c.name AS customer_name, c.phone AS customer_phone, c.customer_code,
             loc.label AS location_label, loc.address_text, loc.google_maps_url, loc.parking_details,
             s.name AS staff_name, s.staff_code,

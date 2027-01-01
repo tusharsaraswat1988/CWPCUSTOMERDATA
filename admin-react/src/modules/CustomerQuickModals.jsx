@@ -29,6 +29,8 @@ export function QuickAddVehicleModal({
 }) {
   const [locationId, setLocationId] = useState('');
   const [registrationNo, setRegistrationNo] = useState('');
+  const [platePending, setPlatePending] = useState(false);
+  const [markForRecheck, setMarkForRecheck] = useState(false);
   const [carMake, setCarMake] = useState('');
   const [carModel, setCarModel] = useState('');
   const [seaterType, setSeaterType] = useState('5_seater');
@@ -41,7 +43,11 @@ export function QuickAddVehicleModal({
     setError('');
     if (editingVehicle) {
       setLocationId(editingVehicle.location_id || editingVehicle.locationId || addresses[0]?.id || '');
-      setRegistrationNo(editingVehicle.registration_no || editingVehicle.registrationNo || '');
+      const reg = editingVehicle.registration_no || editingVehicle.registrationNo || '';
+      const isPend = !reg || editingVehicle.verification_status === 'pending_registration';
+      setRegistrationNo(reg);
+      setPlatePending(isPend);
+      setMarkForRecheck(editingVehicle.verification_status === 'recheck_required');
       setCarMake(editingVehicle.car_make || '');
       setCarModel(editingVehicle.car_model || '');
       setSeaterType(editingVehicle.seater_type || '5_seater');
@@ -50,6 +56,8 @@ export function QuickAddVehicleModal({
       const primary = addresses.find((a) => a.is_primary || a.isPrimary) || addresses[0];
       setLocationId(primary?.id || '');
       setRegistrationNo('');
+      setPlatePending(false);
+      setMarkForRecheck(false);
       setCarMake('');
       setCarModel('');
       setSeaterType('5_seater');
@@ -64,9 +72,9 @@ export function QuickAddVehicleModal({
       setError('Select a service location for this vehicle.');
       return;
     }
-    const cleanReg = registrationNo.trim().toUpperCase();
-    if (!cleanReg) {
-      setError('Vehicle registration number is required.');
+    const cleanReg = platePending ? null : registrationNo.trim().toUpperCase();
+    if (!platePending && !cleanReg) {
+      setError('Enter a registration number or tick "Registration number not available yet".');
       return;
     }
     setSaving(true);
@@ -83,6 +91,8 @@ export function QuickAddVehicleModal({
             customerId: customer.id,
             locationId,
             registrationNo: cleanReg,
+            platePending,
+            markForRecheck: Boolean(editingVehicle && markForRecheck),
             carModel: combinedModel || null,
             seaterType,
             carColor: carColor.trim() || null,
@@ -144,13 +154,37 @@ export function QuickAddVehicleModal({
             ))}
           </Select>
         )}
+        <label className="flex items-center gap-2.5 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 cursor-pointer text-xs font-medium text-amber-950">
+          <input
+            type="checkbox"
+            checked={platePending}
+            onChange={(e) => {
+              setPlatePending(e.target.checked);
+              if (e.target.checked) setRegistrationNo('');
+            }}
+            className="w-4 h-4 accent-amber-600"
+          />
+          <span>Registration number not available yet</span>
+        </label>
         <Input
-          label="Registration Number"
-          required
-          placeholder="e.g. UP 32 AB 1234"
+          label={platePending ? 'Registration Number (Pending on-site capture)' : 'Registration Number'}
+          required={!platePending}
+          disabled={platePending}
+          placeholder={platePending ? 'Will be captured by assigned staff on site' : 'e.g. UP 32 AB 1234 or 22 BH 1234 AA'}
           value={registrationNo}
           onChange={(e) => setRegistrationNo(e.target.value)}
         />
+        {editingVehicle && !platePending && (
+          <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={markForRecheck}
+              onChange={(e) => setMarkForRecheck(e.target.checked)}
+              className="w-4 h-4"
+            />
+            <span>Ask assigned staff to re-verify registration plate on next job</span>
+          </label>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Input
             label="Make / Brand"

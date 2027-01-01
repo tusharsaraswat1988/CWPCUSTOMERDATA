@@ -45,10 +45,10 @@ function computeStaffDataVersion(data) {
     workType: data.workType,
     serviceCapabilities: data.serviceCapabilities,
     stopNotices: (data.dccStopNotices || []).map(n=>[n.id,n.dayNumber,n.acknowledged]),
-    dc: (data.dailyCarCleaning || []).map(c => [c.dccJobId || c.vehicleId, c.customerName, c.vehicle, c.active, c.isStopped, c.stoppedReason, c.status, c.completedToday, c.sequenceOrder]),
-    cw: (data.carWashing || []).map(j => [j.jobId || j.id, j.status, j.scheduledDate, j.scheduledTime, j.startedAt, j.completedAt, j.cancellationReason]),
-    sc: (data.solarCleaning || []).map(j => [j.jobId || j.id, j.status, j.scheduledDate, j.scheduledTime, j.startedAt, j.completedAt, j.cancellationReason]),
-    oj: (data.otherJobs || []).map(j => [j.jobId || j.id, j.status, j.scheduledDate, j.scheduledTime, j.notes, j.startedAt, j.completedAt, j.serviceCategoryId, j.seaterType, j.panelCount, j.cancellationReason])
+    dc: (data.dailyCarCleaning || []).map(c => [c.dccJobId || c.vehicleId, c.customerName, c.vehicle, c.vehicleVerificationStatus, c.active, c.isStopped, c.stoppedReason, c.status, c.completedToday, c.sequenceOrder]),
+    cw: (data.carWashing || []).map(j => [j.jobId || j.id, j.status, j.vehicleVerificationStatus, j.scheduledDate, j.scheduledTime, j.startedAt, j.completedAt, j.cancellationReason]),
+    sc: (data.solarCleaning || []).map(j => [j.jobId || j.id, j.status, j.solarVerificationStatus, j.panelCount, j.scheduledDate, j.scheduledTime, j.startedAt, j.completedAt, j.cancellationReason]),
+    oj: (data.otherJobs || []).map(j => [j.jobId || j.id, j.status, j.vehicleVerificationStatus, j.solarVerificationStatus, j.scheduledDate, j.scheduledTime, j.notes, j.startedAt, j.completedAt, j.serviceCategoryId, j.seaterType, j.panelCount, j.cancellationReason])
   });
   return crypto.createHash('md5').update(str).digest('hex').substring(0, 16);
 }
@@ -184,7 +184,10 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       latitude: dj.latitude != null ? parseFloat(dj.latitude) : null,
       longitude: dj.longitude != null ? parseFloat(dj.longitude) : null,
       parkingDetails: dj.parking_details || '',
-      vehicle: dj.registration_no || '',
+      vehicle: dj.registration_no || (dj.car_model ? `${dj.car_model}${dj.car_color ? ` (${dj.car_color})` : ''}` : 'Number Plate Pending'),
+      registrationNo: dj.registration_no || '',
+      vehicleVerificationStatus: dj.vehicle_verification_status || (dj.registration_no ? 'unverified' : 'pending_registration'),
+      vehicleVerifiedAt: dj.vehicle_verified_at || null,
       carMake: dj.car_model || '',
       carModel: dj.brand_or_model || dj.car_model || '',
       carColor: dj.car_color || '',
@@ -192,6 +195,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       vehicles: [{
         id: dj.vehicle_id, vehicleId: dj.vehicle_id,
         registrationNo: dj.registration_no || '',
+        verificationStatus: dj.vehicle_verification_status || (dj.registration_no ? 'unverified' : 'pending_registration'),
         brandOrModel: dj.brand_or_model || dj.car_model || '',
         carMake: dj.car_model || '', carColor: dj.car_color || '',
         seaterType: dj.seater_type || '',
@@ -317,12 +321,20 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       latitude: j.latitude != null ? parseFloat(j.latitude) : null,
       longitude: j.longitude != null ? parseFloat(j.longitude) : null,
       parkingDetails: j.parking_details,
-      vehicle: j.registration_no ? (j.car_model ? `${j.registration_no} (${j.car_model})` : j.registration_no) : '',
+      vehicle: j.registration_no
+        ? (j.car_model ? `${j.registration_no} (${j.car_model})` : j.registration_no)
+        : (j.car_model ? `${j.car_model}${j.car_color ? ` (${j.car_color})` : ''}` : (j.vehicle_id ? 'Number Plate Pending' : '')),
+      registrationNo: j.registration_no || '',
+      vehicleVerificationStatus: j.vehicle_id ? (j.vehicle_verification_status || (j.registration_no ? 'unverified' : 'pending_registration')) : null,
+      vehicleVerifiedAt: j.vehicle_verified_at || null,
       carMake: j.car_model || '',
       carColor: j.car_color || '',
       seaterType: j.seater_type || '',
       vehiclePhotoUrl: j.vehicle_photo_url || '',
       panelCount: j.panel_count || null,
+      solarIsEstimated: Boolean(j.solar_is_estimated),
+      solarVerificationStatus: j.solar_id ? (j.solar_verification_status || 'unverified') : null,
+      solarVerifiedAt: j.solar_verified_at || null,
       serviceType: j.service_name || categoryName,
       serviceId: j.service_id || null,
       vehicleId: j.vehicle_id || null,

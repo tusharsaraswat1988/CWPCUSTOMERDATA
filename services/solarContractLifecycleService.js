@@ -999,12 +999,17 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
       )).rows[0];
 
       const panelCountChecked = Number(inspection.panelCountChecked || 1);
+      const cleanedPanelCount = inspection.cleanedPanelCount != null && inspection.cleanedPanelCount !== ''
+        ? Math.max(0, Number(inspection.cleanedPanelCount))
+        : null;
+      const panelAccessException = inspection.panelAccessException ? String(inspection.panelAccessException).trim() : null;
       const inspRow = (await client.query(
         `INSERT INTO public.solar_inspection_records (
            contract_id, customer_id, asset_id, work_occurrence_id,
-           panel_count_checked, pre_clean_output_kw, post_clean_output_kw,
+           panel_count_checked, cleaned_panel_count, panel_access_exception,
+           pre_clean_output_kw, post_clean_output_kw,
            inverter_status, hotspot_detected, water_used_liters, technician_id, notes
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          RETURNING *`,
         [
           occ.contract_id,
@@ -1012,6 +1017,8 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
           occ.solar_installation_id,
           occ.id,
           panelCountChecked,
+          cleanedPanelCount,
+          panelAccessException,
           inspection.preCleanOutputKw != null ? Number(inspection.preCleanOutputKw) : null,
           inspection.postCleanOutputKw != null ? Number(inspection.postCleanOutputKw) : null,
           inspection.inverterStatus || 'normal',

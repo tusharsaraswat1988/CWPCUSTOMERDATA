@@ -530,12 +530,13 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     }
     if (!usePg) return sendSuccess(res, { visits: [] });
     const r = await db.query(
-      `SELECT wo.id, wo.contract_id, wo.contract_visit_number, wo.scheduled_date, wo.scheduled_time,
+      `SELECT wo.id, wo.contract_id, wo.contract_visit_number, wo.solar_installation_id, wo.scheduled_date, wo.scheduled_time,
               wo.work_status, wo.rescheduled_from_date, wo.reschedule_reason, wo.outcome_notes,
               wo.completed_at,
               c.contract_number, c.panel_count_snapshot,
               cust.name AS customer_name, cust.phone AS customer_phone,
               si.site_label, si.panel_count AS current_panel_count, si.kw_load,
+              si.is_estimated AS solar_is_estimated, si.verification_status AS solar_verification_status, si.verified_at AS solar_verified_at,
               loc.label AS location_label, loc.address_text, loc.google_maps_url
        FROM public.work_occurrences wo
        JOIN public.contracts c ON c.id = wo.contract_id
@@ -549,6 +550,107 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
       [staffId]
     );
     return sendSuccess(res, { visits: r.rows, persistenceMode: 'postgresql' });
+  }
+
+  // --- Staff-Scoped Asset Verification (Vehicle Plate + Solar Panel Count, D-18 zero payroll) ---
+  if (method === 'GET' && subPath === '/me/asset-verifications') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffId || authContext.actor.staffCode;
+    if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    if (!usePg) return sendSuccess(res, { requests: [] });
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(staffId));
+    const stRes = await db.query(
+      isUuid ? `SELECT id FROM public.staff WHERE id = $1::uuid LIMIT 1` : `SELECT id FROM public.staff WHERE UPPER(staff_code) = UPPER($1) LIMIT 1`,
+      [String(staffId)]
+    );
+    const resolvedId = stRes.rows[0]?.id;
+    if (!resolvedId) return sendSuccess(res, { requests: [] });
+    const r = await db.query(
+      `SELECT id, request_number, asset_type, vehicle_id, solar_installation_id,
+              booking_id, service_job_id, dcc_daily_job_id, work_occurrence_id,
+              request_kind, status, old_value_json, proposed_value_json,
+              exception_code, conflict_scope, requires_negotiated_quote,
+              customer_ack_status, review_reason, submitted_at, reviewed_at
+       FROM public.asset_verification_requests
+       WHERE submitted_by_staff_id = $1::uuid
+       ORDER BY created_at DESC
+       LIMIT 100`,
+      [resolvedId]
+    );
+    return sendSuccess(res, { requests: r.rows });
+  }
+
+  if (method === 'POST' && subPath === '/me/asset-verifications/vehicle') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
+    if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req, 10 * 1024 * 1024));
+    const avService = require('../../services/assetVerificationService');
+    const mediaSecurityService = require('../../services/mediaSecurityService');
+    const mediaUploadService = require('../../services/mediaUploadService');
+
+    let evidenceUrl = null;
+    if (body.photoBase64) {
+      const check = mediaSecurityService.validateUploadPayload({ base64: body.photoBase64, mimeType: body.mimeType || 'image/jpeg' }, { allowPdf: false });
+      if (!check.valid) return sendError(res, check.error || 'Invalid plate photo', 400, 'INVALID_IMAGE');
+      evidenceUrl = await mediaUploadService.uploadToCloudinary({ base64: check.dataUri, mimeType: check.mimeType });
+      if (!evidenceUrl) return sendError(res, 'Failed to upload plate photo', 502, 'PHOTO_UPLOAD_FAILED');
+    } else if (body.evidenceUrl && !/^https?:\/\//i.test(String(body.evidenceUrl))) {
+      evidenceUrl = String(body.evidenceUrl);
+    }
+
+    const result = await avService.submitVehicleVerification(db, {
+      staffIdOrCode: staffId,
+      vehicleId: body.vehicleId,
+      dccDailyJobId: body.dccDailyJobId || null,
+      serviceJobId: body.serviceJobId || null,
+      registrationNo: body.registrationNo || null,
+      exceptionCode: body.exceptionCode || null,
+      reason: body.reason || null,
+      evidenceId: body.evidenceId || null,
+      evidenceUrl,
+      idempotencyKey: (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || body.clientMutationId || null,
+    });
+    const statusCode = result.duplicateSameCustomer ? 409 : (result.idempotentReplay ? 200 : 201);
+    return sendSuccess(res, result, statusCode);
+  }
+
+  if (method === 'POST' && subPath === '/me/asset-verifications/solar') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
+    if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req, 10 * 1024 * 1024));
+    const avService = require('../../services/assetVerificationService');
+    const mediaSecurityService = require('../../services/mediaSecurityService');
+    const mediaUploadService = require('../../services/mediaUploadService');
+
+    let evidenceUrl = null;
+    if (body.photoBase64) {
+      const check = mediaSecurityService.validateUploadPayload({ base64: body.photoBase64, mimeType: body.mimeType || 'image/jpeg' }, { allowPdf: false });
+      if (!check.valid) return sendError(res, check.error || 'Invalid solar site photo', 400, 'INVALID_IMAGE');
+      evidenceUrl = await mediaUploadService.uploadToCloudinary({ base64: check.dataUri, mimeType: check.mimeType });
+      if (!evidenceUrl) return sendError(res, 'Failed to upload solar site photo', 502, 'PHOTO_UPLOAD_FAILED');
+    } else if (body.evidenceUrl && !/^https?:\/\//i.test(String(body.evidenceUrl))) {
+      evidenceUrl = String(body.evidenceUrl);
+    }
+
+    const result = await avService.submitSolarVerification(db, {
+      staffIdOrCode: staffId,
+      solarId: body.solarId,
+      serviceJobId: body.serviceJobId || null,
+      workOccurrenceId: body.workOccurrenceId || null,
+      observedPanelCount: body.observedPanelCount,
+      reason: body.reason || null,
+      evidenceId: body.evidenceId || null,
+      evidenceUrl,
+      customerAckStatus: body.customerAckStatus || null,
+      customerAckNotes: body.customerAckNotes || null,
+      idempotencyKey: (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || body.clientMutationId || null,
+    });
+    const statusCode = result.duplicateSameCustomer ? 409 : (result.idempotentReplay ? 200 : 201);
+    return sendSuccess(res, result, statusCode);
   }
 
   const meSolarMatch = subPath.match(/^\/me\/solar-visits\/([^/]+)\/(start|complete|outcome)$/);

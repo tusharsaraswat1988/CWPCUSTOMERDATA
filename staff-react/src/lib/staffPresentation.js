@@ -168,28 +168,28 @@ export function getStaffJobStatusMeta(rawStatus, {
     return { label: pick('Dikkat office ko bata di hai', 'दिक्कत ऑफ़िस को बता दी है', 'Issue reported'), tone: 'warning', icon: 'report_problem' };
   }
   if (s === 'cancelled') {
-    return { label: pick('Kaam cancel ho gaya', 'काम कैंसल हो गया', 'Cancelled'), tone: 'danger', icon: 'cancel' };
+    return { label: pick('Kaam radd — Do Not Clean', 'काम रद्द — साफ न करें', 'Cancelled — Do Not Clean'), tone: 'danger', icon: 'block', pulse: false };
   }
   if (isVerified || s === 'verified') {
-    return { label: pick('Kaam poora — CWP se verified', 'काम पूरा — CWP से सत्यापित', 'Completed & verified by CWP'), tone: 'success', icon: 'verified' };
+    return { label: pick('Kaam poora', 'काम पूरा', 'Completed & verified'), tone: 'success', icon: 'check_circle', pulse: false };
   }
   if (s === 'pending_review') {
-    return { label: pick('CWP ki jaanch baaki hai', 'CWP की जाँच बाकी है', 'Pending CWP review'), tone: 'warning', icon: 'hourglass_top' };
+    return { label: pick('Office ki manzoori baaki', 'ऑफ़िस से मंज़ूरी बाकी', 'Pending office approval'), tone: 'warning', icon: 'hourglass_top', pulse: false };
   }
   if (isDone || s === 'completed') {
-    return { label: pick('Kaam submit ho gaya', 'काम सबमिट हो गया', 'Submitted — review pending'), tone: 'info', icon: 'task_alt' };
+    return { label: pick('Kaam poora', 'काम पूरा', 'Completed'), tone: 'success', icon: 'task_alt', pulse: false };
   }
   if (s === 'in_progress') {
-    return { label: pick('Kaam chal raha hai', 'काम चल रहा है', 'In progress'), tone: 'info', icon: 'play_circle' };
+    return { label: pick('Kaam chal raha hai', 'काम चल रहा है', 'In progress'), tone: 'active', icon: 'play_circle', pulse: true };
   }
   if (s === 'enrolled' || s === 'accepted') {
-    return { label: pick('Kaam accept ho gaya', 'काम स्वीकार हो गया', 'Accepted'), tone: 'info', icon: 'check_circle' };
+    return { label: pick('Kaam mil gaya', 'काम मिल गया', 'Ready to start'), tone: 'teal', icon: 'check_circle', pulse: false };
   }
   if (s === 'assigned') {
-    return { label: pick('Naya kaam mila hai', 'नया काम मिला है', 'New assignment'), tone: 'info', icon: 'notification_important' };
+    return { label: pick('Naya kaam', 'नया काम', 'New job'), tone: 'info', icon: 'fiber_new', pulse: false };
   }
   if (s === 'scheduled') {
-    return { label: pick('Is samay ka kaam hai', 'इस समय का काम है', 'Scheduled'), tone: 'neutral', icon: 'schedule' };
+    return { label: pick('Naya kaam', 'नया काम', 'Scheduled'), tone: 'neutral', icon: 'schedule', pulse: false };
   }
-  return { label: pick('Kaam baaki hai', 'काम बाकी है', 'Pending'), tone: 'warning', icon: 'pending_actions' };
+  return { label: pick('Jaanch baaki', 'जाँच बाकी', 'Pending check'), tone: 'warning', icon: 'pending_actions', pulse: false };
 }

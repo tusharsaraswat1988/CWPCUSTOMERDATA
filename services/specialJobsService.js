@@ -966,6 +966,7 @@ async function enrollSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff 
 }
 
 async function startSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff = false, staffId = null, scope = null, deps = {} } = {}) {
+  const database = deps.db || db;
   const r = deps.repos || repos;
   const rtSvc = deps.realtimeEventService || realtimeEventService;
   const uploadListFn = deps.uploadJobProofPhotoList || mediaUploadService.uploadJobProofPhotoList;
@@ -993,6 +994,54 @@ async function startSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff =
   }
   if (existingJob.status !== 'enrolled') {
     throw createHttpError(`Job must be enrolled before starting (current status: '${existingJob.status}')`, 409, 'INVALID_STATE');
+  }
+
+  // Server-side Asset Verification & Disputed Quote Guard (cannot be bypassed by direct API or stale offline client)
+  if (isStaff && database.isConfigured?.()) {
+    if (existingJob.vehicle_id) {
+      const vSt = String(existingJob.vehicle_verification_status || '').toLowerCase();
+      if (!existingJob.registration_no || ['pending_registration', 'recheck_required'].includes(vSt)) {
+        throw createHttpError(
+          'Vehicle registration must be verified before starting this service job.',
+          409,
+          'ASSET_VERIFICATION_REQUIRED'
+        );
+      }
+    }
+    if (existingJob.solar_id) {
+      const avrRes = await database.query(
+        `SELECT status, customer_ack_status, requires_negotiated_quote
+         FROM public.asset_verification_requests
+         WHERE asset_type = 'solar'
+           AND (service_job_id = $1::uuid OR solar_installation_id = $2::uuid)
+         ORDER BY created_at DESC LIMIT 1`,
+        [String(jobId), String(existingJob.solar_id)]
+      );
+      const latestAvr = avrRes.rows[0] || null;
+      const ackSt = String(latestAvr?.customer_ack_status || '').toLowerCase();
+      const reqSt = String(latestAvr?.status || '').toLowerCase();
+      if (
+        latestAvr &&
+        !['approved', 'corrected_and_approved', 'cancelled'].includes(reqSt) &&
+        (['disputed', 'refused'].includes(ackSt) || latestAvr.requires_negotiated_quote === true)
+      ) {
+        throw createHttpError(
+          'Revised solar quote is disputed/refused or requires negotiated quote approval before starting work.',
+          409,
+          'QUOTE_DISPUTED_HOLD'
+        );
+      }
+      const sSt = String(existingJob.solar_verification_status || '').toLowerCase();
+      const needsSolarVerify = Boolean(existingJob.solar_is_estimated) || ['estimated', 'recheck_required'].includes(sSt);
+      const hasSubmittedForJob = latestAvr && ['pending_review', 'approved', 'corrected_and_approved'].includes(reqSt);
+      if (needsSolarVerify && !hasSubmittedForJob) {
+        throw createHttpError(
+          'Solar panel count must be verified on site before starting this service job.',
+          409,
+          'ASSET_VERIFICATION_REQUIRED'
+        );
+      }
+    }
   }
 
   const assignedStaffForGuard = existingJob.assigned_staff_id || staffId || null;
@@ -1268,6 +1317,23 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
       punchLocationStatus: completePunchLoc.punchStatus
     }, client);
     if (!completedRow) throw createHttpError('Job could not be completed (invalid state)', 409, 'INVALID_STATE');
+
+    // Record visit-specific cleaned panel count & access exception WITHOUT altering installed panel_count
+    if (payload.cleanedPanelCount !== undefined && payload.cleanedPanelCount !== null && payload.cleanedPanelCount !== '') {
+      const cleanedCnt = Math.max(0, parseInt(payload.cleanedPanelCount, 10));
+      if (Number.isFinite(cleanedCnt)) {
+        await client.query(
+          `UPDATE public.service_jobs
+           SET cleaned_panel_count = $2,
+               panel_access_exception = $3,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1`,
+          [jobId, cleanedCnt, payload.panelAccessException ? String(payload.panelAccessException).trim() : null]
+        );
+        completedRow.cleaned_panel_count = cleanedCnt;
+        completedRow.panel_access_exception = payload.panelAccessException ? String(payload.panelAccessException).trim() : null;
+      }
+    }
 
     if (lockedJob.booking_id && r.bookingConsumables && typeof r.bookingConsumables.consumeReservedCredit === 'function') {
       await r.bookingConsumables.consumeReservedCredit(lockedJob.booking_id, lockedJob.service_id, completedAt, client);

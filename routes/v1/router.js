@@ -300,6 +300,16 @@ async function handleApiV1Request(req, res, parsedUrl, { resolveAuthContext, ver
           authContext,
           deps
         });
+      } else if (relPath === '/asset-verifications' || relPath.startsWith('/asset-verifications/')) {
+        handled = await require('./assetVerificationRouter').handleAssetVerificationRoute({
+          method,
+          subPath: relPath.slice('/asset-verifications'.length) || '/',
+          query: parsedUrl.searchParams,
+          req,
+          res,
+          authContext,
+          deps
+        });
       } else if (relPath === '/ai' || relPath.startsWith('/ai/')) {
         handled = await handleAiGovernanceRoute({
           method,

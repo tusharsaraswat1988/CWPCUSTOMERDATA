@@ -1532,37 +1532,34 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null, clien
         const vItem = custData.vehicles[i];
         if (!vItem || typeof vItem !== 'object') continue;
         const rawReg = String(vItem.registration_no ?? vItem.registrationNo ?? vItem.reg ?? '').trim();
-        const isPendingFlag = Boolean(vItem.platePending || vItem.plate_pending) || isPendingPlate(rawReg);
+        const isPendingFlag = Boolean(vItem.platePending || vItem.plate_pending) || isPendingPlate(rawReg) || !rawReg;
         let rawModel = String(vItem.car_model ?? vItem.carModel ?? vItem.brand_or_model ?? vItem.brandOrModel ?? vItem.model ?? '').trim();
-        let reg = isPendingFlag
-          ? (isPendingPlate(rawReg) ? rawReg.toUpperCase().slice(0, 20) : generateNextPendingPlate(seenPlates))
-          : rawReg.toUpperCase().slice(0, 20);
+        let reg = isPendingFlag ? null : rawReg.toUpperCase().slice(0, 20);
         if (!isPendingFlag && rawReg && !rawModel && /[()\-–—]/.test(rawReg)) {
           const parsed = parseVehicleString(rawReg);
           reg = parsed.reg;
           rawModel = parsed.model;
         }
-        if (!reg) continue;
-        const compactPlate = reg.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-        if (seenPlates.has(compactPlate)) {
-          if (isPendingFlag) {
-            reg = generateNextPendingPlate(seenPlates);
-          } else {
+        if (reg) {
+          const compactPlate = reg.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+          if (seenPlates.has(compactPlate)) {
             throw new Error(`Duplicate car registration number '${reg}' is not allowed for the same customer.`);
           }
-        }
-        seenPlates.add(reg.replace(/[^A-Za-z0-9]/g, '').toUpperCase());
-        if (!isPendingFlag && !/^(TEST|SEE03)/i.test(compactPlate) && !/TEST/i.test(compactPlate)) {
-          const formatted = formatIndianGovtPlate(reg);
-          if (!formatted) {
-            throw new Error(`Invalid car registration number '${reg}'. Must follow Indian Govt. norms (e.g. UP 65 AP 5055 or 22 BH 1234 AA).`);
+          seenPlates.add(compactPlate);
+          if (!/^(TEST|SEE03)/i.test(compactPlate) && !/TEST/i.test(compactPlate)) {
+            const formatted = formatIndianGovtPlate(reg);
+            if (!formatted) {
+              throw new Error(`Invalid car registration number '${reg}'. Must follow Indian Govt. norms (e.g. UP 65 AP 5055 or 22 BH 1234 AA).`);
+            }
+            reg = formatted;
           }
-          reg = formatted;
         }
         const veh = await repos.vehicles.createVehicle({
           customerId: customer.id,
           defaultLocationId: primaryLocation?.id || null,
           registrationNo: reg,
+          platePending: isPendingFlag,
+          verificationStatus: isPendingFlag ? 'pending_registration' : 'unverified',
           brandOrModel: rawModel || null,
           vehicleType: vItem.vehicle_type || vItem.vehicleType || 'Car',
           photoUrl: vItem.photo_url || vItem.photoUrl || vItem.photo || (i === 0 ? (custData.photoUrl || custData.photo || null) : null),
@@ -2052,32 +2049,27 @@ async function updateCustomer(custData, adminUser = 'admin') {
       const seenPlates = new Set();
       for (const vItem of incomingRaw) {
         const rawReg = String(vItem.registration_no ?? vItem.registrationNo ?? vItem.reg ?? '').trim();
-        const isPendingFlag = Boolean(vItem.platePending || vItem.plate_pending) || isPendingPlate(rawReg);
+        const isPendingFlag = Boolean(vItem.platePending || vItem.plate_pending) || isPendingPlate(rawReg) || !rawReg;
         let rawModel = String(vItem.car_model ?? vItem.carModel ?? vItem.brand_or_model ?? vItem.brandOrModel ?? vItem.model ?? '').trim();
-        let reg = isPendingFlag
-          ? (isPendingPlate(rawReg) ? rawReg.toUpperCase().slice(0, 20) : generateNextPendingPlate(seenPlates))
-          : rawReg.toUpperCase().slice(0, 20);
+        let reg = isPendingFlag ? null : rawReg.toUpperCase().slice(0, 20);
         if (!isPendingFlag && rawReg && !rawModel && /[()\-–—]/.test(rawReg)) {
           const parsed = parseVehicleString(rawReg);
           reg = parsed.reg;
           rawModel = parsed.model;
         }
-        if (!reg) continue;
-        const compactPlate = reg.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-        if (seenPlates.has(compactPlate)) {
-          if (isPendingFlag) {
-            reg = generateNextPendingPlate(seenPlates);
-          } else {
+        if (reg) {
+          const compactPlate = reg.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+          if (seenPlates.has(compactPlate)) {
             throw new Error(`Duplicate car registration number '${reg}' is not allowed for the same customer.`);
           }
-        }
-        seenPlates.add(reg.replace(/[^A-Za-z0-9]/g, '').toUpperCase());
-        if (!isPendingFlag && !/TEST|SEE03/i.test(compactPlate)) {
-          const formatted = formatIndianGovtPlate(reg);
-          if (!formatted) {
-            throw new Error(`Invalid car registration number '${reg}'. Must follow Indian Govt. norms (e.g. UP 65 AP 5055 or 22 BH 1234 AA).`);
+          seenPlates.add(compactPlate);
+          if (!/TEST|SEE03/i.test(compactPlate)) {
+            const formatted = formatIndianGovtPlate(reg);
+            if (!formatted) {
+              throw new Error(`Invalid car registration number '${reg}'. Must follow Indian Govt. norms (e.g. UP 65 AP 5055 or 22 BH 1234 AA).`);
+            }
+            reg = formatted;
           }
-          reg = formatted;
         }
         const hasExplicitPhoto =
           vItem.photo_url !== undefined ||
@@ -2086,6 +2078,8 @@ async function updateCustomer(custData, adminUser = 'admin') {
         normalizedIncoming.push({
           id: vItem.id || null,
           registrationNo: reg,
+          platePending: isPendingFlag,
+          verificationStatus: isPendingFlag ? 'pending_registration' : undefined,
           brandOrModel: rawModel || null,
           vehicleType: vItem.vehicle_type || vItem.vehicleType || 'Car',
           photoUrl: hasExplicitPhoto ? (vItem.photo_url || vItem.photoUrl || vItem.photo || null) : undefined,

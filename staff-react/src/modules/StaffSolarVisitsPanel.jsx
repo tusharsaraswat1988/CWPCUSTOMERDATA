@@ -8,6 +8,7 @@ import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
 import { useSync } from '../lib/syncEngine';
 import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
+import AssetVerificationModal from '../components/AssetVerificationModal';
 
 /** @typedef {import('../components/ui').PreparedPhoto} PreparedPhoto */
 
@@ -42,6 +43,17 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
   const [postCleanKw, setPostCleanKw] = useState('');
   const [startingVisitId, setStartingVisitId] = useState(null);
   const [submittingComplete, setSubmittingComplete] = useState(false);
+  /** @type {[{open:boolean, target:any}, Function]} */
+  const [solarVerifyState, setSolarVerifyState] = useState({ open: false, target: null });
+  const [verifiedSolarIds, setVerifiedSolarIds] = useState(() => new Set());
+  const [panelAccessException, setPanelAccessException] = useState('');
+
+  function needsSolarVerify(v) {
+    const sid = v?.solar_installation_id;
+    if (!sid || verifiedSolarIds.has(String(sid))) return false;
+    const st = String(v?.solar_verification_status || '').toLowerCase();
+    return Boolean(v?.solar_is_estimated) || st === 'estimated' || st === 'recheck_required';
+  }
 
   /** @type {[any, Function]} */
   const [outcomeTarget, setOutcomeTarget] = useState(null);
@@ -191,6 +203,8 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
         },
         inspection: {
           panelCountChecked: Number(panelsChecked || 1),
+          cleanedPanelCount: Number(panelsChecked || 0),
+          panelAccessException: panelAccessException.trim() || null,
           inverterStatus,
           hotspotDetected,
           preCleanOutputKw: preCleanKw !== '' ? Number(preCleanKw) : null,
@@ -233,6 +247,7 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
       setCompleteTarget(null);
       setProofPhoto(null);
       setProofNotes('');
+      setPanelAccessException('');
       setInverterStatus('normal');
       setHotspotDetected(false);
       setPreCleanKw('');
@@ -251,8 +266,12 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
     }
   }
 
-  async function handleStartVisit(visit) {
+  async function handleStartVisit(visit, { skipVerifyCheck = false } = {}) {
     if (!visit || startingVisitId) return;
+    if (!skipVerifyCheck && needsSolarVerify(visit)) {
+      setSolarVerifyState({ open: true, target: visit });
+      return;
+    }
     const visitId = String(visit.id);
     if (activeOpenJob && String(activeOpenJob.id) !== visitId) {
       toast.warning(t('jobs.closePreviousFirst', { customer: activeOpenJob.customerName }));
@@ -478,9 +497,21 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
                   <strong>{t('solar.scheduled')}</strong> {formatStaffDateDisplay(v.scheduled_date, lang, { compact: true })}
                   {v.scheduled_time ? ` · ${formatStaffTimeDisplay(v.scheduled_time, lang, { includeSeconds: false })}` : ''}
                 </div>
-                <div>
+                <div className="flex flex-wrap items-center gap-1.5">
                   <strong>{t('solar.installedPanels')}</strong> {panelCnt}
                   {v.kw_load ? ` · ${v.kw_load} kW` : ''}
+                  {needsSolarVerify(v) && (
+                    <StatusBadge label={t('av.estimatedSolarBadge')} tone="warning" />
+                  )}
+                  {!['completed', 'cancelled'].includes(v.work_status) && (
+                    <button
+                      type="button"
+                      onClick={() => setSolarVerifyState({ open: true, target: v })}
+                      className="text-[11px] font-medium text-sky-700 hover:underline ml-1"
+                    >
+                      {t('av.editCountBtn')}
+                    </button>
+                  )}
                 </div>
                 {v.address_text && <div><strong>{t('solar.address')}</strong> {v.address_text}</div>}
                 {v.google_maps_url && (
@@ -643,6 +674,12 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
               value={proofNotes}
               onChange={(e) => setProofNotes(e.target.value)}
             />
+            <Input
+              label={lang === 'hi' ? 'अगर कुछ पैनल साफ नहीं हुए तो कारण लिखें' : 'Access Exception (if fewer cleaned than installed)'}
+              placeholder={lang === 'hi' ? 'जैसे 2 पैनल शेड के कारण inaccessible' : 'e.g. 2 panels inaccessible — installed count stays unchanged'}
+              value={panelAccessException}
+              onChange={(e) => setPanelAccessException(e.target.value)}
+            />
           </div>
         </Dialog>
       )}
@@ -766,6 +803,22 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
           </div>
         </Dialog>
       )}
+      <AssetVerificationModal
+        open={solarVerifyState.open}
+        mode="solar_verify"
+        target={solarVerifyState.target}
+        onClose={() => setSolarVerifyState({ open: false, target: null })}
+        onVerified={(res) => {
+          const v = solarVerifyState.target;
+          if (v?.solar_installation_id) {
+            setVerifiedSolarIds((prev) => new Set([...prev, String(v.solar_installation_id)]));
+          }
+          queryClient.invalidateQueries({ queryKey: ['staffSolarVisits'] });
+          if (res?.canProceedWithWork !== false && v && ['assigned', 'rescheduled'].includes(v.work_status)) {
+            handleStartVisit(v, { skipVerifyCheck: true });
+          }
+        }}
+      />
     </div>
   );
 }

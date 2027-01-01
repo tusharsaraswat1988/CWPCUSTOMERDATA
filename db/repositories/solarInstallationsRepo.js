@@ -51,6 +51,9 @@ async function createSolarInstallation({
   customerId,
   locationId,
   panelCount,
+  isEstimated = false,
+  verificationStatus = null,
+  verificationNotes = null,
   kwLoad = null,
   capacityKw = null,
   capacity_kw = null,
@@ -76,16 +79,22 @@ async function createSolarInstallation({
   if (kw !== null && (!Number.isFinite(kw) || kw <= 0)) {
     throw new Error('kwLoad must be greater than 0 when provided.');
   }
+  const effEstimated = Boolean(isEstimated) || verificationStatus === 'estimated';
+  const effStatus = verificationStatus || (effEstimated ? 'estimated' : 'unverified');
 
   const res = await runner.query(
     `INSERT INTO public.solar_installations (
-       customer_id, location_id, panel_count, kw_load, site_label, business_unit_id, city_id, zone_id, notes, is_active
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       customer_id, location_id, panel_count, is_estimated, verification_status, verification_notes,
+       kw_load, site_label, business_unit_id, city_id, zone_id, notes, is_active
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      RETURNING *`,
     [
       customerId,
       locationId,
       panels,
+      effEstimated,
+      effStatus,
+      verificationNotes ? String(verificationNotes).trim() : null,
       kw,
       siteLabel ? String(siteLabel).trim() : null,
       businessUnitId || null,
@@ -101,6 +110,9 @@ async function createSolarInstallation({
 async function updateSolarInstallation(id, {
   locationId,
   panelCount,
+  isEstimated,
+  verificationStatus,
+  verificationNotes,
   kwLoad,
   siteLabel,
   businessUnitId,
@@ -164,6 +176,18 @@ async function updateSolarInstallation(id, {
   if (notes !== undefined) {
     params.push(notes ? String(notes).trim() : null);
     updates.push(`notes = $${params.length}`);
+  }
+  if (isEstimated !== undefined) {
+    params.push(Boolean(isEstimated));
+    updates.push(`is_estimated = $${params.length}`);
+  }
+  if (verificationStatus !== undefined) {
+    params.push(String(verificationStatus));
+    updates.push(`verification_status = $${params.length}`);
+  }
+  if (verificationNotes !== undefined) {
+    params.push(verificationNotes ? String(verificationNotes).trim() : null);
+    updates.push(`verification_notes = $${params.length}`);
   }
   if (isActive !== undefined) {
     params.push(Boolean(isActive));
