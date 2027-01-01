@@ -128,6 +128,8 @@ export function JobBookingAssignmentDialog({
   // Customer search state
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerResults, setCustomerResults] = useState([]);
+  const [recentCustomers, setRecentCustomers] = useState([]);
+  const [loadingRecentCustomers, setLoadingRecentCustomers] = useState(false);
   const [searchingCust, setSearchingCust] = useState(false);
   const [customerSearchError, setCustomerSearchError] = useState('');
 
@@ -295,6 +297,26 @@ export function JobBookingAssignmentDialog({
     initialDccStaffId,
     initialNotes,
   ]);
+
+  // Load recent active customers so the initial Step 1 screen is immediately actionable
+  useEffect(() => {
+    if (!open || isJobMode || customerId) return;
+    const ctrl = new AbortController();
+    setLoadingRecentCustomers(true);
+    restRequest('/api/v1/crm/customers?limit=6&includeSummary=false', { signal: ctrl.signal })
+      .then((res) => {
+        if (!ctrl.signal.aborted) {
+          setRecentCustomers((res?.customers || res?.items || []).filter((c) => c.is_active !== false && !c.is_lead));
+        }
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setRecentCustomers([]);
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingRecentCustomers(false);
+      });
+    return () => ctrl.abort();
+  }, [open, isJobMode, customerId]);
 
   // Customer search (canonical /api/v1/crm/customers server-side search API)
   useEffect(() => {
@@ -1301,26 +1323,71 @@ export function JobBookingAssignmentDialog({
                 ) : null}
               </div>
             ) : null}
+            {/* Compact 3-step flow guide */}
+            {!isJobMode && (
+              <div className="flex items-center gap-2 text-[11px] font-medium text-slate-500 flex-wrap pb-1 border-b border-[var(--cwp-border,#e2e8f0)]">
+                {[
+                  { num: '1', label: 'Customer', done: Boolean(customerId), active: !customerId },
+                  { num: '2', label: 'Asset & service', done: Boolean(assetReady && offeringReady), active: Boolean(customerId && (!assetReady || !offeringReady)) },
+                  { num: '3', label: isNewPackageFlow ? 'Start date & pay' : 'Schedule & staff', done: Boolean(canSubmit), active: Boolean(customerId && assetReady && offeringReady) },
+                ].map((s, i) => (
+                  <React.Fragment key={s.num}>
+                    {i > 0 && <span className="text-slate-300">→</span>}
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full ${
+                        s.done
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : s.active
+                            ? 'bg-blue-50 text-blue-700 font-semibold'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      <span className={`w-4 h-4 rounded-full inline-flex items-center justify-center text-[10px] ${s.done ? 'bg-emerald-600 text-white' : s.active ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-500'}`}>
+                        {s.done ? '✓' : s.num}
+                      </span>
+                      {s.label}
+                    </span>
+                  </React.Fragment>
+                ))}
+              </div>
+            )}
+
             {/* Customer */}
-            <section className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">Customer</h3>
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">Customer</h3>
+                {!isJobMode && !customerId && (
+                  <span className="text-[11px] text-slate-400">Type 2+ characters to search</span>
+                )}
+              </div>
               {!isJobMode && !customerId ? (
-                <div className="space-y-2">
+                <div className="space-y-3">
                   <div className="relative">
                     <AppIcon name="search" size={16} className="absolute left-3 top-2.5 text-slate-400" />
                     <input
                       type="text"
+                      autoFocus
                       value={customerSearch}
                       onChange={(e) => setCustomerSearch(e.target.value)}
                       placeholder="Search name, phone, customer ID, or vehicle registration..."
                       aria-label="Search customer"
-                      className="cwp-field w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
+                      className="cwp-field w-full pl-9 pr-8 py-2.5 text-sm rounded-xl border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)] focus:border-blue-600 focus:ring-2 focus:ring-blue-100 outline-none"
                     />
+                    {customerSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomerSearch('')}
+                        aria-label="Clear search"
+                        className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+                      >
+                        <AppIcon name="close" size={16} />
+                      </button>
+                    )}
                   </div>
                   {searchingCust && (
-                    <div className="text-xs text-slate-500 flex items-center gap-1">
+                    <div className="text-xs text-slate-500 flex items-center gap-1.5 px-1">
                       <AppIcon name="progress_activity" size={13} className="animate-spin" />
-                      Searching...
+                      Searching customers...
                     </div>
                   )}
                   {customerSearchError && (
@@ -1329,39 +1396,68 @@ export function JobBookingAssignmentDialog({
                     </div>
                   )}
                   {!searchingCust && !customerSearchError && customerSearch.trim().length >= 2 && customerResults.length === 0 && (
-                    <div className="text-xs text-slate-500 rounded-lg border border-[var(--cwp-border,#e2e8f0)] bg-[var(--cwp-surface-subtle,#f8fafc)] px-3 py-2">
+                    <div className="text-xs text-slate-500 rounded-xl border border-[var(--cwp-border,#e2e8f0)] bg-[var(--cwp-surface-subtle,#f8fafc)] px-4 py-6 text-center">
                       No matching active customers found for "{customerSearch.trim()}".
                     </div>
                   )}
-                  {customerResults.length > 0 && (
-                    <div className="border border-[var(--cwp-border,#e2e8f0)] rounded-lg divide-y max-h-48 overflow-y-auto">
-                      {customerResults.map((c) => {
-                        const displayName = c.customerName || c.name || c.full_name || 'Unnamed Customer';
-                        const displayPhone = c.phone || c.customerNumber || c.customer_phone || 'No phone';
-                        const displayCode = c.customerCode || c.customer_code || '';
-                        const regs = Array.isArray(c.vehicles)
-                          ? c.vehicles.map((v) => v?.registration_no || v?.registrationNo).filter(Boolean).join(', ')
-                          : '';
-                        return (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() => handleSelectCustomer(c)}
-                            className="w-full text-left px-3 py-2 hover:bg-blue-50/60 flex items-center justify-between gap-2 text-sm"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-medium truncate">{displayName}</div>
-                              <div className="text-xs text-slate-500 truncate">
-                                {[displayPhone, displayCode, regs].filter(Boolean).join(' · ')}
-                              </div>
-                            </div>
-                            {c.is_lead && <StatusBadge label="Lead" tone="warning" />}
-                            {c.is_active === false && <StatusBadge label="Inactive" tone="danger" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                  {(() => {
+                    const isSearchingMode = customerSearch.trim().length >= 2;
+                    const list = isSearchingMode ? customerResults : recentCustomers;
+                    if (isSearchingMode && searchingCust) return null;
+                    if (!isSearchingMode && loadingRecentCustomers) {
+                      return (
+                        <div className="text-xs text-slate-500 flex items-center gap-1.5 px-1">
+                          <AppIcon name="progress_activity" size={13} className="animate-spin" />
+                          Loading recent customers...
+                        </div>
+                      );
+                    }
+                    if (list.length === 0) return null;
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium text-slate-500 px-0.5">
+                          {isSearchingMode ? `Matching customers (${list.length})` : 'Recent customers'}
+                        </div>
+                        <div className="border border-[var(--cwp-border,#e2e8f0)] rounded-xl divide-y divide-[var(--cwp-border,#f1f5f9)] overflow-hidden bg-white max-h-72 overflow-y-auto">
+                          {list.map((c) => {
+                            const displayName = c.customerName || c.name || c.full_name || 'Unnamed Customer';
+                            const displayPhone = c.phone || c.customerNumber || c.customer_phone || 'No phone';
+                            const displayCode = c.customerCode || c.customer_code || '';
+                            const regs = Array.isArray(c.vehicles)
+                              ? c.vehicles.map((v) => v?.registration_no || v?.registrationNo).filter(Boolean).join(', ')
+                              : '';
+                            return (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={() => handleSelectCustomer(c)}
+                                className="w-full text-left px-3.5 py-2.5 hover:bg-blue-50/70 flex items-center justify-between gap-3 text-sm transition group"
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <span className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 text-xs font-semibold inline-flex items-center justify-center shrink-0 group-hover:bg-blue-100 group-hover:text-blue-700">
+                                    {String(displayName).trim().slice(0, 1).toUpperCase() || 'C'}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="font-medium text-slate-900 truncate">{displayName}</div>
+                                    <div className="text-xs text-slate-500 truncate">
+                                      {[displayPhone, displayCode, regs].filter(Boolean).join(' · ')}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {c.is_lead && <StatusBadge label="Lead" tone="warning" />}
+                                  {c.is_active === false && <StatusBadge label="Inactive" tone="danger" />}
+                                  <span className="text-xs font-medium text-blue-600 opacity-0 group-hover:opacity-100 transition">
+                                    Select →
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : (
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--cwp-border,#e2e8f0)] p-3 bg-[var(--cwp-surface-subtle,#f8fafc)]">
@@ -2309,18 +2405,30 @@ export function JobBookingAssignmentDialog({
           {/* Right Summary Sidebar — always pinned & visible */}
           <aside className="w-full lg:w-[290px] shrink-0 max-h-[38vh] lg:max-h-none overflow-y-auto border-t lg:border-t-0 lg:border-l border-[var(--cwp-border,#e2e8f0)] p-4 bg-[var(--cwp-surface-subtle,#f8fafc)] space-y-3.5">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">Summary</h3>
-            <dl className="space-y-2 text-xs">
-              <div><dt className="text-slate-500">Customer</dt><dd className="font-medium text-slate-900">{context?.customer?.name || initialJob?.customer_name || '—'}</dd></div>
-              <div><dt className="text-slate-500">Asset</dt><dd className="font-medium text-slate-900">{isJobMode ? ([initialJob?.registration_no, initialJob?.car_model].filter(Boolean).join(' · ') || 'Job asset') : assetType === 'vehicle' ? (selectedVehicle ? `${selectedVehicle.brand_or_model || 'Vehicle'} — ${selectedVehicle.registration_no || 'Plate pending'}` : '—') : (selectedSolar ? `${selectedSolar.site_label || 'Solar'} (${formatSolarPanelsLabel(selectedSolar)})` : '—')}</dd></div>
-              <div><dt className="text-slate-500">Type</dt><dd className="font-medium text-slate-900">{commercialLabel}</dd></div>
-              <div><dt className="text-slate-500">Offering</dt><dd className="font-medium text-slate-900">{offeringSummaryLabel}</dd></div>
-              {checkoutBaseAmount > 0 && (
-                <div><dt className="text-slate-500">Amount</dt><dd className="font-semibold text-slate-900 tabular-nums">{formatCurrency(checkoutBaseAmount)}</dd></div>
-              )}
-              <div><dt className="text-slate-500">Location</dt><dd className="font-medium text-slate-900">{isJobMode ? (initialJob?.address_snapshot?.addressText || initialJob?.address_text || 'Booked address') : (selectedLocation ? `${selectedLocation.label || 'Address'}` : '—')}</dd></div>
-              <div><dt className="text-slate-500">{isNewPackageFlow ? 'Start Date' : 'Date & Time'}</dt><dd className="font-medium text-slate-900">{formatIstDateDisplay(scheduledDate)}{needsSlotAndStaffPicker && scheduledTime ? ` · ${formatIstTime(scheduledTime, { includeSeconds: false })}` : ''}</dd></div>
-              <div><dt className="text-slate-500">Staff</dt><dd className="font-medium text-slate-900">{isNewPackageFlow && packageHasDcc ? (dccStaffOptions.find((s) => String(s.id) === String(assignedDccStaffId))?.name || 'Route Planning') : (selectedStaff?.name || (mode === 'reschedule_job' ? (initialJob?.assigned_staff_name || 'Unchanged') : 'Unassigned'))}</dd></div>
-            </dl>
+            {!customerId && !isJobMode ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white/80 p-3.5 text-xs text-slate-600 space-y-1.5">
+                <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                  <AppIcon name="person_search" size={15} className="text-blue-600" />
+                  Start by selecting a customer
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-500">
+                  Once selected, their vehicles, solar sites, active plans, prices, service address &amp; time slots appear automatically.
+                </p>
+              </div>
+            ) : (
+              <dl className="space-y-2 text-xs">
+                <div><dt className="text-slate-500">Customer</dt><dd className="font-medium text-slate-900">{context?.customer?.name || initialJob?.customer_name || '—'}</dd></div>
+                <div><dt className="text-slate-500">Asset</dt><dd className="font-medium text-slate-900">{isJobMode ? ([initialJob?.registration_no, initialJob?.car_model].filter(Boolean).join(' · ') || 'Job asset') : assetType === 'vehicle' ? (selectedVehicle ? `${selectedVehicle.brand_or_model || 'Vehicle'} — ${selectedVehicle.registration_no || 'Plate pending'}` : '—') : (selectedSolar ? `${selectedSolar.site_label || 'Solar'} (${formatSolarPanelsLabel(selectedSolar)})` : '—')}</dd></div>
+                <div><dt className="text-slate-500">Type</dt><dd className="font-medium text-slate-900">{commercialLabel}</dd></div>
+                <div><dt className="text-slate-500">Offering</dt><dd className="font-medium text-slate-900">{offeringSummaryLabel}</dd></div>
+                {checkoutBaseAmount > 0 && (
+                  <div><dt className="text-slate-500">Amount</dt><dd className="font-semibold text-slate-900 tabular-nums">{formatCurrency(checkoutBaseAmount)}</dd></div>
+                )}
+                <div><dt className="text-slate-500">Location</dt><dd className="font-medium text-slate-900">{isJobMode ? (initialJob?.address_snapshot?.addressText || initialJob?.address_text || 'Booked address') : (selectedLocation ? `${selectedLocation.label || 'Address'}` : '—')}</dd></div>
+                <div><dt className="text-slate-500">{isNewPackageFlow ? 'Start Date' : 'Date & Time'}</dt><dd className="font-medium text-slate-900">{formatIstDateDisplay(scheduledDate)}{needsSlotAndStaffPicker && scheduledTime ? ` · ${formatIstTime(scheduledTime, { includeSeconds: false })}` : ''}</dd></div>
+                <div><dt className="text-slate-500">Staff</dt><dd className="font-medium text-slate-900">{isNewPackageFlow && packageHasDcc ? (dccStaffOptions.find((s) => String(s.id) === String(assignedDccStaffId))?.name || 'Route Planning') : (selectedStaff?.name || (mode === 'reschedule_job' ? (initialJob?.assigned_staff_name || 'Unchanged') : 'Unassigned'))}</dd></div>
+              </dl>
+            )}
 
             <div className="border-t border-[var(--cwp-border,#e2e8f0)] pt-3 space-y-1.5 text-xs">
               {[
