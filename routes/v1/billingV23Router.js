@@ -1379,6 +1379,29 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
     return sendSuccess(res, out.body, out.statusCode);
   }
 
+  const seriesDraftMatch = subPath.match(/^\/series\/([^/]+)\/(edit-draft|discard-draft)$/);
+  if (method === 'POST' && seriesDraftMatch) {
+    orgScopeService.assertPermission(scope, 'finance.series.manage');
+    const seriesId = decodeURIComponent(seriesDraftMatch[1]);
+    const action = seriesDraftMatch[2];
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const idempotencyKey = requireIdempotencyKey(req, body);
+    const out = await db.withTransaction(async (client) => runWithDbIdempotency(client, {
+      operation: action === 'edit-draft' ? 'edit_billing_series_draft' : 'discard_billing_series_draft',
+      scopeId: seriesId, idempotencyKey, payload: { seriesId, ...body }, statusCode: 200,
+      handler: () => action === 'edit-draft'
+        ? seriesSvc.updateDraftSeries(client, {
+            seriesId, expectedUpdatedAt: body.expectedUpdatedAt, financialYear: body.financialYear,
+            prefix: body.prefix, startingSerial: body.startingSerial, paddingWidth: body.paddingWidth,
+            maxSerial: body.maxSerial, actor: actorName, scope,
+          })
+        : seriesSvc.discardDraftSeries(client, {
+            seriesId, expectedUpdatedAt: body.expectedUpdatedAt, reason: body.reason, actor: actorName, scope,
+          }),
+    }));
+    return sendSuccess(res, out.body, out.statusCode);
+  }
+
   const seriesActMatch = subPath.match(/^\/series\/([^/]+)\/activate$/);
   if (method === 'POST' && seriesActMatch) {
     orgScopeService.assertPermission(scope, 'finance.series.manage');
@@ -1397,9 +1420,9 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
         operation: 'activate_billing_series',
         scopeId: seriesId,
         idempotencyKey,
-        payload: { seriesId },
+        payload: body.expectedUpdatedAt ? { seriesId, expectedUpdatedAt: body.expectedUpdatedAt } : { seriesId },
         statusCode: 200,
-        handler: () => seriesSvc.activateSeries(client, { seriesId, actor: actorName, scope }),
+        handler: () => seriesSvc.activateSeries(client, { seriesId, actor: actorName, scope, expectedUpdatedAt: body.expectedUpdatedAt || null }),
       });
     });
     return sendSuccess(res, out.body, out.statusCode);

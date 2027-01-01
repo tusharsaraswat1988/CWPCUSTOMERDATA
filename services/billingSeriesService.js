@@ -10,6 +10,7 @@
 const defaultDb = require('../db');
 const defaultRepos = require('../db/repositories');
 const operationalCalendarService = require('./operationalCalendarService');
+const orgScopeService = require('./orgScopeService');
 
 const BU_SCOPED_SERIES_TYPES = Object.freeze([
   'standard_service_bill',
@@ -232,35 +233,8 @@ function createBillingSeriesService({ db = defaultDb, repos = defaultRepos } = {
     });
   }
 
-  async function createSeries(client, {
-    docType,
-    scopeType: rawScopeType = null,
-    scopeId,
-    financialYear,
-    prefix,
-    startingSerial,
-    paddingWidth = 0,
-    maxSerial = null,
-    actor = 'admin',
-    scope = null,
-  }) {
-    if (!ALL_SERIES_DOC_TYPES.includes(docType)) {
-      throw makeSeriesError(`Invalid docType '${docType}'`, 400, 'INVALID_SERIES_CONFIG');
-    }
-    assertSeriesManageRole(scope, docType);
-
-    const expectedScopeType = getScopeTypeForDocType(docType);
-    if (rawScopeType && rawScopeType !== expectedScopeType) {
-      throw makeSeriesError(
-        `docType '${docType}' requires scopeType '${expectedScopeType}'`,
-        400,
-        'INVALID_SERIES_CONFIG'
-      );
-    }
-    if (!scopeId) {
-      throw makeSeriesError('scopeId is required', 400, 'INVALID_SERIES_CONFIG');
-    }
-    getFyEndDate(financialYear); // validates YYYY-YY format
+  function validateSeriesValues({ docType, financialYear, prefix, startingSerial, paddingWidth, maxSerial }) {
+    getFyEndDate(financialYear);
 
     const cleanPrefix = String(prefix || '').trim();
     if (!cleanPrefix || cleanPrefix.length > 30) {
@@ -291,6 +265,41 @@ function createBillingSeriesService({ db = defaultDb, repos = defaultRepos } = {
         );
       }
     }
+
+    return { cleanPrefix, startNum, pad, maxNum, firstPreview, nextPreview };
+  }
+
+  async function createSeries(client, {
+    docType,
+    scopeType: rawScopeType = null,
+    scopeId,
+    financialYear,
+    prefix,
+    startingSerial,
+    paddingWidth = 0,
+    maxSerial = null,
+    actor = 'admin',
+    scope = null,
+  }) {
+    if (!ALL_SERIES_DOC_TYPES.includes(docType)) {
+      throw makeSeriesError(`Invalid docType '${docType}'`, 400, 'INVALID_SERIES_CONFIG');
+    }
+    assertSeriesManageRole(scope, docType);
+
+    const expectedScopeType = getScopeTypeForDocType(docType);
+    if (rawScopeType && rawScopeType !== expectedScopeType) {
+      throw makeSeriesError(
+        `docType '${docType}' requires scopeType '${expectedScopeType}'`,
+        400,
+        'INVALID_SERIES_CONFIG'
+      );
+    }
+    if (!scopeId) {
+      throw makeSeriesError('scopeId is required', 400, 'INVALID_SERIES_CONFIG');
+    }
+    const { cleanPrefix, startNum, pad, maxNum, firstPreview, nextPreview } = validateSeriesValues({
+      docType, financialYear, prefix, startingSerial, paddingWidth, maxSerial,
+    });
 
     if (expectedScopeType === 'business_unit') {
       const buRes = await client.query(`SELECT id FROM public.business_units WHERE id = $1 LIMIT 1`, [scopeId]);
@@ -337,11 +346,91 @@ function createBillingSeriesService({ db = defaultDb, repos = defaultRepos } = {
     };
   }
 
+  function assertDraftVersion(target, expectedUpdatedAt) {
+    if (!expectedUpdatedAt || !Number.isFinite(Date.parse(expectedUpdatedAt))) {
+      throw makeSeriesError('Refresh the draft before making changes.', 400, 'SERIES_VERSION_REQUIRED');
+    }
+    if (new Date(target.updated_at).getTime() !== Date.parse(expectedUpdatedAt)) {
+      throw makeSeriesError('This draft changed. Refresh and review the latest numbering details.', 409, 'SERIES_DRAFT_STALE');
+    }
+  }
+
+  async function lockUnusedDraft(client, { seriesId, scope, expectedUpdatedAt }) {
+    const target = (await client.query(
+      'SELECT * FROM public.billing_number_series WHERE id = $1 FOR UPDATE', [seriesId]
+    )).rows[0];
+    if (!target) throw makeSeriesError('Billing series not found', 404, 'NOT_FOUND');
+    assertSeriesManageRole(scope, target.doc_type);
+    if (scope && target.scope_type === 'business_unit') {
+      orgScopeService.assertBusinessUnitAccess(scope, target.scope_id);
+    }
+    if (target.status !== 'draft' || target.activated_at || target.first_issued_at || target.last_issued_seq !== null) {
+      throw makeSeriesError('Only unused, never-activated drafts can be edited or discarded.', 409, 'INVALID_SERIES_STATE');
+    }
+    assertDraftVersion(target, expectedUpdatedAt);
+    const linked = await client.query(
+      'SELECT id FROM public.billing_documents WHERE series_id = $1 LIMIT 1', [seriesId]
+    );
+    if (linked.rows.length) {
+      throw makeSeriesError('A document already references this series; it cannot be edited or discarded.', 409, 'SERIES_HAS_DOCUMENTS');
+    }
+    return target;
+  }
+
+  async function updateDraftSeries(client, {
+    seriesId, expectedUpdatedAt, financialYear, prefix, startingSerial,
+    paddingWidth, maxSerial = null, actor = 'admin', scope = null,
+  }) {
+    const target = await lockUnusedDraft(client, { seriesId, scope, expectedUpdatedAt });
+    const { cleanPrefix, startNum, pad, maxNum, firstPreview, nextPreview } = validateSeriesValues({
+      docType: target.doc_type, financialYear, prefix, startingSerial, paddingWidth, maxSerial,
+    });
+    await validateNoOverlap(client, {
+      docType: target.doc_type, scopeType: target.scope_type, scopeId: target.scope_id,
+      financialYear, prefix: cleanPrefix, startingSerial: startNum, maxSerial: maxNum, excludeSeriesId: seriesId,
+    });
+    const series = (await client.query(
+      `UPDATE public.billing_number_series SET financial_year = $2, prefix = $3,
+        starting_serial = $4, padding_width = $5, max_serial = $6,
+        updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND status = 'draft' RETURNING *`,
+      [seriesId, financialYear, cleanPrefix, startNum, pad, maxNum]
+    )).rows[0];
+    if (repos?.auditLogs?.logChange) await repos.auditLogs.logChange({
+      entityType: 'billing_number_series', entityId: seriesId, action: 'BILLING_SERIES_DRAFT_UPDATED',
+      changedBy: actor, beforeState: target, afterState: series,
+    }, client);
+    return { series, firstGeneratedPreview: firstPreview, nextGeneratedPreview: nextPreview };
+  }
+
+  async function discardDraftSeries(client, {
+    seriesId, expectedUpdatedAt, reason, actor = 'admin', scope = null,
+  }) {
+    const target = await lockUnusedDraft(client, { seriesId, scope, expectedUpdatedAt });
+    const cleanReason = String(reason || '').trim();
+    if (!cleanReason || cleanReason.length > 500) {
+      throw makeSeriesError('Enter a discard reason (1–500 characters).', 400, 'VALIDATION_ERROR');
+    }
+    // Existing terminal status preserves audit history without adding a schema
+    // migration. A never-activated, unlinked superseded draft is a discarded draft.
+    const series = (await client.query(
+      `UPDATE public.billing_number_series SET status = 'superseded',
+        superseded_reason = $2, closed_by = $3, closed_at = CURRENT_TIMESTAMP,
+        updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND status = 'draft' RETURNING *`,
+      [seriesId, 'Draft discarded: ' + cleanReason, actor]
+    )).rows[0];
+    if (repos?.auditLogs?.logChange) await repos.auditLogs.logChange({
+      entityType: 'billing_number_series', entityId: seriesId, action: 'BILLING_SERIES_DRAFT_DISCARDED',
+      changedBy: actor, beforeState: target, afterState: series,
+    }, client);
+    return { series };
+  }
+
   async function activateSeries(client, {
     seriesId,
     actor = 'admin',
     scope = null,
     asOfDate = null,
+    expectedUpdatedAt = null,
   }) {
     const targetRes = await client.query(
       `SELECT * FROM public.billing_number_series WHERE id = $1 FOR UPDATE`,
@@ -358,6 +447,7 @@ function createBillingSeriesService({ db = defaultDb, repos = defaultRepos } = {
       throw makeSeriesError(`Cannot activate series in status '${target.status}'`, 409, 'INVALID_SERIES_STATE');
     }
 
+    if (expectedUpdatedAt) assertDraftVersion(target, expectedUpdatedAt);
     const todayIst = asOfDate || operationalCalendarService.formatIstDate();
     const fyEnd = getFyEndDate(target.financial_year);
     if (todayIst > fyEnd) {
@@ -787,6 +877,8 @@ function createBillingSeriesService({ db = defaultDb, repos = defaultRepos } = {
     isStatutoryDocType,
     listSeries,
     createSeries,
+    updateDraftSeries,
+    discardDraftSeries,
     activateSeries,
     supersedeSeries: supersedeSeriesSafe,
     closeFySeries,
