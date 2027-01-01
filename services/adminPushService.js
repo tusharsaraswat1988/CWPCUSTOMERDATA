@@ -6,6 +6,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const webpush = require('web-push');
 const db = require('../db');
 
@@ -14,10 +15,21 @@ const LOCAL_VAPID_PATH = path.join(__dirname, '..', 'scratch', 'vapid-keys.json'
 let initialized = false;
 let initPromise = null;
 let vapidKeys = null;
+let vapidSource = null;
+let vapidSubject = null;
 const memorySubscriptions = new Map();
 
 function isDbConfigured() {
   return Boolean(process.env.DATABASE_URL || process.env.DATABASE_URL_UNPOOLED);
+}
+
+function fingerprintPublicKey(publicKey) {
+  if (!publicKey || typeof publicKey !== 'string') return null;
+  return crypto.createHash('sha256').update(publicKey.trim()).digest('hex').slice(0, 16);
+}
+
+function isValidVapidSubject(subject) {
+  return typeof subject === 'string' && /^(mailto:.+@.+\..+|https:\/\/.+)/i.test(subject.trim());
 }
 
 async function ensureSchema() {
@@ -35,54 +47,98 @@ async function ensureSchema() {
   }
 }
 
-async function loadOrGenerateVapidKeys() {
-  if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
+async function persistVapidKeysIfAbsent(keys) {
+  // Never overwrite existing DB VAPID keys (prevents multi-replica key rotation races).
+  await db.query(
+    `INSERT INTO admin_push_config (config_key, config_value)
+     VALUES ('vapid_public_key', $1), ('vapid_private_key', $2)
+     ON CONFLICT (config_key) DO NOTHING`,
+    [keys.publicKey, keys.privateKey]
+  );
+  const verify = await db.query(
+    `SELECT config_key, config_value FROM admin_push_config WHERE config_key IN ('vapid_public_key', 'vapid_private_key')`
+  );
+  const map = new Map((verify.rows || []).map((r) => [r.config_key, r.config_value]));
+  if (map.get('vapid_public_key') && map.get('vapid_private_key')) {
     return {
-      publicKey: process.env.VAPID_PUBLIC_KEY.trim(),
-      privateKey: process.env.VAPID_PRIVATE_KEY.trim()
+      publicKey: String(map.get('vapid_public_key')).trim(),
+      privateKey: String(map.get('vapid_private_key')).trim(),
     };
+  }
+  return keys;
+}
+
+async function loadOrGenerateVapidKeys() {
+  const envPub = (process.env.VAPID_PUBLIC_KEY || '').trim();
+  const envPriv = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  if (envPub && envPriv) {
+    return {
+      keys: { publicKey: envPub, privateKey: envPriv },
+      source: 'env',
+    };
+  }
+  if ((envPub && !envPriv) || (!envPub && envPriv)) {
+    throw new Error('Incomplete VAPID environment configuration: both VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must be set together.');
   }
 
   if (isDbConfigured()) {
+    // Do NOT swallow transient DB errors into generating new VAPID keys (causes silent rotation!).
+    const res = await db.query(
+      `SELECT config_key, config_value FROM admin_push_config WHERE config_key IN ('vapid_public_key', 'vapid_private_key')`
+    );
+    const map = new Map((res.rows || []).map((r) => [r.config_key, r.config_value]));
+    const dbPub = map.get('vapid_public_key');
+    const dbPriv = map.get('vapid_private_key');
+    if (dbPub && dbPriv) {
+      return {
+        keys: { publicKey: String(dbPub).trim(), privateKey: String(dbPriv).trim() },
+        source: 'db',
+      };
+    }
+    if ((dbPub && !dbPriv) || (!dbPub && dbPriv)) {
+      throw new Error('Corrupt VAPID configuration in admin_push_config: missing public or private key.');
+    }
+
+    // Seed from existing local file if present, otherwise generate ONCE atomically via DO NOTHING + re-read.
+    let candidate = null;
     try {
-      const res = await db.query(
-        `SELECT config_key, config_value FROM admin_push_config WHERE config_key IN ('vapid_public_key', 'vapid_private_key')`
-      );
-      const map = new Map((res.rows || []).map(r => [r.config_key, r.config_value]));
-      if (map.get('vapid_public_key') && map.get('vapid_private_key')) {
-        return {
-          publicKey: map.get('vapid_public_key'),
-          privateKey: map.get('vapid_private_key')
-        };
+      if (fs.existsSync(LOCAL_VAPID_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(LOCAL_VAPID_PATH, 'utf8'));
+        if (parsed.publicKey && parsed.privateKey) {
+          candidate = { publicKey: String(parsed.publicKey).trim(), privateKey: String(parsed.privateKey).trim() };
+        }
       }
     } catch (_) {}
+
+    if (!candidate) {
+      candidate = webpush.generateVAPIDKeys();
+    }
+    const persisted = await persistVapidKeysIfAbsent(candidate);
+    return {
+      keys: persisted,
+      source: 'db',
+    };
   }
 
-  // Fallback local file when DB is unavailable
+  // Fallback local file when DB is unavailable (offline dev / unit tests)
   try {
     if (fs.existsSync(LOCAL_VAPID_PATH)) {
       const parsed = JSON.parse(fs.readFileSync(LOCAL_VAPID_PATH, 'utf8'));
-      if (parsed.publicKey && parsed.privateKey) return parsed;
+      if (parsed.publicKey && parsed.privateKey) {
+        return {
+          keys: { publicKey: String(parsed.publicKey).trim(), privateKey: String(parsed.privateKey).trim() },
+          source: 'local_file',
+        };
+      }
     }
   } catch (_) {}
 
   const generated = webpush.generateVAPIDKeys();
-  if (isDbConfigured()) {
-    try {
-      await db.query(
-        `INSERT INTO admin_push_config (config_key, config_value)
-         VALUES ('vapid_public_key', $1), ('vapid_private_key', $2)
-         ON CONFLICT (config_key) DO UPDATE SET config_value = EXCLUDED.config_value, updated_at = NOW()`,
-        [generated.publicKey, generated.privateKey]
-      );
-    } catch (_) {}
-  } else {
-    try {
-      fs.mkdirSync(path.dirname(LOCAL_VAPID_PATH), { recursive: true });
-      fs.writeFileSync(LOCAL_VAPID_PATH, JSON.stringify(generated, null, 2), 'utf8');
-    } catch (_) {}
-  }
-  return generated;
+  try {
+    fs.mkdirSync(path.dirname(LOCAL_VAPID_PATH), { recursive: true });
+    fs.writeFileSync(LOCAL_VAPID_PATH, JSON.stringify(generated, null, 2), 'utf8');
+  } catch (_) {}
+  return { keys: generated, source: 'generated_local' };
 }
 
 async function init() {
@@ -90,11 +146,19 @@ async function init() {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    await ensureSchema();
-    vapidKeys = await loadOrGenerateVapidKeys();
-    const subject = process.env.VAPID_SUBJECT || 'mailto:admin@cwpdetailers.com';
-    webpush.setVapidDetails(subject, vapidKeys.publicKey, vapidKeys.privateKey);
-    initialized = true;
+    try {
+      await ensureSchema();
+      const loaded = await loadOrGenerateVapidKeys();
+      vapidKeys = loaded.keys;
+      vapidSource = loaded.source;
+      vapidSubject = (process.env.VAPID_SUBJECT || 'mailto:admin@cwpdetailers.com').trim();
+      webpush.setVapidDetails(vapidSubject, vapidKeys.publicKey, vapidKeys.privateKey);
+      initialized = true;
+    } catch (err) {
+      // Allow retry on next call instead of permanently caching a rejected initPromise
+      initPromise = null;
+      throw err;
+    }
   })();
 
   return initPromise;
@@ -103,6 +167,18 @@ async function init() {
 async function getPublicKey() {
   await init();
   return vapidKeys.publicKey;
+}
+
+async function getVapidStatus() {
+  await init();
+  return {
+    configured: Boolean(vapidKeys?.publicKey && vapidKeys?.privateKey),
+    publicKey: vapidKeys.publicKey,
+    publicKeyFingerprint: fingerprintPublicKey(vapidKeys.publicKey),
+    source: vapidSource,
+    subjectConfigured: Boolean(process.env.VAPID_SUBJECT && process.env.VAPID_SUBJECT.trim()),
+    subjectValid: isValidVapidSubject(vapidSubject),
+  };
 }
 
 async function subscribe(subscription, meta = {}) {
@@ -312,6 +388,8 @@ async function sendPushToAllAdmins(eventType, data = {}) {
 module.exports = {
   init,
   getPublicKey,
+  getVapidStatus,
+  fingerprintPublicKey,
   subscribe,
   unsubscribe,
   listActiveSubscriptions,

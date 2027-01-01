@@ -7,14 +7,17 @@ import '@fontsource/inter/700.css';
 import './styles/tokens.css';
 import App from './App';
 
-// Ensure any legacy root-scoped Service Worker cannot serve stale Admin HTML/assets
+// Ensure only legacy root-scoped Service Workers cannot serve stale Admin HTML/assets.
+// Preserve both /admin (Admin Push SW) and /staff (Staff PWA SW) registrations!
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   navigator.serviceWorker
     .getRegistrations()
     .then((registrations) => {
       for (const reg of registrations) {
         const scopePath = new URL(reg.scope).pathname;
-        if (!scopePath.startsWith('/staff')) {
+        const isAdminScope = scopePath === '/admin' || scopePath === '/admin/' || scopePath.startsWith('/admin/');
+        const isStaffScope = scopePath === '/staff' || scopePath === '/staff/' || scopePath.startsWith('/staff/');
+        if (!isAdminScope && !isStaffScope) {
           reg.unregister().catch(() => {});
         }
       }

@@ -97,6 +97,12 @@ function createAiOwnerSecurityService(db = defaultDb) {
               "UPDATE public.ai_owner_push_dispatches SET status = 'cancelled', claim_token = NULL, last_error = 'emergency_lockdown', updated_at = clock_timestamp() WHERE status IN ('pending', 'failed', 'claimed')",
               []
             ),
+            pushTests: await safeExecIfTableExists(
+              client,
+              'ai_owner_push_tests',
+              "UPDATE public.ai_owner_push_tests SET status = 'cancelled', claim_token = NULL, error_code = 'emergency_lockdown', error_message = 'emergency_lockdown', updated_at = clock_timestamp() WHERE status IN ('queued', 'sending', 'failed')",
+              []
+            ),
             pendingBatches: await safeExecIfTableExists(
               client,
               'ai_action_batches',

@@ -281,13 +281,22 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
   }
 
   // P2 — Owner-Specific Push Approval Devices (bound to immutable owner UUID)
+  if (method === 'GET' && subPath === '/devices/vapid-config') {
+    try {
+      const adminPush = require('../../services/adminPushService');
+      const status = await adminPush.getVapidStatus();
+      return sendSuccess(res, status);
+    } catch (err) {
+      return sendError(res, err?.message || 'VAPID public key configuration unavailable', 503, 'VAPID_CONFIG_UNAVAILABLE');
+    }
+  }
   if (method === 'GET' && subPath === '/devices') {
     try {
       const pushSvc = require('../../services/aiOwnerPushService');
       const result = await pushSvc.listDevices(db, authContext.actor.adminId);
       return sendSuccess(res, { ...result, enabled: pushSvc.isEnabled() });
     } catch (err) {
-      if (err?.code === '42P01') return sendSuccess(res, { enabled: false, devices: [], migrationPending: true });
+      if (err?.code === '42P01') return sendSuccess(res, { enabled: false, devices: [], vapid: { configured: false }, migrationPending: true });
       return sendError(res, 'Owner devices unavailable', 503, 'OWNER_DEVICES_UNAVAILABLE');
     }
   }
@@ -299,7 +308,14 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
       const pushSvc = require('../../services/aiOwnerPushService');
       const body = await readJsonBody(req, 8192);
       const enriched = { ...body, userAgent: req.headers['user-agent'] || '' };
-      return sendSuccess(res, subPath.endsWith('/start') ? await pushSvc.beginDeviceEnrollment(db, authContext, enriched) : await pushSvc.finishDeviceEnrollment(db, authContext, enriched));
+      if (subPath.endsWith('/start')) {
+        return sendSuccess(res, await pushSvc.beginDeviceEnrollment(db, authContext, enriched));
+      }
+      const result = await pushSvc.finishDeviceEnrollment(db, authContext, enriched);
+      if (result.redispatchedPendingApprovals > 0 && pushSvc.isEnabled()) {
+        pushSvc.dispatchPending(db, {}).catch(() => {});
+      }
+      return sendSuccess(res, result);
     } catch (err) {
       return sendError(res, err?.message || 'Device enrollment denied', err?.statusCode || 403, err?.code || 'DEVICE_ENROLL_DENIED');
     }
@@ -311,6 +327,44 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
       return sendSuccess(res, await require('../../services/aiOwnerPushService').revokeAllDevices(db, authContext.actor.adminId));
     } catch (err) {
       return sendError(res, err?.message || 'Unable to revoke devices', err?.statusCode || 403, err?.code || 'DEVICE_REVOKE_DENIED');
+    }
+  }
+  const deviceTest = subPath.match(/^\/devices\/([^/]+)\/test$/);
+  if (method === 'POST' && deviceTest && UUID.test(deviceTest[1])) {
+    try {
+      const body = await readJsonBody(req, 2048);
+      if (!authContext.token || body.confirm !== true) throw Error('Confirmation required');
+      const pushSvc = require('../../services/aiOwnerPushService');
+      const queued = await pushSvc.queueTestNotification(db, authContext.actor.adminId, deviceTest[1]);
+      // Trigger immediate best-effort dispatch; status endpoint & worker track durable completion
+      const dispatch = await pushSvc.dispatchPendingTests(db, { testId: queued.test.id }).catch((err) => ({
+        accepted: 0,
+        failed: 1,
+        error: err?.message || 'dispatch_error',
+      }));
+      const latest = await pushSvc.getTestStatus(db, authContext.actor.adminId, queued.test.id).catch(() => queued);
+      return sendSuccess(res, { ...latest, dispatch });
+    } catch (err) {
+      return sendError(res, err?.message || 'Unable to send test notification', err?.statusCode || 403, err?.code || 'DEVICE_TEST_DENIED');
+    }
+  }
+  const testStatusMatch = subPath.match(/^\/devices\/tests\/([^/]+)$/);
+  if (method === 'GET' && testStatusMatch && UUID.test(testStatusMatch[1])) {
+    try {
+      return sendSuccess(res, await require('../../services/aiOwnerPushService').getTestStatus(db, authContext.actor.adminId, testStatusMatch[1]));
+    } catch (err) {
+      return sendError(res, err?.message || 'Notification test not found', err?.statusCode || 404, err?.code || 'TEST_NOT_FOUND');
+    }
+  }
+  const testAckMatch = subPath.match(/^\/devices\/tests\/([^/]+)\/ack$/);
+  if (method === 'POST' && testAckMatch && UUID.test(testAckMatch[1])) {
+    try {
+      const body = await readJsonBody(req, 2048);
+      if (!authContext.token) throw Error('Owner session required');
+      const methodHint = body.method === 'notification_open' ? 'notification_open' : 'owner_confirmed';
+      return sendSuccess(res, await require('../../services/aiOwnerPushService').acknowledgeTestNotification(db, authContext.actor.adminId, testAckMatch[1], methodHint));
+    } catch (err) {
+      return sendError(res, err?.message || 'Unable to acknowledge notification test', err?.statusCode || 403, err?.code || 'TEST_ACK_DENIED');
     }
   }
   const deviceRevoke = subPath.match(/^\/devices\/([^/]+)\/revoke$/);

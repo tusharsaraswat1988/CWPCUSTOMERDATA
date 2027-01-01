@@ -184,3 +184,104 @@ Because trusted-session activation requires a fresh independent WebAuthn passkey
 
 **`DEV-VERIFIED` (HOLD for production flag enablement pending owner authorization & physical Android/iOS device acceptance).**
 Zero unresolved critical or high-severity software security defects remain in the codebase; production (`ep-still-block-bifdmum1`) remains untouched.
+
+---
+
+## 15. Owner Push Notification Incident & Remediation (2027-01-01)
+
+### 15.1 Original Production Incident
+
+On **2027-01-01**, after deploying security release `a7800c4` (migrations `121` & `122`) to live production (`CWP DETAILERS PROD` / `Cwpdetailers`, `https://cwpdetailers.in`, Neon `ep-still-block-bifdmum1`):
+
+- Owner opened CWP Admin → **AI Intelligence → Owner Security → Owner Approval Devices** on physical Android phone.
+- Completed **Register This Device** with successful fingerprint/passkey verification.
+- No notification permission prompt appeared (permission was already granted).
+- ChatGPT MCP created pending approval proposal `53cd4042-583c-4d45-b1bc-959eacc7dc90` (test-only; must **not** be executed).
+- No notification arrived on the phone.
+
+### 15.2 Confirmed Production Evidence
+
+- Operation ID: `53cd4042-583c-4d45-b1bc-959eacc7dc90` (`pending_approval`)
+- Device registration: `registration_verified = true` at `2027-01-01T07:20:38.534Z`
+- Push attempt: `2027-01-01T07:23:29.585Z` to host `fcm.googleapis.com`
+- Provider response: **HTTP `410 Gone`** (`Received unexpected response code`)
+- Dispatch status: `cancelled`, attempt count: `1`
+- Device revoked: `2027-01-01T07:23:29.731Z`, reason: `push_subscription_gone`
+
+### 15.3 Root Cause Analysis (Confirmed Defects vs Hypotheses)
+
+**Confirmed Codebase Root Cause (Primary):**
+- **`admin-react/src/main.jsx` (introduced in commit `c08bf12`):** On **every** Admin Portal load/navigation, the startup cleanup script called `navigator.serviceWorker.getRegistrations()` and executed `reg.unregister()` for every service worker whose scope did **not** start with `/staff`. That actively unregistered `/admin` (`admin-sw.js`) — invalidating the browser's push subscription bound to that service worker registration! On Android Chrome/FCM, unregistering the owning service worker causes FCM to reject the endpoint with **HTTP `410 Gone`** shortly afterward.
+
+**Confirmed Secondary Structural Defects:**
+1. **`admin-react/index.html`:** Missing `<link rel="manifest" href="/admin/manifest.json">`.
+2. **`services/adminPushService.js`:** Swallowed transient DB read errors and fell back to `webpush.generateVAPIDKeys()`, and persisted keys with `ON CONFLICT DO UPDATE` (multi-replica key overwrite hazard).
+3. **`admin-react/src/modules/ai/AiOwnerDevicesCard.jsx`:** Called `pushManager.subscribe()` directly without resolving existing registration, validating `getSubscription()`, comparing `applicationServerKey`, checking `expirationTime`, or distinguishing `Notification.permission === 'default'` vs `'denied'`. Also displayed a green **Active** badge based solely on passkey verification with zero delivery test or repair action.
+4. **`services/aiOwnerPushService.js`:** No dedicated owner-only test notification (zero business mutation), no provider acceptance vs device acknowledgment split, no HTTP `401/403` vs `429 Retry-After` vs `404/410` classification (`401/403` previously retried as transient failure), and no explicit recovery workflow.
+
+**Disproved / Unconfirmed Hypotheses:**
+- **Passkey verification failure:** Disproved (`registration_verified = true`).
+- **SSRF block on FCM:** Disproved (`fcm.googleapis.com` is in exact allowlist and received the outbound HTTPS request).
+- **Live production VAPID env configuration:** Cannot be directly read without owner authorization (production remains read-only/untouched); must be verified on Railway (`Cwpdetailers`) during deployment via the new non-secret `publicKeyFingerprint` readout.
+
+### 15.4 Changes Implemented
+
+1. **Service Worker Preservation & Test Handling:**
+   - `admin-react/src/main.jsx`: Unregisters only legacy root-scoped workers; preserves both `/admin` and `/staff` registrations.
+   - `admin-react/index.html`: Added `<link rel="manifest" href="/admin/manifest.json">`.
+   - `admin-sw.js`: Added `sanitizeAdminUrl()`, `OWNER_APPROVAL_TEST` push handling, `ADMIN_PUSH_TEST_RECEIVED` / `ADMIN_PUSH_TEST_CLICKED` postMessage pings, and safe navigation back to Owner Security.
+2. **VAPID Hardening (Safe Fingerprints Only):**
+   - `services/adminPushService.js`: Fails fast on incomplete env pair or transient DB errors (never silently regenerates keys), switched DB persistence to `ON CONFLICT (config_key) DO NOTHING` + re-read, and added `getVapidStatus()` returning safe 16-char SHA-256 `publicKeyFingerprint`, `source`, and subject validity (never exposes private key).
+3. **Migration `123` (Additive, Migrations `121` & `122` Frozen):**
+   - `migrations/123_ai_owner_push_lifecycle_and_tests.sql` (checksum `14a5bb93f16a...`, applied & idempotency-verified on DB-DEV `ep-weathered-frost-bi6gwflo`).
+   - Adds `vapid_key_fingerprint`, `subscription_expires_at`, `browser_platform`, `last_http_status`, `last_error_code`, `last_test_id`, `last_test_at`, `last_test_status`, `last_acknowledged_at`, `replaces_device_id`, `replaced_by_device_id` on `ai_owner_approval_devices`.
+   - Adds `error_code` on `ai_owner_push_dispatches`.
+   - Creates `ai_owner_push_tests` for durable, owner-only test notifications & acknowledgments (zero business mutation).
+4. **Push Error Classification, Recovery & Test Notification Backend:**
+   - `services/aiOwnerPushService.js`: `classifyPushError()` (`2xx`, `404/410` expired/revoke device, `401/403` VAPID auth error without blaming/revoking device, `429` with `Retry-After` bounded backoff, `5xx`/network exponential backoff), `computeDeviceStatus()`, `queueTestNotification()` (10/hr rate limit), `getTestStatus()`, `acknowledgeTestNotification()`, `dispatchPendingTests()` (durable `SKIP LOCKED` claims), safe device replacement without duplicates (preserves sibling active devices, never reactivates expired/rejected/completed approvals, re-queues still-valid `pending_approval` ops).
+   - `services/aiOwnerSecurityService.js`: Emergency lockdown also cancels queued/sending/failed `ai_owner_push_tests`.
+   - `routes/v1/aiGovernanceRouter.js`: Added `GET /devices/vapid-config`, `POST /devices/:id/test`, `GET /devices/tests/:id`, `POST /devices/tests/:id/ack`, and post-enroll pending approval dispatch.
+5. **15-Step Browser Registration & Mobile-First Recovery UX:**
+   - `admin-react/src/modules/ai/pushRegistration.js`: Secure context → API check → permission check (`default`-only prompt, clear `denied` error) → resolve/wait active `/admin-sw.js` → fetch canonical VAPID config → validate `applicationServerKey` byte equality & `expirationTime` → unsubscribe stale/mismatched/forced-fresh → subscribe with `userVisibleOnly: true` → bind exact subscription to passkey challenge → verify → persist → send initial test → return separated passkey vs delivery state.
+   - `admin-react/src/modules/ai/AiOwnerDevicesCard.jsx`: Compact mobile-first card showing platform, endpoint host, browser permission, server VAPID fingerprint, device state (`Not Registered`, `Verification Required`, `Registered — Delivery Not Tested`, `Notification Test Pending`, `Ready`, `Notifications Blocked`, `Subscription Expired`, `Delivery Failed`, `Revoked`), **Repair Device**, **Send Test Notification**, **Confirm Received**, **Re-register**, **Revoke Device**, and blocked-permission Chrome guidance.
+
+### 15.5 Security Controls Preserved
+
+All P0–P6 controls remain intact: fresh WebAuthn passkey enrollment bound to exact subscription digest, cross-owner endpoint rejection, immutable `owner_id` UUID binding, SSRF exact allowlist + DNS private-IP check, OAuth grant binding, mandatory `sessionHash`, emergency lockdown cascading across `ai_owner_push_tests`, rate limiting, generic lock-screen payloads, and feature flags. Notification clicks never directly approve or execute any action.
+
+### 15.6 Changed Files & Release Manifest
+
+- `migrations/123_ai_owner_push_lifecycle_and_tests.sql` (new)
+- `admin-react/src/main.jsx`
+- `admin-react/index.html`
+- `admin-sw.js`
+- `services/adminPushService.js`
+- `services/aiOwnerPushService.js`
+- `services/aiOwnerSecurityService.js`
+- `routes/v1/aiGovernanceRouter.js`
+- `admin-react/src/modules/ai/pushRegistration.js` (new)
+- `admin-react/src/modules/ai/AiOwnerDevicesCard.jsx`
+- `tests/test_ai_owner_push_lifecycle.js` (new, wired into `npm run test:ai`)
+- `tests/test_ai_owner_devices_ui.cjs` (new)
+- `package.json`
+- `public/admin-react/*` (rebuilt via `npm run build:admin`)
+- `docs/reports/CWP_MCP_OWNER_SECURITY_P0_P6_IMPLEMENTATION_REPORT.md`
+- `CWP_IMPLEMENTATION_CHANGELOG.md`
+
+### 15.7 Verification Results
+
+- `node tests/test_ai_owner_push_lifecycle.js --db-dev`: **PASS** (Cases 1–24 including live DB-DEV `ep-weathered-frost-bi6gwflo` concurrency race, HTTP 410/403 isolation, cross-owner denial, replacement, test/ack lifecycle, lockdown).
+- `node tests/test_ai_security_closure.js`: **PASS**.
+- `node tests/test_ai_security_p0_p5.js`: **PASS**.
+- `npm run test:ai`: **PASS**.
+- `npm run build:admin`: **PASS** (`AiProductIntelligencePage` + `AiMobileApprovalPage` built cleanly).
+- `node tests/test_ai_owner_devices_ui.cjs` (Playwright Chromium): **PASS** (`320px`, `360px`, `390px`, `768px`, `1280px` — 0px overflow, 0 page errors, interactive Test/Ack/Repair/Blocked states verified).
+- `git diff --check`: **PASS**.
+- **Physical Android Delivery Acceptance:** **PENDING OWNER** (must be performed on the owner's physical phone after deploying to `CWP DETAILERS PROD` / `Cwpdetailers` and applying migration `123`).
+
+### 15.8 Production Deployment & Physical Android Checklist
+
+1. Authorize git commit/push and deploy to **`CWP DETAILERS PROD` / `Cwpdetailers` (`https://cwpdetailers.in`)** — do **not** touch `outstanding-mindfulness` (`cwpdata.up.railway.app`).
+2. Apply `migrations/123_ai_owner_push_lifecycle_and_tests.sql` against production unpooled DB URL (owner-authorized).
+3. Verify `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` consistency across replicas using the safe 16-char fingerprint shown in Owner Approval Devices.
+4. On the owner's physical Android phone: open CWP Admin → **AI Intelligence → Owner Security → Owner Approval Devices** → **Repair Device** (or **Register This Device**) → complete fingerprint/passkey → **Send Test Notification** → verify background notification arrives → open it / tap **Confirm Received** → verify status becomes **Ready** → run a fresh safe MCP approval test (**do not execute** `53cd4042-583c-4d45-b1bc-959eacc7dc90`).

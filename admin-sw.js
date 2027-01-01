@@ -3,6 +3,7 @@
  * Scope: /admin
  * Handles Web Push notifications & announcements even when the browser/app is closed.
  * Does NOT cache /admin HTML or /api/* responses so live operations data is never stale.
+ * Security: notification click NEVER directly approves or executes any action.
  */
 
 self.addEventListener('install', (event) => {
@@ -12,6 +13,15 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
+
+function sanitizeAdminUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return '/admin';
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('/admin') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return '/admin';
+  }
+  return trimmed;
+}
 
 // Handle incoming Web Push messages from server
 self.addEventListener('push', (event) => {
@@ -27,6 +37,8 @@ self.addEventListener('push', (event) => {
     };
   }
 
+  const eventType = String(data.eventType || '');
+  const isOwnerTest = eventType === 'OWNER_APPROVAL_TEST';
   const title = data.title || 'CWP Admin Update';
   const options = {
     body: data.body || 'New activity in CWP Admin.',
@@ -34,32 +46,74 @@ self.addEventListener('push', (event) => {
     badge: data.badge || '/icons/icon-96x96.png',
     tag: data.tag || 'cwp-admin-alert',
     renotify: true,
-    requireInteraction: Boolean(data.urgent),
+    requireInteraction: Boolean(data.urgent || data.requireInteraction),
     vibrate: data.urgent ? [200, 100, 200, 100, 200] : [180, 80, 180],
     timestamp: data.timestamp ? Date.parse(data.timestamp) || Date.now() : Date.now(),
     data: {
-      url: data.url || '/admin',
+      url: sanitizeAdminUrl(data.url),
       tab: data.tab || '',
       recordId: data.recordId || '',
-      eventType: data.eventType || ''
+      eventType,
+      testId: data.testId || '',
+      deviceId: data.deviceId || ''
     }
   };
 
-  event.waitUntil(self.registration.showNotification(title, options));
+  const tasks = [self.registration.showNotification(title, options)];
+
+  // Notify open Admin tabs when a security notification test arrives (non-sensitive ping)
+  if (isOwnerTest && data.testId) {
+    tasks.push(
+      self.clients
+        .matchAll({ type: 'window', includeUncontrolled: true })
+        .then((clientList) => {
+          for (const client of clientList) {
+            if (client.url.includes('/admin')) {
+              client.postMessage({
+                type: 'ADMIN_PUSH_TEST_RECEIVED',
+                testId: String(data.testId),
+                deviceId: String(data.deviceId || '')
+              });
+            }
+          }
+        })
+        .catch(() => {})
+    );
+  }
+
+  event.waitUntil(Promise.all(tasks));
 });
 
-// Open or focus /admin (or dedicated /admin/approve/:id) when the user taps the notification
+// Open or focus /admin (or dedicated /admin/approve/:id or Owner Security test ack view)
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const payloadData = (event.notification && event.notification.data) || {};
-  const rawUrl = typeof payloadData.url === 'string' ? payloadData.url : '/admin';
-  // Same-origin safety guard: never navigate externally from a push notification
-  const targetUrl = rawUrl.startsWith('/admin') && !rawUrl.startsWith('//') ? rawUrl : '/admin';
+  const targetUrl = sanitizeAdminUrl(payloadData.url);
   const targetTab = payloadData.tab || '';
-  const isOwnerApproval = payloadData.eventType === 'OWNER_APPROVAL_REQUIRED' && targetUrl.startsWith('/admin/approve/');
+  const eventType = String(payloadData.eventType || '');
+  const isOwnerApproval = eventType === 'OWNER_APPROVAL_REQUIRED' && targetUrl.startsWith('/admin/approve/');
+  const isOwnerTest = eventType === 'OWNER_APPROVAL_TEST';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      if (isOwnerTest) {
+        for (const client of clientList) {
+          if (client.url.includes('/admin') && 'navigate' in client && 'focus' in client) {
+            client.postMessage({
+              type: 'ADMIN_PUSH_TEST_CLICKED',
+              testId: payloadData.testId || '',
+              deviceId: payloadData.deviceId || '',
+              url: targetUrl
+            });
+            return client.navigate(targetUrl).then((navClient) => (navClient || client).focus()).catch(() => client.focus());
+          }
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return undefined;
+      }
+
       if (!isOwnerApproval) {
         for (const client of clientList) {
           if (client.url.includes('/admin') && 'focus' in client) {
@@ -76,6 +130,7 @@ self.addEventListener('notificationclick', (event) => {
       if (self.clients.openWindow) {
         return self.clients.openWindow(targetUrl);
       }
+      return undefined;
     })
   );
 });

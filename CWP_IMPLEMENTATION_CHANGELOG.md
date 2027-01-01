@@ -1,5 +1,18 @@
 # CWP Implementation Changelog — Product Architecture V2 & Engineering Audit
 
+## 0F. CWP MCP Owner Push Notification Failure, Subscription Lifecycle & Device Registration Remediation (01 January 2027)
+
+**Scope:** Investigated and resolved the HTTP `410 Gone` (`push_subscription_gone`) production incident for proposal `53cd4042-583c-4d45-b1bc-959eacc7dc90`. Confirmed primary root cause in `admin-react/src/main.jsx` (commit `c08bf12`) where Admin Portal startup unregistered every non-`/staff` service worker, wiping out `/admin` (`admin-sw.js`) and invalidating FCM subscriptions on page load.
+
+- **Root Cause & SW/VAPID Hardening:** Preserved `/admin` and `/staff` SW scopes in `admin-react/src/main.jsx`; linked `/admin/manifest.json` in `admin-react/index.html`; updated `admin-sw.js` with `OWNER_APPROVAL_TEST` handling and safe same-origin navigation; hardened `services/adminPushService.js` (`DO NOTHING` + re-read, fail-fast on DB/env error, safe `getVapidStatus()` fingerprint readout).
+- **Migration 123 (DB-DEV Verified):** Added `migrations/123_ai_owner_push_lifecycle_and_tests.sql` (checksum `14a5bb93f16a...`, migrations `121` & `122` frozen) adding device lifecycle/test diagnostic columns, `error_code` on `ai_owner_push_dispatches`, and `ai_owner_push_tests` for zero-mutation owner test notifications.
+- **Recovery & Test Notification Backend:** Updated `services/aiOwnerPushService.js`, `services/aiOwnerSecurityService.js`, and `routes/v1/aiGovernanceRouter.js` with HTTP `2xx`/`404`/`410`/`401`/`403`/`429 Retry-After`/`5xx` classification, owner-only test notification (`POST /devices/:id/test`, `GET /devices/tests/:id`, `POST /devices/tests/:id/ack`, `GET /devices/vapid-config`), verified replacement without duplicates, and safe redispatch of still-valid `pending_approval` ops.
+- **15-Step Registration & Recovery UI:** Added `admin-react/src/modules/ai/pushRegistration.js` and updated `admin-react/src/modules/ai/AiOwnerDevicesCard.jsx` to separate passkey verification from delivery readiness, validate existing subscription key/expiry, and expose **Repair Device**, **Send Test Notification**, **Confirm Received**, and blocked-permission guidance.
+- **Verification:** Added `tests/test_ai_owner_push_lifecycle.js` (wired into `npm run test:ai`) and `tests/test_ai_owner_devices_ui.cjs` (Playwright `320px`–`1280px` 0 overflow). Rebuilt `public/admin-react/*`. Physical Android acceptance remains **pending owner** after deployment to `CWP DETAILERS PROD` / `Cwpdetailers`.
+- **Report:** Section 15 of `docs/reports/CWP_MCP_OWNER_SECURITY_P0_P6_IMPLEMENTATION_REPORT.md`.
+
+---
+
 ## 0E. CWP MCP Owner Security, Trusted Sessions, Mobile Approval & Batch Approvals (P0–P6 + Independent Closure — 01 January 2027)
 
 **Scope:** Complete P0–P6 security & authorization hardening PLUS independent security closure (Tasks 1–9) across MCP Gateway, OAuth, WebAuthn Owner Passkey Approvals, Trusted Sessions, Owner-Specific Push Notifications, Batch Approvals, and Owner Security Command Centre. Backed exclusively by DB-DEV (`ep-weathered-frost-bi6gwflo`).
