@@ -99,6 +99,18 @@ function computeHammingDistance(hexA, hexB) {
   return dist;
 }
 
+/** Resolve evidence tenancy from the authoritative, server-side customer record. */
+async function resolveEvidenceBusinessUnitId(customerId, r = repos, client = null) {
+  if (!customerId) {
+    throw createEvidenceError('Evidence target has no customer owner.', 409, 'EVIDENCE_CUSTOMER_REQUIRED');
+  }
+  const customer = await r.customers.findById(customerId, client);
+  if (!customer || !customer.business_unit_id) {
+    throw createEvidenceError('Evidence target has no business unit. Please contact an administrator.', 409, 'EVIDENCE_BUSINESS_UNIT_REQUIRED');
+  }
+  return String(customer.business_unit_id);
+}
+
 /**
  * Resolves and authorizes the target for a capture session request.
  */
@@ -157,7 +169,7 @@ async function resolveAuthorizedTarget({ staff, targetType, targetId, evidenceTy
       solarId: null,
       serviceId: null,
       locationId: vehicle.location_id || activeStop?.location_id || null,
-      businessUnitId: vehicle.business_unit_id || existingDaily?.business_unit_id || null,
+      businessUnitId: await resolveEvidenceBusinessUnitId(vehicle.customer_id, r),
       stage: 'complete',
     };
   }
@@ -189,7 +201,7 @@ async function resolveAuthorizedTarget({ staff, targetType, targetId, evidenceTy
       solarId: job.solar_id || null,
       serviceId: job.service_id || null,
       locationId: job.location_id || null,
-      businessUnitId: job.business_unit_id || null,
+      businessUnitId: await resolveEvidenceBusinessUnitId(job.customer_id, r),
       stage: evidenceType === 'job_before' ? 'start' : 'complete',
     };
   }
@@ -221,7 +233,7 @@ async function resolveAuthorizedTarget({ staff, targetType, targetId, evidenceTy
     solarId: occ.solar_asset_id || occ.solar_id || null,
     serviceId: occ.service_id || null,
     locationId: occ.location_id || null,
-    businessUnitId: occ.business_unit_id || null,
+    businessUnitId: await resolveEvidenceBusinessUnitId(occ.customer_id, r),
     stage: 'complete',
   };
 }
@@ -697,6 +709,11 @@ async function recordEvidence({
   client = null,
 } = {}) {
   const executor = client || db;
+  // Re-resolve within the evidence write transaction; never persist a null or foreign scope.
+  const canonicalBusinessUnitId = await resolveEvidenceBusinessUnitId(customerId, repos, client);
+  if (businessUnitId != null && String(businessUnitId) !== canonicalBusinessUnitId) {
+    throw createEvidenceError('Evidence business unit does not match the customer owner.', 403, 'EVIDENCE_BUSINESS_UNIT_MISMATCH');
+  }
   const combinedFlags = [
     ...(Array.isArray(gpsEvaluation?.flags) ? gpsEvaluation.flags : []),
     ...(Array.isArray(duplicateResult?.flags) ? duplicateResult.flags : []),
@@ -741,7 +758,7 @@ async function recordEvidence({
       vehicleId || null,
       solarId || null,
       serviceId || null,
-      businessUnitId || null,
+      canonicalBusinessUnitId,
       evidenceType,
       storageProvider,
       storageRef,
@@ -871,6 +888,7 @@ module.exports = {
   computeHammingDistance,
   inspectEvidenceImage,
   inspectEvidenceImageAsync,
+  resolveEvidenceBusinessUnitId,
   issueCaptureSession,
   validateCaptureSession,
   consumeCaptureSession,

@@ -1,0 +1,12 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { classifyEvidenceGps }=require('../services/biReportingService');
+const policy={geofenceRadiusMeters:100,maxGpsAccuracyAcceptedMeters:150};
+const outside={geofence_result:'outside_geofence',gps_distance_meters:499,geofence_radius_meters:100,gps_accuracy_meters:100,fraud_flags:['outside_geofence']};
+test('missing reference is not a location violation',()=>assert.equal(classifyEvidenceGps({geofence_result:'no_reference_location',gps_distance_meters:null},policy).classification,'insufficient_evidence'));
+test('real outside-geofence distance with usable accuracy is classified',()=>assert.equal(classifyEvidenceGps(outside,policy).classification,'confirmed_policy_violation'));
+test('stale or poor accuracy cannot be a confirmed outside violation',()=>{for(const f of ['stale_gps','poor_gps_accuracy','missing_gps_timestamp'])assert.equal(classifyEvidenceGps({...outside,fraud_flags:[f]},policy).classification,'insufficient_evidence')});
+test('accuracy overlap does not confirm violation',()=>assert.equal(classifyEvidenceGps({...outside,gps_distance_meters:130,gps_accuracy_meters:40},policy).classification,'suspicious_activity'));
+test('null distance cannot confirm violation even with false outside flag',()=>assert.equal(classifyEvidenceGps({...outside,gps_distance_meters:null},policy).classification,'insufficient_evidence'));
+test('GPS within geofence and successful checks stays clear',()=>assert.equal(classifyEvidenceGps({geofence_result:'within_geofence',verification_status:'checks_passed'},policy),null));

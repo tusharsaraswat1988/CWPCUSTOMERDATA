@@ -181,6 +181,8 @@ async function recordDailyCleanWithPhoto({
     }
   }
 
+  const evidenceBusinessUnitId = await evidenceSecurityService.resolveEvidenceBusinessUnitId(vehicle.customer_id, r);
+
   // Enforce server-issued single-use capture session for non-admin staff submissions.
   // Controlled offline live-camera submissions (with valid clientMutationId & sane clientCapturedAt)
   // are accepted for operational continuity and explicitly flagged for admin review.
@@ -209,6 +211,10 @@ async function recordDailyCleanWithPhoto({
     }
   }
 
+  if (validatedSession && String(validatedSession.business_unit_id || '') !== evidenceBusinessUnitId) {
+    throw createHttpError('Capture session business unit does not match the customer. Take a fresh photo.', 403, 'CAPTURE_SESSION_BUSINESS_UNIT_MISMATCH');
+  }
+
   // Validate magic bytes, dimensions, server-side hashes & detect exact/near duplicates before upload
   // Note: Client-supplied perceptualHash / imageWidth / imageHeight are strictly ignored.
   let validatedPhoto = null;
@@ -224,7 +230,7 @@ async function recordDailyCleanWithPhoto({
       duplicateCheck = await evidenceSecurityService.detectDuplicates({
         sha256Hash: serverImageAnalysis.strippedSha256,
         perceptualHash: serverImageAnalysis.serverPerceptualHash,
-        businessUnitId: vehicle.business_unit_id || existingDaily?.business_unit_id || null,
+        businessUnitId: evidenceBusinessUnitId,
         targetType: 'dcc_job',
         targetId: String(vehicle.id),
         customerId: vehicle.customer_id || null,
@@ -284,7 +290,7 @@ async function recordDailyCleanWithPhoto({
         ? await evidenceSecurityService.detectDuplicates({
             sha256Hash: canonicalHash,
             perceptualHash: serverImageAnalysis?.serverPerceptualHash || null,
-            businessUnitId: vehicle.business_unit_id || existingDaily?.business_unit_id || null,
+            businessUnitId: evidenceBusinessUnitId,
             targetType: 'dcc_job',
             targetId: String(vehicle.id),
             customerId: vehicle.customer_id || null,
@@ -308,7 +314,7 @@ async function recordDailyCleanWithPhoto({
         staffId: staff.id,
         customerId: vehicle.customer_id || null,
         vehicleId: vehicle.id,
-        businessUnitId: vehicle.business_unit_id || existingDaily?.business_unit_id || null,
+        businessUnitId: evidenceBusinessUnitId,
         evidenceType: expectedEvidenceType,
         storageProvider,
         storageRef: uploadedPhotoUrl,

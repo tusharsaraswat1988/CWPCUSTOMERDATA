@@ -50,6 +50,37 @@ function optText(value, label, max = 120) {
   return s;
 }
 
+// Only an actual, validly measured outside-geofence evidence record is a confirmed DCC violation.
+// The boolean on dcc_daily_jobs also becomes false when reference coordinates are missing.
+const CONFIRMED_DCC_GPS_SQL = `EXISTS (
+  SELECT 1 FROM public.service_evidence_records er
+  WHERE er.job_id = dj.id AND er.business_unit_id = c.business_unit_id
+    AND er.target_type = 'dcc_job' AND er.is_invalidated = FALSE
+    AND er.geofence_result IN ('outside_geofence', 'outside', 'out_of_range')
+    AND er.gps_distance_meters IS NOT NULL AND er.geofence_radius_meters IS NOT NULL
+    AND er.gps_accuracy_meters IS NOT NULL AND er.gps_accuracy_meters >= 0
+    AND er.gps_distance_meters > er.geofence_radius_meters + er.gps_accuracy_meters
+    AND NOT (COALESCE(er.fraud_flags, '[]'::jsonb) ?| ARRAY['stale_gps','future_gps_timestamp','future_client_timestamp','poor_gps_accuracy','missing_gps_accuracy','missing_gps_timestamp','excessive_offline_delay'])
+)`;
+function classifyEvidenceGps(row, policy) {
+  const missing = ['missing','missing_gps','no_reference_location','unknown','poor_accuracy','low_accuracy','stale','stale_gps'];
+  const flags = Array.isArray(row.fraud_flags) ? row.fraud_flags : [];
+  const uncertain = flags.some(f => ['stale_gps','future_gps_timestamp','future_client_timestamp','poor_gps_accuracy','missing_gps_accuracy','missing_gps_timestamp','excessive_offline_delay'].includes(f));
+  const outside = ['outside','out_of_range','outside_geofence'].includes(row.geofence_result);
+  const distance = row.gps_distance_meters == null ? NaN : Number(row.gps_distance_meters);
+  const radius = row.geofence_radius_meters == null ? NaN : Number(row.geofence_radius_meters);
+  const accuracy = row.gps_accuracy_meters == null ? NaN : Number(row.gps_accuracy_meters);
+  if (missing.includes(row.geofence_result) || uncertain || (outside && (!Number.isFinite(distance) || !Number.isFinite(radius) || !Number.isFinite(accuracy) || accuracy < 0))) {
+    return { classification:'insufficient_evidence', severity:'medium', reason: `GPS unverified: ${row.geofence_result || 'unknown'}${uncertain ? ' (accuracy or freshness requires review)' : ''}` };
+  }
+  if (outside) {
+    if (distance > radius + accuracy) return {classification:'confirmed_policy_violation',severity:'high',reason:`GPS outside geofence (${distance}m > ${radius}m; accuracy ${accuracy}m)`};
+    return {classification:'suspicious_activity',severity:'medium',reason:`GPS near/outside geofence; accuracy overlaps boundary (${distance}m, accuracy ${accuracy}m)`};
+  }
+  if (row.verification_status === 'location_unverified' || row.verification_status === 'pending_verification') return {classification:'insufficient_evidence',severity:'medium',reason:'GPS verification incomplete'};
+  return null;
+}
+
 // ── 1. Daily Car Cleaning (DCC) Intelligence ──────────────────────────
 async function dccReport(client, { businessUnitId, args = {}, now = new Date(), traceId = null }) {
   const period = resolvePeriod({ period: args.period, from: args.from, to: args.to }, now, 'today');
@@ -94,8 +125,9 @@ async function dccReport(client, { businessUnitId, args = {}, now = new Date(), 
       COUNT(*) FILTER (WHERE dj.photo_url IS NOT NULL)::int AS with_photo_count,
       COUNT(*) FILTER (WHERE dj.status = 'completed' AND dj.photo_url IS NULL)::int AS completed_without_photo,
       COUNT(*) FILTER (WHERE dj.gps_verified = TRUE)::int AS gps_verified_count,
-      COUNT(*) FILTER (WHERE dj.gps_verified = FALSE)::int AS gps_out_of_range_count,
-      COUNT(*) FILTER (WHERE dj.gps_lat IS NULL OR dj.gps_lng IS NULL)::int AS missing_gps_count,
+      COUNT(*) FILTER (WHERE ${CONFIRMED_DCC_GPS_SQL})::int AS gps_out_of_range_count,
+      COUNT(*) FILTER (WHERE dj.status = 'completed' AND dj.gps_verified IS DISTINCT FROM TRUE)::int AS gps_unverified_count,
+      COUNT(*) FILTER (WHERE dj.status = 'completed' AND (dj.gps_lat IS NULL OR dj.gps_lng IS NULL))::int AS missing_gps_count,
       COUNT(DISTINCT COALESCE(dj.actual_staff_id, dj.assigned_staff_id))::int AS active_staff_count,
       COUNT(DISTINCT dj.customer_id)::int AS customer_count,
       COUNT(DISTINCT dj.vehicle_id)::int AS unique_vehicles_total
@@ -114,7 +146,7 @@ async function dccReport(client, { businessUnitId, args = {}, now = new Date(), 
       COUNT(*) FILTER (WHERE dj.status IN ('auto_generated', 'pending', 'scheduled', 'assigned'))::int AS pending_cycles,
       COUNT(*) FILTER (WHERE dj.status = 'missed')::int AS missed_cycles,
       COUNT(*) FILTER (WHERE dj.status = 'car_not_available')::int AS car_not_available_cycles,
-      COUNT(*) FILTER (WHERE dj.gps_verified = FALSE)::int AS gps_violations
+      COUNT(*) FILTER (WHERE ${CONFIRMED_DCC_GPS_SQL})::int AS gps_violations
     ${baseFrom}
     ${whereSql}
     GROUP BY 1, 2, 3
@@ -226,6 +258,7 @@ async function dccReport(client, { businessUnitId, args = {}, now = new Date(), 
       completedWithoutPhoto: s.completed_without_photo ?? 0,
       gpsVerifiedCount: s.gps_verified_count ?? 0,
       gpsOutOfRangeCount: s.gps_out_of_range_count ?? 0,
+      gpsUnverifiedCount: s.gps_unverified_count ?? 0,
       missingGpsCount: s.missing_gps_count ?? 0,
       note: 'DCC uses public.dcc_daily_jobs independently from non-DCC public.service_jobs. Completed events and unique vehicles cleaned are reported separately.'
     },
@@ -793,7 +826,7 @@ async function staffPerformanceReport(client, { businessUnitId, args = {}, now =
         COUNT(*) FILTER (WHERE dj.status = 'completed')::int AS dcc_completed,
         COUNT(DISTINCT dj.vehicle_id) FILTER (WHERE dj.status = 'completed')::int AS dcc_unique_vehicles,
         COUNT(*) FILTER (WHERE dj.status IN ('missed', 'car_not_available'))::int AS dcc_missed,
-        COUNT(*) FILTER (WHERE dj.gps_verified = FALSE)::int AS dcc_gps_violations
+        COUNT(*) FILTER (WHERE ${CONFIRMED_DCC_GPS_SQL})::int AS dcc_gps_violations
       FROM public.dcc_daily_jobs dj
       JOIN public.customers c ON c.id = dj.customer_id
       WHERE c.business_unit_id = $1 AND dj.job_date BETWEEN $2::date AND $3::date
@@ -899,7 +932,7 @@ async function operationalExceptionsReport(client, { businessUnitId, args = {}, 
   // (a) Evidence integrity, duplicate hash, dHash, GPS & offline sync exceptions
   const evRes = await client.query(`
     SELECT
-      ser.id, ser.target_type, ser.target_id, ser.evidence_type, ser.evidence_source,
+      ser.id, ser.job_id, ser.target_type, ser.target_id, ser.evidence_type, ser.evidence_source,
       ser.staff_id, st.name AS staff_name, st.staff_code,
       ser.customer_id, c.name AS customer_name,
       ser.vehicle_id, v.registration_no,
@@ -915,9 +948,9 @@ async function operationalExceptionsReport(client, { businessUnitId, args = {}, 
     WHERE ser.business_unit_id = $1
       AND ser.server_received_at >= $2::timestamptz AND ser.server_received_at < $3::timestamptz
       AND (
-        ser.geofence_result IN ('outside', 'out_of_range', 'missing', 'poor_accuracy', 'stale')
+        ser.geofence_result IN ('outside', 'out_of_range', 'outside_geofence', 'missing', 'missing_gps', 'no_reference_location', 'unknown', 'poor_accuracy', 'low_accuracy', 'stale', 'stale_gps')
         OR ser.duplicate_of_evidence_id IS NOT NULL
-        OR ser.verification_status IN ('flagged', 'rejected', 'suspicious', 'needs_review')
+        OR ser.verification_status IN ('flagged', 'rejected', 'suspicious', 'needs_review', 'location_unverified', 'pending_verification', 'suspicious_evidence', 'rejected_evidence')
         OR ser.evidence_source = 'offline_live_camera'
         OR ser.is_invalidated = TRUE
         OR (jsonb_typeof(ser.fraud_flags) = 'array' AND jsonb_array_length(ser.fraud_flags) > 0)
@@ -948,7 +981,7 @@ async function operationalExceptionsReport(client, { businessUnitId, args = {}, 
       dj.vehicle_id, v.registration_no,
       COALESCE(dj.actual_staff_id, dj.assigned_staff_id) AS staff_id,
       st.name AS staff_name,
-      dj.gps_distance_meters, dj.gps_accuracy, dj.gps_verified,
+      dj.gps_distance_meters, dj.gps_accuracy, dj.gps_verified, dj.gps_lat, dj.gps_lng,
       (dj.photo_url IS NOT NULL) AS has_photo,
       dj.completed_at
     FROM public.dcc_daily_jobs dj
@@ -995,9 +1028,9 @@ async function operationalExceptionsReport(client, { businessUnitId, args = {}, 
     let severity = 'medium';
     const reasons = [];
     if (r.duplicate_of_evidence_id) { classification = 'confirmed_policy_violation'; severity = 'high'; reasons.push(`Duplicate/reused evidence (${r.duplicate_scope || 'matched'})`); }
-    if (r.geofence_result === 'outside' || r.geofence_result === 'out_of_range') { classification = 'confirmed_policy_violation'; severity = 'high'; reasons.push(`Outside geofence (${r.gps_distance_meters}m > ${r.geofence_radius_meters || policy.geofenceRadiusMeters}m)`); }
-    if (r.evidence_source === 'offline_live_camera') { classification = r.duplicate_of_evidence_id ? classification : 'legitimate_operational_exception'; reasons.push('Controlled offline live-camera submission (review required)'); }
-    if (r.geofence_result === 'missing' || r.geofence_result === 'poor_accuracy') { classification = 'insufficient_evidence'; reasons.push(`GPS ${r.geofence_result}`); }
+    const gps = classifyEvidenceGps(r, policy);
+    if (gps) { if (!r.duplicate_of_evidence_id) { classification = gps.classification; severity = gps.severity; } reasons.push(gps.reason); }
+    if (r.evidence_source === 'offline_live_camera') { if (!r.duplicate_of_evidence_id && !gps) classification = 'legitimate_operational_exception'; reasons.push('Controlled offline live-camera submission (review required)'); }
     if (r.is_invalidated) { classification = 'verified_override'; reasons.push(`Admin invalidated: ${r.invalidation_reason || 'reviewed'}`); }
     exceptions.push({
       source: 'service_evidence_records',
@@ -1022,9 +1055,14 @@ async function operationalExceptionsReport(client, { businessUnitId, args = {}, 
     });
   }
 
+  const ledgerGpsJobs = new Set(evRes.rows.filter(r => r.target_type === 'dcc_job' && r.job_id && classifyEvidenceGps(r, policy)).map(r => String(r.job_id)));
   for (const r of dccGpsRes.rows) {
-    const isOut = r.gps_verified === false;
     const noPhoto = !r.has_photo && r.status === 'completed';
+    if (ledgerGpsJobs.has(String(r.id)) && !noPhoto) continue;
+    const hasCoordinates = r.gps_lat != null && r.gps_lng != null;
+    const distance = r.gps_distance_meters == null ? NaN : Number(r.gps_distance_meters);
+    const outsideCandidate = r.gps_verified === false && Number.isFinite(distance) && distance > policy.geofenceRadiusMeters;
+    const reason = noPhoto ? 'Completed DCC job missing photo proof' : !hasCoordinates ? 'Completed DCC job missing GPS coordinates' : !Number.isFinite(distance) ? 'GPS captured; customer reference or distance unavailable' : outsideCandidate ? `Recorded distance ${distance}m exceeds current threshold; historical GPS evidence requires review` : 'GPS verification incomplete (accuracy/freshness requires review)';
     exceptions.push({
       source: 'dcc_daily_jobs',
       id: r.id,
@@ -1036,9 +1074,9 @@ async function operationalExceptionsReport(client, { businessUnitId, args = {}, 
       customerName: r.customer_name,
       vehicleRegistration: r.registration_no,
       occurredAt: r.completed_at || r.job_date,
-      classification: isOut ? 'confirmed_policy_violation' : 'insufficient_evidence',
-      severity: isOut ? 'high' : 'medium',
-      reason: isOut ? `DCC GPS outside authorized geofence (${r.gps_distance_meters ?? 'unknown'}m)` : (noPhoto ? 'Completed DCC job missing photo proof' : 'Completed DCC job missing GPS coordinates'),
+      classification: outsideCandidate && !noPhoto ? 'suspicious_activity' : 'insufficient_evidence',
+      severity: 'medium',
+      reason,
       distanceMeters: r.gps_distance_meters,
       accuracyMeters: r.gps_accuracy,
       policyThresholdMeters: policy.geofenceRadiusMeters
@@ -1863,6 +1901,7 @@ async function dispatchBusinessIntelligence(client, { businessUnitId, domain, ar
 }
 
 module.exports = {
+  classifyEvidenceGps,
   dccReport,
   serviceJobsReport,
   missedServicesReport,
