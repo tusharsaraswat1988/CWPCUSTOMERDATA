@@ -73,9 +73,27 @@ function getStaffChips(st) {
   return chips;
 }
 
-function isRecurringDccBooking(b) {
+function isRecurringDccBooking(b, packages = [], services = []) {
   const f = String(b?.frequency || '').toLowerCase();
-  return f === 'daily' || f === 'alternate';
+  if (f === 'daily' || f === 'alternate') return true;
+  if (b?.package_id) {
+    const pkg = packages.find((p) => String(p.id) === String(b.package_id));
+    if (pkg) {
+      if (pkg.includes_dcc) return true;
+      if (pkg.main_service_id) {
+        const mainSvc = services.find((s) => String(s.id) === String(pkg.main_service_id));
+        const mc = String(mainSvc?.category || '').toLowerCase();
+        if (mc === 'dcc' || mc === 'daily_car_cleaning') return true;
+      }
+      if (/\bdcc\b|daily\s*car\s*clean/i.test(String(pkg.name || ''))) return true;
+    }
+  }
+  if (b?.service_id) {
+    const svc = services.find((s) => String(s.id) === String(b.service_id));
+    const sc = String(svc?.category || '').toLowerCase();
+    if (sc === 'dcc' || sc === 'daily_car_cleaning') return true;
+  }
+  return false;
 }
 
 function isDccEntitlement(e) {
@@ -678,7 +696,7 @@ export function JobBookingAssignmentDialog({
     if (pkg?.name) return pkg.name;
     const svc = b.service_id ? (services || []).find((s) => String(s.id) === String(b.service_id)) : null;
     if (svc?.name) return svc.name;
-    return isRecurringDccBooking(b) ? 'Daily Car Cleaning Plan' : 'Active Plan';
+    return isRecurringDccBooking(b, packages, services) ? 'Daily Car Cleaning Plan' : 'Active Plan';
   };
 
   // Schedulable one-off visits vs active recurring DCC subscriptions
@@ -697,7 +715,7 @@ export function JobBookingAssignmentDialog({
     const fromBookings = (context?.activeBookings || []).filter(
       (b) => String(b.status || '').toLowerCase() === 'active' &&
         String(b.vehicle_id || '') === String(vehicleId) &&
-        isRecurringDccBooking(b)
+        isRecurringDccBooking(b, packages, services)
     );
     const seen = new Set(fromBookings.map((b) => String(b.id)));
     const fromEntitlements = (context?.entitlements || [])
@@ -742,6 +760,28 @@ export function JobBookingAssignmentDialog({
   const existingOptionCount =
     activeAssetEntitlements.length +
     (assetType === 'solar' ? activeSolarContractsForAsset.length : activeAssetRecurringPlans.length);
+  const isDccInfoOnly =
+    isEntitlementScheduleFlow &&
+    assetType === 'vehicle' &&
+    activeAssetRecurringPlans.length > 0 &&
+    activeAssetEntitlements.length === 0;
+  const showSlotAndStaffPicker = needsSlotAndStaffPicker && !isDccInfoOnly;
+
+  // If the selected asset has no usable plan/visit, don't trap the user in an empty "Use Existing Plan" tab
+  useEffect(() => {
+    if (
+      open &&
+      mode === 'new_booking' &&
+      commercialMode === 'existing_entitlement' &&
+      context &&
+      !loadingSolarContracts &&
+      existingOptionCount === 0
+    ) {
+      setCommercialMode('one_time_paid');
+      setConsumableId('');
+      setSolarContractId('');
+    }
+  }, [open, mode, commercialMode, context, loadingSolarContracts, existingOptionCount]);
 
   const selectedEntitlement = (context?.entitlements || []).find((e) => String(e.consumable_id) === String(consumableId));
   const selectedSolarContract = activeSolarContractsForAsset.find((c) => String(c.id) === String(solarContractId));
@@ -1550,7 +1590,7 @@ export function JobBookingAssignmentDialog({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {(context?.vehicles || []).map((v) => {
                       const ents = (context?.entitlements || []).filter((e) => !isDccEntitlement(e) && String(e.vehicle_id) === String(v.id) && Number(e.available_qty || 0) > 0);
-                      const dccPlans = (context?.activeBookings || []).filter((b) => String(b.status || '').toLowerCase() === 'active' && String(b.vehicle_id || '') === String(v.id) && isRecurringDccBooking(b));
+                      const dccPlans = (context?.activeBookings || []).filter((b) => String(b.status || '').toLowerCase() === 'active' && String(b.vehicle_id || '') === String(v.id) && isRecurringDccBooking(b, packages, services));
                       const active = String(vehicleId) === String(v.id);
                       return (
                         <button
@@ -1817,19 +1857,21 @@ export function JobBookingAssignmentDialog({
                     >
                       <AppIcon name="inventory_2" size={14} /> New Package / Plan
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCommercialMode('existing_entitlement');
-                        setPackageId('');
-                        setSolarPlanTarget('');
-                        setSolarQuotePreview(null);
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${commercialMode === 'existing_entitlement' ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
-                    >
-                      <AppIcon name="verified" size={14} />
-                      Use Existing Plan{existingOptionCount > 0 ? ` (${existingOptionCount})` : ''}
-                    </button>
+                    {(existingOptionCount > 0 || mode === 'schedule_entitlement') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCommercialMode('existing_entitlement');
+                          setPackageId('');
+                          setSolarPlanTarget('');
+                          setSolarQuotePreview(null);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${commercialMode === 'existing_entitlement' ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
+                      >
+                        <AppIcon name="verified" size={14} />
+                        Use Existing Plan ({existingOptionCount})
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -2160,12 +2202,12 @@ export function JobBookingAssignmentDialog({
             )}
 
             {/* Schedule */}
-            {customerId && (
+            {customerId && !isDccInfoOnly && (
               <section className="space-y-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">
                   {isNewPackageFlow ? 'Start date (IST)' : 'Schedule (IST)'}
                 </h3>
-                <div className={`grid grid-cols-1 ${needsSlotAndStaffPicker ? 'sm:grid-cols-2' : ''} gap-3`}>
+                <div className={`grid grid-cols-1 ${showSlotAndStaffPicker ? 'sm:grid-cols-2' : ''} gap-3`}>
                   <div>
                     <label htmlFor="jbad-date" className="text-xs font-medium flex items-center gap-1">
                       <AppIcon name="calendar_today" size={14} />{isNewPackageFlow ? 'Start Date' : 'Date'}
@@ -2178,7 +2220,7 @@ export function JobBookingAssignmentDialog({
                       className="cwp-field mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
                     />
                   </div>
-                  {needsSlotAndStaffPicker && (
+                  {showSlotAndStaffPicker && (
                     <div>
                       <label htmlFor="jbad-time" className="text-xs font-medium flex items-center gap-1">
                         <AppIcon name="schedule" size={14} />Time Slot{isEntitlementScheduleFlow && !isSolarAmcSchedule ? ' *' : ''}
@@ -2221,7 +2263,7 @@ export function JobBookingAssignmentDialog({
             )}
 
             {/* Staff Selection — hidden until service/job chosen, compact rows with chips */}
-            {customerId && needsSlotAndStaffPicker && mode !== 'reschedule_job' && canQueryStaff && (
+            {customerId && showSlotAndStaffPicker && mode !== 'reschedule_job' && canQueryStaff && (
               <section className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
