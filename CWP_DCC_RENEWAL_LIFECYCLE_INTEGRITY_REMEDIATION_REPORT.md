@@ -421,3 +421,85 @@ Per `AGENTS.md`, `git commit` and `git push` are **owner-reserved** and were **N
 2. Authorize read-only production execution of `scripts/sql/dcc_renewal_prod_reconciliation_readonly.sql` and post-deploy verification.
 3. Decide whether future non-GST Stage A renewals remain `advance_receipt` (current, separately reported) or switch to `standard_service_bill` (§K.4).
 4. Confirm D-12 GST matrix, D-14 approved Fast2SMS DLT / WhatsApp templates + credentials, and unpaid renewal activation policy.
+
+
+---
+
+# §M — Production Release & Acceptance Verification
+
+**Date (`Asia/Kolkata`):** 1 January 2027  
+**Released Commit SHA:** `a38d06c59aff0922013aaf7750dab1ec1354b47b`  
+**Parent Commit (`origin/main` before push):** `df90ebd07e0b2ef986e194ec6ee1dbbf494e5f05` (`fix(ai-push): preserve /admin service worker, add owner push test/recovery lifecycle & migration 123`)  
+**Push Status:** **PUSHED (fast-forward, no force push):** `df90ebd..a38d06c  a38d06c59aff0922013aaf7750dab1ec1354b47b -> main`
+
+## M.1 Final Pre-Release Verification Results
+
+| Gate | Status | Evidence |
+|---|---|---|
+| **Migration `124_dcc_renewal_price_increase_msg_type.sql` numbering** | **PASS** | Latest on `origin/main` was `123_ai_owner_push_lifecycle_and_tests.sql`; zero conflict. |
+| **Migration `124` DB-DEV idempotency & safety** | **PASS** | SHA-256 `a6483875722057cc78c8ca80567daf4aa01ae69de8f1d4c90c769a3a58c9dcc1`. Executed twice idempotently on `ep-weathered-frost-bi6gwflo`. Verified `default_channels = []`, `sms_enabled = false`, `whatsapp_enabled = false`, `email_enabled = false`, `0` fabricated templates. |
+| **Concurrent AI Owner Push coordination (`df90ebd`)** | **PASS** | Verified byte-for-byte identical (CRLF/LF normalized) for all 15 AI Owner Push source files (`admin-react/index.html`, `main.jsx`, `AiOwnerDevicesCard.jsx`, `pushRegistration.js`, `admin-sw.js`, `aiGovernanceRouter.js`, `adminPushService.js`, `aiOwnerPushService.js`, `aiOwnerSecurityService.js`, `migrations/123_*`, `package.json`, `CWP_IMPLEMENTATION_CHANGELOG.md`, tests, and report). |
+| **Coupled DCC Cancellation Settlement Verification** | **PASS — 5/5** | `node tests/test_dcc_remediation_hardening_dev.js` passed (`1A`, `1B`, `2`, `3`, `4`). Staged together with `DccCancellationModal.jsx` and `dccCancellationSettlementService.js` because `ContractsPage.jsx` and `routes/v1/contractsRouter.js` import them directly. |
+| **Final Generated Bundles (`public/admin-react/*`, `public/staff-react/*`)** | **PASS** | Rebuilt via `npm run build:admin` (6.17s, 2470 modules) and `npm run build:staff` (925ms). `node scripts/verify-generated-bundles.cjs` reported `PASS admin generated bundle references` and `PASS staff generated bundle references`. |
+| **B5-C Entitlement & Concurrency Suite (DB-DEV)** | **16/16 functional & concurrency PASS** | Isolated re-run passed all 16 functional checks + C1–C5 real two-client PG concurrency matrix (`dj_dec_cnt = 4`, `pa_cnt = 94` unchanged). Overall snapshot assertion differed solely because a concurrent test process (`LC_8_tn5r`, `LC_9_tn5r`, `LC_10_tn5r`) was actively writing to the shared DB-DEV branch during the run window (`07:45:12Z–07:45:15Z`). |
+| **Optional PGLite Suites** | **Documented Non-Blocking Skips** | `@electric-sql/pglite` is not installed (`DCC_PGLITE_MODULE` unset): `dcc-cancellation-transaction.test.js` (1 pass, 7 skip), `dcc-stop-notices.test.js` (1 pass, 2 skip). Equivalent real PostgreSQL coverage passed via `test_dcc_cancellation_settlement_dev.js` (14/14), `test_dcc_remediation_hardening_dev.js` (5/5), `test_dcc_hardening_closure.js` (8/8), and `test_dcc_scheduler_orchestration_dev.js` (5/5). |
+| **Secrets & Env File Scan** | **PASS** | Zero `.env*`, credential, `.pem`, or `.key` files staged. |
+
+## M.2 Exact Committed Files (`a38d06c`)
+
+Built on top of `origin/main` (`df90ebd`) using a clean temporary index (no `git reset`, no `git stash`, no force push):
+- `admin-react/src/components/DccCancellationModal.jsx`
+- `admin-react/src/components/DccLifecycleTab.jsx`
+- `admin-react/src/components/ui/AppIcon.jsx`
+- `admin-react/src/components/ui/Dialog.jsx`
+- `admin-react/src/modules/BookingsPage.jsx`
+- `admin-react/src/modules/ContractsPage.jsx`
+- `admin-react/src/modules/CustomerDetailPanel.jsx`
+- `db/repositories/contractsPgRepo.js`
+- `db/repositories/dccDailyJobsRepo.js`
+- `migrations/124_dcc_renewal_price_increase_msg_type.sql`
+- `routes/v1/bookingsRouter.js`
+- `routes/v1/contractsRouter.js`
+- `routes/v1/financeRouter.js`
+- `scripts/sql/dcc_renewal_prod_reconciliation_readonly.sql`
+- `services/biReportingService.js`
+- `services/bookingService.js`
+- `services/dccCancellationImpactService.js`
+- `services/dccCancellationSettlementService.js`
+- `services/dccEntitlementService.js`
+- `services/dccLifecycleDomainService.js`
+- `services/dccRenewalService.js`
+- `services/dccSchedulerService.js`
+- `staff-react/src/modules/JobsPage.jsx`
+- `tests/dcc-cancellation-fixture.cjs`
+- `tests/dcc-cancellation-transaction.test.js`
+- `tests/dcc-stop-notices.test.js`
+- `tests/test_b5_c_dcc_entitlements.js`
+- `tests/test_b5_d_dcc_renewal.js`
+- `tests/test_dcc_cancellation_settlement_dev.js`
+- `tests/test_dcc_hardening_closure.js`
+- `tests/test_dcc_lifecycle_remediation.js`
+- `tests/test_dcc_live_admin_ui_dev.cjs`
+- `tests/test_dcc_remediation_hardening_dev.js`
+- `tests/test_dcc_scheduler_orchestration_dev.js`
+- `CWP_DCC_RENEWAL_LIFECYCLE_INTEGRITY_REMEDIATION_REPORT.md`
+- `public/admin-react/*` and `public/staff-react/*` (freshly rebuilt combined bundles)
+
+*Note: Two concurrent edits (`admin-react/src/lib/apiClient.js`, `tests/test_dcc_live_admin_ui_dev.cjs`) appeared in the working tree during/after commit and were preserved untouched.*
+
+## M.3 Railway Deployment & Production Verification Status (Blocked by Tool Access / `AGENTS.md`)
+
+- **Railway CLI (`railway.exe`):** Not installed on this machine's `PATH` (only metadata in `C:\Users\ishit\.railway\`), and no Railway MCP server is attached to this session. Therefore, exact Railway deployment ID, build/runtime logs, migration `124` application on production, and scheduler startup logs **could not be inspected directly from this environment**.
+- **Public health probe (`https://cwpdata.up.railway.app` from `README.md`):** Returned `HTTP 404 Not Found` on `/health`, `/health/live`, `/admin`, and `/staff` (likely superseded Railway hostname or pending custom domain routing). **Production deployment is NOT claimed as verified.**
+- **Production Read-Only Reconciliation (`scripts/sql/dcc_renewal_prod_reconciliation_readonly.sql`):** **NOT executed** from this session because:
+  1. `AGENTS.md` strictly prohibits reading, opening, printing, or using `.env.prod*` (`ep-still-block-bifdmum1`).
+  2. No read-only production CWP BI MCP tool is exposed in this session.
+- **Pawan Agarwal (`CUST-048`, `CNT-DCC-MIG-043` → `CNT-DCC-MIG-043-C2`):** **Untouched — zero manual activation or mutation executed.**
+
+## M.4 Required Owner Follow-Up Steps
+
+1. Confirm the active Railway production service/domain, verify commit `a38d06c59aff0922013aaf7750dab1ec1354b47b` deployed cleanly, check `/health` & `/health/ready`, confirm migration `124` recorded in `meta.schema_migrations` (`a6483875722057cc78c8ca80567daf4aa01ae69de8f1d4c90c769a3a58c9dcc1`), and confirm zero scheduler startup exceptions.
+2. Execute `scripts/sql/dcc_renewal_prod_reconciliation_readonly.sql` inside a `BEGIN READ ONLY;` session against production (`ep-still-block-bifdmum1`) and review the 9 reconciliation outputs (active DCC contracts, scheduled renewals, overdue activations, stranded renewals, missing entitlements, duplicates, staff continuity, job leakage, open `advance_receipt` buckets, failed renewal runs).
+3. Before 5 Jan 2027, inspect `CUST-048` (`Pawan Agarwal`) in `/admin/contracts?tab=lifecycle` (read-only) to confirm Cycle #1 (`CNT-DCC-MIG-043`) is `Active` & paid (31 DCC / 2 wash), Cycle #2 (`CNT-DCC-MIG-043-C2`) is `Renewal scheduled` (`₹1,600 adv · 05 Jan`), and staff is `Gaurav Kumar Gupta`.
+4. **Post-renewal acceptance check (after 05:00 IST on 5 Jan 2027):** Verify read-only that `CNT-DCC-MIG-043` transitioned to `renewed`, `CNT-DCC-MIG-043-C2` transitioned to `active`, configured credits issued, `Gaurav Kumar Gupta` continuity preserved, and daily cleaning job generated for 5 Jan 2027.
+5. Remaining policy decisions: `advance_receipt` vs `standard_service_bill` for future non-GST renewals (§K.4), D-12 GST matrix, D-14 approved templates/credentials, and unpaid renewal activation policy.
