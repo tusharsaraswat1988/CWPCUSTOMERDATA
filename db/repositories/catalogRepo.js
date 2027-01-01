@@ -426,6 +426,7 @@ async function hydratePackages(pkgRows, runner) {
       package_code: p.package_code || null,
       name: p.name,
       description: p.description ?? null,
+      main_service_id: p.main_service_id || null,
       package_type: p.package_type || null,
       category: p.category || null,
       vehicle_segment: p.vehicle_segment || null,

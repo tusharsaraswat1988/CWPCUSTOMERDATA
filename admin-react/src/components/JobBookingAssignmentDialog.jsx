@@ -1,7 +1,16 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { restRequest, formatIstDate } from '../lib/apiClient';
+import { restRequest, formatCurrency, formatIstDate } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
-import { formatSolarPanelsLabel, resolveItemPricing } from '../lib/serviceClassification';
+import {
+  DEFAULT_SOLAR_PANEL_WATTS,
+  classifyPackage,
+  formatSolarPanelsLabel,
+  isPackageEligible,
+  isServiceEligible,
+  resolveItemPricing,
+  resolveSolarPanelInfo,
+} from '../lib/serviceClassification';
+import { isStaffActive, staffMatchesCategory } from '../lib/staffFilters';
 import { AppIcon, Button, IssueIndicator, StatusBadge, formatIssueCountLabel } from './ui';
 import {
   BookingCheckoutSection,
@@ -39,50 +48,106 @@ function outcomeBadge(outcome) {
   }
 }
 
+function formatSuccessSummary(baseMsg, res) {
+  const s = res?.settlement;
+  const docPart = s?.billingDocument?.documentNumber ? ` · Bill ${s.billingDocument.documentNumber}` : '';
+  const payPart = s?.payment?.receiptNumber ? ` · Receipt ${s.payment.receiptNumber}` : '';
+  return `${baseMsg}${docPart}${payPart}`;
+}
+
 /**
- * Shared Context-Aware Booking, Entitlement Scheduling & Staff Assignment Dialog (F-09)
+ * Unified Context-Aware Booking, Package Purchase, Entitlement Scheduling & Staff Assignment Dialog
  *
  * Modes: new_booking | schedule_entitlement | assign_job | reassign_job | edit_booking | reschedule_job
- * Enforces canonical backend readiness across Customer, Asset, Commercial Eligibility,
- * Serviceability, Calendar Slots, and Ranked Staff Availability with AbortController
- * stale-request cancellation and idempotency keys.
+ * Commercial modes inside new_booking:
+ *   - one_time_paid        : One-Time Car Wash / Detailing / Solar service (atomic booking + slot + staff + checkout)
+ *   - new_package          : Vehicle Package / DCC Subscription OR Solar AMC Quote -> Contract -> Activate + checkout
+ *   - existing_entitlement : Redeem active Vehicle package visit OR active Solar AMC contract visit (zero charge)
  */
 export function JobBookingAssignmentDialog({
   open,
   onClose,
   mode = 'new_booking',
+  initialCommercialMode = null,
   initialCustomerId = null,
   initialAssetType = null,
   initialVehicleId = null,
   initialSolarId = null,
   initialServiceId = null,
+  initialPackageId = null,
+  initialSolarPlanTarget = null,
   initialLocationId = null,
   initialBookingId = null,
   initialConsumableId = null,
   initialJob = null,
   initialDate = null,
   initialTime = null,
+  initialStaffId = null,
+  initialDccStaffId = null,
+  initialNotes = '',
+  handoffQueueMeta = null,
+  catalogueError = '',
+  onRetryCatalogue = null,
+  packages = [],
   services = [],
+  staffList = [],
   onSuccess,
 }) {
   const isJobMode = mode === 'assign_job' || mode === 'reassign_job' || mode === 'reschedule_job';
   const meta = MODE_META[mode] || MODE_META.new_booking;
 
+  // Customer search state
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerResults, setCustomerResults] = useState([]);
   const [searchingCust, setSearchingCust] = useState(false);
+  const [customerSearchError, setCustomerSearchError] = useState('');
 
+  // Canonical customer context
   const [customerId, setCustomerId] = useState(initialCustomerId || initialJob?.customer_id || '');
   const [context, setContext] = useState(null);
+  const [contextVersion, setContextVersion] = useState(0);
   const [loadingCtx, setLoadingCtx] = useState(false);
   const [ctxError, setCtxError] = useState('');
 
+  // Asset & inline solar creation
   const [assetType, setAssetType] = useState(initialAssetType || initialJob?.asset_type || 'vehicle');
   const [vehicleId, setVehicleId] = useState(initialVehicleId || initialJob?.vehicle_id || '');
   const [solarId, setSolarId] = useState(initialSolarId || initialJob?.solar_id || '');
-  const [commercialMode, setCommercialMode] = useState(mode === 'schedule_entitlement' ? 'existing_entitlement' : 'one_time_paid');
+  const [addingSolarSite, setAddingSolarSite] = useState(false);
+  const [newSolarForm, setNewSolarForm] = useState({ siteLabel: '', panelCount: '', kwLoad: '', isEstimated: true });
+  const [savingSolarSite, setSavingSolarSite] = useState(false);
+  const [solarSiteError, setSolarSiteError] = useState('');
+  const [addingVehicle, setAddingVehicle] = useState(false);
+  const [newVehicleForm, setNewVehicleForm] = useState({ platePending: false, registrationNo: '', carModel: '', carColor: '', seaterType: '5_seater' });
+  const [savingVehicle, setSavingVehicle] = useState(false);
+  const [vehicleFormError, setVehicleFormError] = useState('');
+
+  // Commercial basis & selection
+  const [commercialMode, setCommercialMode] = useState(
+    mode === 'schedule_entitlement' ? 'existing_entitlement' : (initialCommercialMode || 'one_time_paid')
+  );
   const [serviceId, setServiceId] = useState(initialServiceId || initialJob?.service_id || '');
+  const [packageId, setPackageId] = useState(initialPackageId || '');
+  const [packageAutoRenew, setPackageAutoRenew] = useState(true);
+  const [assignedDccStaffId, setAssignedDccStaffId] = useState('');
+
+  // Existing entitlements & Solar AMC contracts
   const [consumableId, setConsumableId] = useState(initialConsumableId || initialJob?.consumable_id || '');
+  const [solarContracts, setSolarContracts] = useState([]);
+  const [loadingSolarContracts, setLoadingSolarContracts] = useState(false);
+  const [solarContractsError, setSolarContractsError] = useState('');
+  const [solarContractId, setSolarContractId] = useState('');
+
+  // New Solar Package / AMC Quote
+  const [solarPlanTarget, setSolarPlanTarget] = useState('');
+  const [solarVisitsCount, setSolarVisitsCount] = useState('1');
+  const [solarFrequency, setSolarFrequency] = useState('quarterly');
+  const [solarCustomDates, setSolarCustomDates] = useState('');
+  const [solarQuotePreview, setSolarQuotePreview] = useState(null);
+  const [loadingSolarQuote, setLoadingSolarQuote] = useState(false);
+  const [solarQuoteError, setSolarQuoteError] = useState('');
+
+  // Address, schedule, staff, notes
   const [locationId, setLocationId] = useState(initialLocationId || initialJob?.location_id || '');
   const [scheduledDate, setScheduledDate] = useState(
     initialDate || (initialJob?.scheduled_date ? String(initialJob.scheduled_date).slice(0, 10) : getTodayIst())
@@ -90,19 +155,26 @@ export function JobBookingAssignmentDialog({
   const [scheduledTime, setScheduledTime] = useState(
     initialTime || (initialJob?.scheduled_time ? String(initialJob.scheduled_time).slice(0, 5) : '')
   );
-  const [staffId, setStaffId] = useState('');
+  const [staffId, setStaffId] = useState(initialStaffId || '');
   const [notes, setNotes] = useState('');
   const [reason, setReason] = useState('');
+
+  // Checkout state
   const [checkoutState, setCheckoutState] = useState(() => createDefaultCheckoutState());
   const [checkoutContext, setCheckoutContext] = useState(null);
 
+  // Server checks & errors (never silently swallowed)
   const [serviceability, setServiceability] = useState(null);
   const [loadingSvcbl, setLoadingSvcbl] = useState(false);
+  const [serviceabilityError, setServiceabilityError] = useState('');
   const [slotsData, setSlotsData] = useState(null);
   const [loadingSlots, setLoadingSlots] = useState(false);
+  const [slotsError, setSlotsError] = useState('');
   const [staffData, setStaffData] = useState(null);
   const [loadingStaff, setLoadingStaff] = useState(false);
+  const [staffError, setStaffError] = useState('');
   const [validation, setValidation] = useState(null);
+  const [validationError, setValidationError] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -114,10 +186,44 @@ export function JobBookingAssignmentDialog({
   const staffAbort = useRef(null);
   const valAbort = useRef(null);
 
-  // Sync dialog open state
+  // Reset & sync dialog open state
   useEffect(() => {
     if (!open) return;
     setSubmitError('');
+    setCustomerSearch('');
+    setCustomerResults([]);
+    setSearchingCust(false);
+    setCustomerSearchError('');
+    setContext(null);
+    setCtxError('');
+    setAddingSolarSite(false);
+    setNewSolarForm({ siteLabel: '', panelCount: '', kwLoad: '', isEstimated: true });
+    setSolarSiteError('');
+    setAddingVehicle(false);
+    setNewVehicleForm({ platePending: false, registrationNo: '', carModel: '', carColor: '', seaterType: '5_seater' });
+    setVehicleFormError('');
+    setSolarContracts([]);
+    setSolarContractsError('');
+    setSolarContractId('');
+    setSolarPlanTarget(initialSolarPlanTarget || '');
+    setSolarVisitsCount('1');
+    setSolarFrequency('quarterly');
+    setSolarCustomDates('');
+    setSolarQuotePreview(null);
+    setSolarQuoteError('');
+    setPackageId(initialPackageId || '');
+    setPackageAutoRenew(true);
+    setAssignedDccStaffId(initialDccStaffId || '');
+    setServiceability(null);
+    setServiceabilityError('');
+    setSlotsData(null);
+    setSlotsError('');
+    setStaffData(null);
+    setStaffError('');
+    setValidation(null);
+    setValidationError('');
+    setCheckoutState(createDefaultCheckoutState());
+    setCheckoutContext(null);
     setIdemKey(makeIdemKey(mode));
     setCustomerId(initialCustomerId || initialJob?.customer_id || '');
     setAssetType(initialAssetType || initialJob?.asset_type || 'vehicle');
@@ -128,27 +234,62 @@ export function JobBookingAssignmentDialog({
     setLocationId(initialLocationId || initialJob?.location_id || '');
     setScheduledDate(initialDate || (initialJob?.scheduled_date ? String(initialJob.scheduled_date).slice(0, 10) : getTodayIst()));
     setScheduledTime(initialTime || (initialJob?.scheduled_time ? String(initialJob.scheduled_time).slice(0, 5) : ''));
-    setStaffId('');
-    setNotes('');
+    setStaffId(initialStaffId || '');
+    setNotes(initialNotes || '');
     setReason('');
-    setCommercialMode(mode === 'schedule_entitlement' ? 'existing_entitlement' : 'one_time_paid');
-  }, [open, mode, initialCustomerId, initialAssetType, initialVehicleId, initialSolarId, initialServiceId, initialLocationId, initialConsumableId, initialJob, initialDate, initialTime]);
+    setCommercialMode(
+      mode === 'schedule_entitlement'
+        ? 'existing_entitlement'
+        : (initialCommercialMode || 'one_time_paid')
+    );
+  }, [
+    open,
+    mode,
+    initialCommercialMode,
+    initialCustomerId,
+    initialAssetType,
+    initialVehicleId,
+    initialSolarId,
+    initialServiceId,
+    initialPackageId,
+    initialSolarPlanTarget,
+    initialLocationId,
+    initialConsumableId,
+    initialJob,
+    initialDate,
+    initialTime,
+    initialStaffId,
+    initialDccStaffId,
+    initialNotes,
+  ]);
 
-  // Customer search (uses server-side search API, never hardcoded limit=50 dropdown)
+  // Customer search (canonical /api/v1/crm/customers server-side search API)
   useEffect(() => {
     if (!open || isJobMode || customerId) return;
     const q = customerSearch.trim();
     if (q.length < 2) {
       setCustomerResults([]);
+      setSearchingCust(false);
+      setCustomerSearchError('');
       return;
     }
     const ctrl = new AbortController();
     setSearchingCust(true);
+    setCustomerSearchError('');
     const t = setTimeout(() => {
-      restRequest(`/api/v1/customers?search=${encodeURIComponent(q)}&limit=20`, { signal: ctrl.signal })
-        .then((res) => setCustomerResults(res?.customers || res?.items || []))
-        .catch(() => {})
-        .finally(() => setSearchingCust(false));
+      restRequest(`/api/v1/crm/customers?search=${encodeURIComponent(q)}&limit=20&includeSummary=false`, { signal: ctrl.signal })
+        .then((res) => {
+          if (ctrl.signal.aborted) return;
+          setCustomerResults(res?.customers || res?.items || []);
+        })
+        .catch((err) => {
+          if (ctrl.signal.aborted || err?.name === 'AbortError') return;
+          setCustomerResults([]);
+          setCustomerSearchError(err?.message || 'Customer search failed. Please retry.');
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) setSearchingCust(false);
+        });
     }, 220);
     return () => {
       clearTimeout(t);
@@ -160,6 +301,7 @@ export function JobBookingAssignmentDialog({
   useEffect(() => {
     if (!open || !customerId) {
       setContext(null);
+      setLoadingCtx(false);
       return;
     }
     ctxAbort.current?.abort();
@@ -169,73 +311,147 @@ export function JobBookingAssignmentDialog({
     setCtxError('');
     restRequest(`/api/v1/bookings/context?customerId=${encodeURIComponent(customerId)}&date=${encodeURIComponent(scheduledDate)}`, { signal: ctrl.signal })
       .then((res) => {
+        if (ctrl.signal.aborted) return;
         setContext(res);
-        // Never silently pick primary address when multiple active addresses exist!
+        // Never silently pick primary address when multiple active addresses exist
         if (!isJobMode && !locationId && Array.isArray(res?.locations)) {
           const active = res.locations.filter((l) => l.is_active !== false);
           if (active.length === 1) setLocationId(active[0].id);
         }
       })
       .catch((err) => {
-        if (err?.name !== 'AbortError') setCtxError(err?.message || 'Could not load customer booking context.');
+        if (!ctrl.signal.aborted && err?.name !== 'AbortError') {
+          setCtxError(err?.message || 'Could not load customer booking context.');
+        }
       })
-      .finally(() => setLoadingCtx(false));
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingCtx(false);
+      });
     return () => ctrl.abort();
-  }, [open, customerId, scheduledDate]);
+  }, [open, customerId, scheduledDate, contextVersion]);
 
-  // Safe dependent reset when customer changes
+  // Load active Solar AMC contracts when customer + solar assetType selected
+  useEffect(() => {
+    if (!open || isJobMode || !customerId || assetType !== 'solar') {
+      setSolarContracts([]);
+      setSolarContractsError('');
+      setLoadingSolarContracts(false);
+      return;
+    }
+    const ctrl = new AbortController();
+    setLoadingSolarContracts(true);
+    setSolarContractsError('');
+    restRequest(`/api/v1/contracts?contractType=solar_amc&customerId=${encodeURIComponent(customerId)}`, { signal: ctrl.signal })
+      .then((res) => {
+        if (ctrl.signal.aborted) return;
+        setSolarContracts(res?.contracts || []);
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted || err?.name === 'AbortError') return;
+        setSolarContracts([]);
+        setSolarContractsError(err?.message || 'Could not load Solar AMC contracts.');
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingSolarContracts(false);
+      });
+    return () => ctrl.abort();
+  }, [open, isJobMode, customerId, assetType, contextVersion]);
+
+  // Reset dependent state when switching customer
   const handleSelectCustomer = (cust) => {
     setCustomerId(cust.id);
     setCustomerSearch('');
     setCustomerResults([]);
+    setCustomerSearchError('');
     setVehicleId('');
     setSolarId('');
+    setServiceId('');
+    setPackageId('');
+    setAssignedDccStaffId('');
     setLocationId('');
     setConsumableId('');
+    setSolarContractId('');
+    setSolarPlanTarget('');
+    setSolarQuotePreview(null);
+    setSolarQuoteError('');
+    setAddingSolarSite(false);
+    setSolarSiteError('');
+    setStaffId('');
     setServiceability(null);
+    setServiceabilityError('');
     setSlotsData(null);
+    setSlotsError('');
     setStaffData(null);
+    setStaffError('');
     setValidation(null);
+    setValidationError('');
+    setCheckoutState(createDefaultCheckoutState());
+    setCheckoutContext(null);
   };
 
   // Serviceability validation on location / service / date change
   useEffect(() => {
-    if (!open || !customerId || !locationId) {
+    if (!open || isJobMode || !customerId || !locationId) {
       setServiceability(null);
+      setServiceabilityError('');
+      setLoadingSvcbl(false);
       return;
     }
     svcblAbort.current?.abort();
     const ctrl = new AbortController();
     svcblAbort.current = ctrl;
     setLoadingSvcbl(true);
+    setServiceabilityError('');
     restRequest('/api/v1/bookings/serviceability', {
       method: 'POST',
       body: {
         customerId,
         locationId,
-        serviceId: serviceId || null,
+        serviceId: (commercialMode === 'one_time_paid' || commercialMode === 'existing_entitlement') ? (serviceId || null) : null,
         scheduledDate,
         businessUnitId: context?.customer?.business_unit_id || null,
         strictForNewConfirmation: false,
       },
       signal: ctrl.signal,
     })
-      .then((res) => setServiceability(res))
-      .catch(() => {})
-      .finally(() => setLoadingSvcbl(false));
+      .then((res) => {
+        if (!ctrl.signal.aborted) setServiceability(res);
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted || err?.name === 'AbortError') return;
+        setServiceability(null);
+        setServiceabilityError(err?.message || 'Could not verify address serviceability.');
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingSvcbl(false);
+      });
     return () => ctrl.abort();
-  }, [open, customerId, locationId, serviceId, scheduledDate, context?.customer?.business_unit_id]);
+  }, [open, isJobMode, customerId, locationId, serviceId, commercialMode, scheduledDate, context?.customer?.business_unit_id]);
+
+  // Derived flags
+  const isEntitlementScheduleFlow =
+    mode === 'schedule_entitlement' || (mode === 'new_booking' && commercialMode === 'existing_entitlement');
+  const isNewPackageFlow = mode === 'new_booking' && commercialMode === 'new_package';
+  const isOneTimeFlow = mode === 'new_booking' && commercialMode === 'one_time_paid';
+  const isSolarAmcSchedule = isEntitlementScheduleFlow && assetType === 'solar' && Boolean(solarContractId) && !consumableId;
+  const needsSlotAndStaffPicker =
+    isJobMode ||
+    isOneTimeFlow ||
+    (isEntitlementScheduleFlow && !isSolarAmcSchedule);
 
   // Slot capacity lookup
   useEffect(() => {
-    if (!open || !scheduledDate || !serviceId) {
+    if (!open || !needsSlotAndStaffPicker || !scheduledDate || !serviceId) {
       setSlotsData(null);
+      setSlotsError('');
+      setLoadingSlots(false);
       return;
     }
     slotsAbort.current?.abort();
     const ctrl = new AbortController();
     slotsAbort.current = ctrl;
     setLoadingSlots(true);
+    setSlotsError('');
     const params = new URLSearchParams({ date: scheduledDate, serviceId });
     const bu = context?.customer?.business_unit_id;
     const loc = (context?.locations || []).find((l) => String(l.id) === String(locationId));
@@ -243,22 +459,33 @@ export function JobBookingAssignmentDialog({
     if (loc?.city_id) params.set('cityId', loc.city_id);
     if (loc?.zone_id) params.set('zoneId', loc.zone_id);
     restRequest(`/api/v1/bookings/slots?${params.toString()}`, { signal: ctrl.signal })
-      .then((res) => setSlotsData(res))
-      .catch(() => {})
-      .finally(() => setLoadingSlots(false));
+      .then((res) => {
+        if (!ctrl.signal.aborted) setSlotsData(res);
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted || err?.name === 'AbortError') return;
+        setSlotsData(null);
+        setSlotsError(err?.message || 'Could not load available time slots.');
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingSlots(false);
+      });
     return () => ctrl.abort();
-  }, [open, scheduledDate, serviceId, locationId, context]);
+  }, [open, needsSlotAndStaffPicker, scheduledDate, serviceId, locationId, context]);
 
   // Ranked staff availability lookup
   useEffect(() => {
-    if (!open || !scheduledDate) {
+    if (!open || !needsSlotAndStaffPicker || mode === 'reschedule_job' || !scheduledDate) {
       setStaffData(null);
+      setStaffError('');
+      setLoadingStaff(false);
       return;
     }
     staffAbort.current?.abort();
     const ctrl = new AbortController();
     staffAbort.current = ctrl;
     setLoadingStaff(true);
+    setStaffError('');
     const loc = (context?.locations || []).find((l) => String(l.id) === String(locationId));
     restRequest('/api/v1/bookings/staff-availability', {
       method: 'POST',
@@ -274,21 +501,39 @@ export function JobBookingAssignmentDialog({
       },
       signal: ctrl.signal,
     })
-      .then((res) => setStaffData(res))
-      .catch(() => {})
-      .finally(() => setLoadingStaff(false));
+      .then((res) => {
+        if (!ctrl.signal.aborted) setStaffData(res);
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted || err?.name === 'AbortError') return;
+        setStaffData(null);
+        setStaffError(err?.message || 'Could not load staff availability.');
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingStaff(false);
+      });
     return () => ctrl.abort();
-  }, [open, scheduledDate, scheduledTime, serviceId, locationId, context, initialJob?.id, initialJob?.service_category]);
+  }, [open, needsSlotAndStaffPicker, mode, scheduledDate, scheduledTime, serviceId, locationId, context, initialJob?.id, initialJob?.service_category]);
 
-  // Full readiness validation for new bookings
+  // Full readiness validation for one-time & vehicle package bookings
   useEffect(() => {
-    if (!open || isJobMode || !customerId || !locationId || (!serviceId && !consumableId)) {
+    if (!open || isJobMode || !customerId || !locationId) {
       setValidation(null);
+      setValidationError('');
+      return;
+    }
+    const shouldValidateOneTime = isOneTimeFlow && Boolean(serviceId);
+    const shouldValidateVehiclePackage = isNewPackageFlow && assetType === 'vehicle' && Boolean(packageId);
+    const shouldValidateEntitlement = isEntitlementScheduleFlow && Boolean(consumableId) && Boolean(serviceId);
+    if (!shouldValidateOneTime && !shouldValidateVehiclePackage && !shouldValidateEntitlement) {
+      setValidation(null);
+      setValidationError('');
       return;
     }
     valAbort.current?.abort();
     const ctrl = new AbortController();
     valAbort.current = ctrl;
+    setValidationError('');
     restRequest('/api/v1/bookings/validate', {
       method: 'POST',
       body: {
@@ -296,27 +541,73 @@ export function JobBookingAssignmentDialog({
         assetType,
         vehicleId: assetType === 'vehicle' ? vehicleId : null,
         solarId: assetType === 'solar' ? solarId : null,
-        serviceId: serviceId || null,
+        serviceId: (shouldValidateOneTime || shouldValidateEntitlement) ? (serviceId || null) : null,
+        packageId: shouldValidateVehiclePackage ? (packageId || null) : null,
         locationId,
         scheduledDate,
         commercialMode,
-        consumableId: commercialMode === 'existing_entitlement' ? consumableId : null,
+        consumableId: shouldValidateEntitlement ? consumableId : null,
       },
       signal: ctrl.signal,
     })
-      .then((res) => setValidation(res))
-      .catch(() => {});
+      .then((res) => {
+        if (!ctrl.signal.aborted) setValidation(res);
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted || err?.name === 'AbortError') return;
+        setValidation(null);
+        setValidationError(err?.message || 'Could not run booking readiness validation.');
+      });
     return () => ctrl.abort();
-  }, [open, isJobMode, customerId, assetType, vehicleId, solarId, serviceId, locationId, scheduledDate, commercialMode, consumableId]);
+  }, [
+    open,
+    isJobMode,
+    isOneTimeFlow,
+    isNewPackageFlow,
+    isEntitlementScheduleFlow,
+    customerId,
+    assetType,
+    vehicleId,
+    solarId,
+    serviceId,
+    packageId,
+    locationId,
+    scheduledDate,
+    commercialMode,
+    consumableId,
+  ]);
+
+  // Derived selections & catalogue filtering
+  const customerCityId = context?.customer?.city_id || '';
+  const customerBuId = context?.customer?.business_unit_id || '';
 
   const activeAssetEntitlements = useMemo(() => {
     const all = context?.entitlements || [];
     return all.filter((e) => {
+      if (Number(e.available_qty || 0) <= 0) return false;
       if (assetType === 'vehicle') return vehicleId && String(e.vehicle_id) === String(vehicleId);
       return solarId && String(e.solar_id) === String(solarId);
     });
   }, [context?.entitlements, assetType, vehicleId, solarId]);
 
+  const activeSolarContractsForAsset = useMemo(() => {
+    return (solarContracts || []).filter((c) => {
+      if (!['active', 'visits_due'].includes(String(c.status || '').toLowerCase())) return false;
+      if (Number(c.remaining_visits ?? c.planned_visits ?? 0) <= 0) return false;
+      if (solarId && c.solar_installation_id && String(c.solar_installation_id) !== String(solarId)) return false;
+      return true;
+    });
+  }, [solarContracts, solarId]);
+
+  const activeMatchingVehicleBookings = useMemo(() => {
+    if (!customerId || assetType !== 'vehicle' || !vehicleId) return [];
+    return (context?.activeBookings || []).filter(
+      (b) => String(b.status || '').toLowerCase() === 'active' && String(b.vehicle_id || '') === String(vehicleId)
+    );
+  }, [context?.activeBookings, customerId, assetType, vehicleId]);
+
+  const selectedEntitlement = (context?.entitlements || []).find((e) => String(e.consumable_id) === String(consumableId));
+  const selectedSolarContract = activeSolarContractsForAsset.find((c) => String(c.id) === String(solarContractId));
   const selectedVehicle = (context?.vehicles || []).find((v) => String(v.id) === String(vehicleId));
   const selectedSolar = (context?.solarInstallations || []).find((s) => String(s.id) === String(solarId));
   const selectedLocation = (context?.locations || []).find((l) => String(l.id) === String(locationId));
@@ -325,13 +616,266 @@ export function JobBookingAssignmentDialog({
 
   const filteredServices = useMemo(() => {
     return (services || []).filter((s) => {
+      if (!isServiceEligible(s, { cityId: customerCityId })) return false;
       const cat = String(s.category || '').toLowerCase();
       if (cat === 'dcc' || cat === 'daily_car_cleaning') return false;
       if (assetType === 'solar') return cat === 'solar' || cat === 'solar_cleaning';
       return cat !== 'solar' && cat !== 'solar_cleaning';
     });
-  }, [services, assetType]);
+  }, [services, assetType, customerCityId]);
 
+  const vehiclePackages = useMemo(() => {
+    return (packages || []).filter((p) => {
+      if (!isPackageEligible(p, { cityId: customerCityId })) return false;
+      const cls = classifyPackage(p);
+      return cls.requiresVehicle || cls.unresolvedComposition;
+    });
+  }, [packages, customerCityId]);
+
+  const selectedPackage = vehiclePackages.find((p) => String(p.id) === String(packageId)) || null;
+  const packageHasDcc = useMemo(() => {
+    if (!selectedPackage) return false;
+    if (classifyPackage(selectedPackage).hasDcc) return true;
+    const mainSvc = (services || []).find((s) => String(s.id) === String(selectedPackage.main_service_id || ''));
+    const mainCat = String(mainSvc?.category || '').toLowerCase();
+    return mainCat === 'dcc' || mainCat === 'daily_car_cleaning';
+  }, [selectedPackage, services]);
+
+  const dccStaffOptions = useMemo(() => {
+    return (staffList || []).filter((s) => {
+      if (!isStaffActive(s) || !staffMatchesCategory(s, 'dcc')) return false;
+      if (customerBuId && s.business_unit_id && String(s.business_unit_id) !== String(customerBuId)) return false;
+      if (customerCityId && s.city_id && String(s.city_id) !== String(customerCityId)) return false;
+      return true;
+    });
+  }, [staffList, customerBuId, customerCityId]);
+
+  const publishedSolarOptions = useMemo(() => {
+    const out = [];
+    for (const p of packages || []) {
+      if (!isPackageEligible(p, { cityId: customerCityId })) continue;
+      const cls = classifyPackage(p);
+      const hasSolarVer = Array.isArray(p.versions) && p.versions.some((v) => v?.pricing_json?.assetType === 'solar');
+      if (!cls.requiresSolar && !hasSolarVer) continue;
+      const pubVer = (p.versions || []).find((v) => v.status === 'published');
+      if (pubVer) {
+        const cfg = pubVer.pricing_json?.planConfig || {};
+        out.push({
+          value: `package:${pubVer.id}`,
+          label: `${p.name} (${cfg.validity_days || pubVer.validity_days || 365} days)`,
+          cfg,
+        });
+      }
+    }
+    for (const s of services || []) {
+      if (!isServiceEligible(s, { cityId: customerCityId })) continue;
+      const cat = String(s.category || '').toLowerCase();
+      if (cat !== 'solar' && cat !== 'solar_cleaning') continue;
+      const pubVer = (s.versions || []).find((v) => v.status === 'published');
+      if (pubVer) {
+        out.push({
+          value: `service:${pubVer.id}`,
+          label: `${s.name} — One-Time`,
+          cfg: pubVer.config_json || {},
+        });
+      }
+    }
+    return out;
+  }, [packages, services, customerCityId]);
+
+  const selectedSolarOffering = publishedSolarOptions.find((o) => o.value === solarPlanTarget) || null;
+
+  // Authoritative pricing calculation for Checkout
+  const servicePriceMeta = useMemo(() => {
+    if (!selectedService) return null;
+    return resolveItemPricing(selectedService, {
+      kind: 'service',
+      vehicle: assetType === 'vehicle' ? selectedVehicle : null,
+      solar: assetType === 'solar' ? selectedSolar : null,
+    });
+  }, [selectedService, assetType, selectedVehicle, selectedSolar]);
+
+  const packagePriceMeta = useMemo(() => {
+    if (!selectedPackage || !selectedVehicle) return null;
+    return resolveItemPricing(selectedPackage, { kind: 'package', vehicle: selectedVehicle });
+  }, [selectedPackage, selectedVehicle]);
+
+  const checkoutBaseAmount = useMemo(() => {
+    if (isOneTimeFlow) {
+      if (validation?.commercial?.totalAmount != null) return Number(validation.commercial.totalAmount || 0);
+      return servicePriceMeta?.status === 'resolved' ? Number(servicePriceMeta.amount || 0) : 0;
+    }
+    if (isNewPackageFlow && assetType === 'vehicle') {
+      if (validation?.commercial?.totalAmount != null) return Number(validation.commercial.totalAmount || 0);
+      return packagePriceMeta?.status === 'resolved' ? Number(packagePriceMeta.amount || 0) : 0;
+    }
+    if (isNewPackageFlow && assetType === 'solar') {
+      return Number(solarQuotePreview?.totalAmount || 0);
+    }
+    return 0;
+  }, [isOneTimeFlow, isNewPackageFlow, assetType, validation, servicePriceMeta, packagePriceMeta, solarQuotePreview]);
+
+  const showCheckout =
+    (isOneTimeFlow || isNewPackageFlow) &&
+    Boolean(customerId) &&
+    checkoutBaseAmount > 0;
+
+  // Preview Solar quote helper
+  const handleCalculateSolarQuote = async () => {
+    if (!solarId || !solarPlanTarget || !customerId) return;
+    setLoadingSolarQuote(true);
+    setSolarQuoteError('');
+    try {
+      const [targetKind, versionId] = String(solarPlanTarget).split(':');
+      const res = await restRequest('/api/v1/catalogue/pricing/quote', {
+        method: 'POST',
+        body: {
+          ...(targetKind === 'package' ? { packageVersionId: versionId } : { serviceVersionId: versionId }),
+          customerId,
+          solarInstallationId: solarId,
+          visitCount: Math.max(1, Number(solarVisitsCount || 1)),
+        },
+      });
+      setSolarQuotePreview(res?.quote || res);
+    } catch (err) {
+      setSolarQuotePreview(null);
+      setSolarQuoteError(err?.message || 'Unable to calculate Solar quote.');
+    } finally {
+      setLoadingSolarQuote(false);
+    }
+  };
+
+  // Auto-calculate solar quote with AbortController whenever inputs are complete
+  useEffect(() => {
+    if (!open || !isNewPackageFlow || assetType !== 'solar' || !customerId || !solarId || !solarPlanTarget) {
+      setLoadingSolarQuote(false);
+      return;
+    }
+    const vc = Number(solarVisitsCount || 0);
+    if (!Number.isInteger(vc) || vc < 1) return;
+    const ctrl = new AbortController();
+    setLoadingSolarQuote(true);
+    setSolarQuoteError('');
+    const t = setTimeout(() => {
+      const [targetKind, versionId] = String(solarPlanTarget).split(':');
+      restRequest('/api/v1/catalogue/pricing/quote', {
+        method: 'POST',
+        body: {
+          ...(targetKind === 'package' ? { packageVersionId: versionId } : { serviceVersionId: versionId }),
+          customerId,
+          solarInstallationId: solarId,
+          visitCount: Math.max(1, vc),
+        },
+        signal: ctrl.signal,
+      })
+        .then((res) => {
+          if (!ctrl.signal.aborted) setSolarQuotePreview(res?.quote || res);
+        })
+        .catch((err) => {
+          if (ctrl.signal.aborted || err?.name === 'AbortError') return;
+          setSolarQuotePreview(null);
+          setSolarQuoteError(err?.message || 'Unable to calculate Solar quote.');
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) setLoadingSolarQuote(false);
+        });
+    }, 120);
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+    };
+  }, [open, isNewPackageFlow, assetType, customerId, solarId, solarPlanTarget, solarVisitsCount]);
+
+  // Inline Solar installation create
+  const handleSaveNewSolarSite = async () => {
+    const pInfo = resolveSolarPanelInfo(newSolarForm);
+    const rawPanels = String(newSolarForm.panelCount ?? '').trim();
+    if (rawPanels !== '' && (!Number.isInteger(Number(rawPanels)) || Number(rawPanels) <= 0)) {
+      setSolarSiteError('Panel count must be a positive integer.');
+      return;
+    }
+    const rawKw = String(newSolarForm.kwLoad ?? '').trim();
+    if (rawKw !== '' && (!Number.isFinite(Number(rawKw)) || Number(rawKw) <= 0)) {
+      setSolarSiteError('Capacity (kW) must be greater than 0.');
+      return;
+    }
+    if (!pInfo.panelCount) {
+      setSolarSiteError('Enter Panel Count or Capacity (kW) to estimate panels.');
+      return;
+    }
+    setSavingSolarSite(true);
+    setSolarSiteError('');
+    try {
+      const notesTxt = pInfo.isEstimated && pInfo.kwLoad
+        ? `Est. ~${pInfo.panelCount} panels from ${pInfo.kwLoad} kW (@ ${DEFAULT_SOLAR_PANEL_WATTS}W) — verify on-site`
+        : undefined;
+      const res = await restRequest('/api/v1/crm/solar-installations', {
+        method: 'POST',
+        body: {
+          customerId,
+          locationId: locationId || context?.locations?.[0]?.id || undefined,
+          siteLabel: newSolarForm.siteLabel.trim() || 'Solar Rooftop',
+          panelCount: pInfo.panelCount,
+          isEstimated: Boolean(newSolarForm.isEstimated || pInfo.isEstimated),
+          verificationStatus: (newSolarForm.isEstimated || pInfo.isEstimated) ? 'estimated' : 'unverified',
+          kwLoad: pInfo.kwLoad || undefined,
+          ...(notesTxt ? { notes: notesTxt } : {}),
+        },
+      });
+      const createdId = res?.solarInstallation?.id;
+      setAddingSolarSite(false);
+      setNewSolarForm({ siteLabel: '', panelCount: '', kwLoad: '', isEstimated: true });
+      setContextVersion((v) => v + 1);
+      if (createdId) setSolarId(createdId);
+    } catch (err) {
+      setSolarSiteError(err?.message || 'Failed to add solar installation.');
+    } finally {
+      setSavingSolarSite(false);
+    }
+  };
+
+  const handleSaveNewVehicle = async () => {
+    const locId = locationId || context?.locations?.[0]?.id || '';
+    if (!locId) {
+      setVehicleFormError('Select or add a service location first.');
+      return;
+    }
+    const cleanReg = newVehicleForm.platePending ? null : String(newVehicleForm.registrationNo || '').trim().toUpperCase();
+    if (!newVehicleForm.platePending && !cleanReg) {
+      setVehicleFormError('Enter a registration number or tick "Registration number not available yet".');
+      return;
+    }
+    setSavingVehicle(true);
+    setVehicleFormError('');
+    try {
+      const res = await restRequest('/api/v1/crm/vehicles', {
+        method: 'POST',
+        body: {
+          vehicle: {
+            customerId,
+            locationId: locId,
+            registrationNo: cleanReg,
+            platePending: Boolean(newVehicleForm.platePending),
+            carModel: newVehicleForm.carModel.trim() || null,
+            carColor: newVehicleForm.carColor.trim() || null,
+            seaterType: newVehicleForm.seaterType || '5_seater',
+          },
+        },
+      });
+      const createdId = res?.vehicle?.id;
+      setAddingVehicle(false);
+      setNewVehicleForm({ platePending: false, registrationNo: '', carModel: '', carColor: '', seaterType: '5_seater' });
+      setContextVersion((v) => v + 1);
+      if (createdId) setVehicleId(createdId);
+      if (locId && !locationId) setLocationId(locId);
+    } catch (err) {
+      setVehicleFormError(err?.message || 'Failed to add vehicle.');
+    } finally {
+      setSavingVehicle(false);
+    }
+  };
+
+  // Submission gate
   const canSubmit = useMemo(() => {
     if (submitting) return false;
     if (mode === 'assign_job' || mode === 'reassign_job') {
@@ -340,20 +884,79 @@ export function JobBookingAssignmentDialog({
     if (mode === 'reschedule_job') {
       return Boolean(initialJob?.id && scheduledDate && reason.trim());
     }
-    if (mode === 'schedule_entitlement') {
-      return Boolean((initialBookingId || consumableId) && consumableId && scheduledDate && scheduledTime && (!staffId || selectedStaff?.available));
+    if (!customerId || !locationId || !scheduledDate) return false;
+    if (serviceability?.blocking) return false;
+    if (isEntitlementScheduleFlow) {
+      if (isSolarAmcSchedule) {
+        return Boolean(solarId && solarContractId && scheduledDate);
+      }
+      const bId = initialBookingId || selectedEntitlement?.booking_id;
+      return Boolean(
+        bId &&
+        consumableId &&
+        scheduledTime &&
+        (!staffId || selectedStaff?.available)
+      );
     }
+    if (isNewPackageFlow) {
+      if (assetType === 'solar') {
+        const vc = Number(solarVisitsCount || 0);
+        const customOk = solarFrequency !== 'custom' || Boolean(solarCustomDates.trim());
+        return Boolean(
+          solarId &&
+          solarPlanTarget &&
+          Number.isInteger(vc) &&
+          vc >= 1 &&
+          customOk &&
+          solarQuotePreview &&
+          Number(solarQuotePreview.totalAmount || 0) >= 0 &&
+          !solarQuoteError
+        );
+      }
+      return Boolean(
+        vehicleId &&
+        packageId &&
+        (!validation || validation.ready)
+      );
+    }
+    // one_time_paid
     return Boolean(
-      customerId &&
       ((assetType === 'vehicle' && vehicleId) || (assetType === 'solar' && solarId)) &&
       serviceId &&
-      locationId &&
-      scheduledDate &&
-      (!serviceability || !serviceability.blocking) &&
       (!validation || validation.ready) &&
       (!staffId || selectedStaff?.available)
     );
-  }, [submitting, mode, initialJob, staffId, selectedStaff, scheduledDate, scheduledTime, reason, initialBookingId, consumableId, customerId, assetType, vehicleId, solarId, serviceId, locationId, serviceability, validation]);
+  }, [
+    submitting,
+    mode,
+    initialJob,
+    staffId,
+    selectedStaff,
+    customerId,
+    locationId,
+    scheduledDate,
+    scheduledTime,
+    reason,
+    serviceability,
+    isEntitlementScheduleFlow,
+    isSolarAmcSchedule,
+    isNewPackageFlow,
+    initialBookingId,
+    selectedEntitlement,
+    consumableId,
+    assetType,
+    vehicleId,
+    solarId,
+    serviceId,
+    packageId,
+    solarPlanTarget,
+    solarVisitsCount,
+    solarFrequency,
+    solarCustomDates,
+    solarQuotePreview,
+    solarQuoteError,
+    validation,
+  ]);
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
@@ -366,58 +969,127 @@ export function JobBookingAssignmentDialog({
           method: 'POST',
           body: { staffId, scheduledDate, scheduledTime: scheduledTime || null, notes: notes || undefined, idempotencyKey: idemKey },
         });
+        onSuccess?.(res, 'Staff assigned successfully.');
       } else if (mode === 'reassign_job') {
         res = await restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(initialJob.id)}/reassign`, {
           method: 'POST',
           body: { newStaffId: staffId, reason: reason || 'Admin reassignment', idempotencyKey: idemKey },
         });
+        onSuccess?.(res, 'Job reassigned successfully.');
       } else if (mode === 'reschedule_job') {
         res = await restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(initialJob.id)}/reschedule`, {
           method: 'POST',
           body: { scheduledDate, scheduledTime: scheduledTime || null, staffId: staffId || undefined, reason, idempotencyKey: idemKey },
         });
-      } else if (mode === 'schedule_entitlement') {
-        const ent = (context?.entitlements || []).find((e) => String(e.consumable_id) === String(consumableId));
-        const bId = initialBookingId || ent?.booking_id;
-        res = await restRequest(`/api/v1/bookings/${encodeURIComponent(bId)}/visits/schedule`, {
-          method: 'POST',
-          body: { consumableId, scheduledDate, scheduledTime, staffId: staffId || null, notes: notes || null, idempotencyKey: idemKey },
-        });
+        onSuccess?.(res, 'Appointment rescheduled successfully.');
+      } else if (isEntitlementScheduleFlow) {
+        if (isSolarAmcSchedule) {
+          res = await restRequest(`/api/v1/contracts/${encodeURIComponent(solarContractId)}/solar-book-visit`, {
+            method: 'POST',
+            body: { scheduledDate, notes: notes || undefined },
+          });
+          onSuccess?.(res, 'Solar AMC visit scheduled (no additional charge).');
+        } else {
+          const bId = initialBookingId || selectedEntitlement?.booking_id;
+          res = await restRequest(`/api/v1/bookings/${encodeURIComponent(bId)}/visits/schedule`, {
+            method: 'POST',
+            body: { consumableId, scheduledDate, scheduledTime, staffId: staffId || null, notes: notes || null, idempotencyKey: idemKey },
+          });
+          onSuccess?.(res, 'Package visit scheduled (no additional charge).');
+        }
       } else {
-        const svcPriceMeta = selectedService
-          ? resolveItemPricing(selectedService, { kind: 'service', vehicle: selectedVehicle, solar: selectedSolar })
-          : null;
-        const baseAmt = svcPriceMeta?.status === 'resolved' ? Number(svcPriceMeta.amount || 0) : 0;
-        if (baseAmt > 0) {
-          const checkoutErr = validateCheckoutState(checkoutState, baseAmt, 0, checkoutContext);
+        // Chargeable flows: validate checkout first
+        if (checkoutBaseAmount > 0) {
+          const checkoutErr = validateCheckoutState(checkoutState, checkoutBaseAmount, 0, checkoutContext);
           if (checkoutErr) {
             setSubmitError(checkoutErr);
             setSubmitting(false);
             return;
           }
         }
-        const checkoutPayload = baseAmt > 0
+        const checkoutPayload = checkoutBaseAmount > 0
           ? buildCheckoutPayload(checkoutState, { skipAutoStatutory: true, docType: 'standard_service_bill' })
           : undefined;
-        res = await restRequest('/api/v1/bookings/create-one-time', {
-          method: 'POST',
-          body: {
-            customerId,
-            serviceId,
-            assetType,
-            vehicleId: assetType === 'vehicle' ? vehicleId : null,
-            solarId: assetType === 'solar' ? solarId : null,
-            locationId,
-            scheduledDate,
-            scheduledTime: scheduledTime || null,
-            staffId: staffId || null,
-            notes: notes || null,
-            checkout: checkoutPayload,
-            idempotencyKey: idemKey,
-          },
-        });
+
+        if (isNewPackageFlow && assetType === 'solar') {
+          const [targetKind, versionId] = String(solarPlanTarget).split(':');
+          const quoteRes = await restRequest('/api/v1/catalogue/pricing/quote', {
+            method: 'POST',
+            body: {
+              ...(targetKind === 'package' ? { packageVersionId: versionId } : { serviceVersionId: versionId }),
+              customerId,
+              solarInstallationId: solarId,
+              visitCount: Math.max(1, Number(solarVisitsCount || 1)),
+              saveQuote: true,
+            },
+          });
+          const savedQuoteId = quoteRes?.savedQuote?.id;
+          if (!savedQuoteId) throw new Error('Failed to save Solar quote.');
+          const contractRes = await restRequest('/api/v1/contracts/solar/from-quote', {
+            method: 'POST',
+            body: {
+              quoteId: savedQuoteId,
+              startDate: scheduledDate,
+              serviceFrequency: solarFrequency,
+              billingModel: 'advance',
+            },
+          });
+          const contractId = contractRes?.contract?.id;
+          if (!contractId) throw new Error('Failed to create Solar contract.');
+          const customDatesList = solarFrequency === 'custom' && solarCustomDates.trim()
+            ? solarCustomDates.split(',').map((d) => d.trim()).filter(Boolean)
+            : null;
+          res = await restRequest(`/api/v1/contracts/${encodeURIComponent(contractId)}/solar-activate`, {
+            method: 'POST',
+            body: {
+              issueAdvanceInvoice: true,
+              checkout: checkoutPayload,
+              ...(customDatesList?.length ? { customVisitDates: customDatesList } : {}),
+            },
+          });
+          onSuccess?.(res, formatSuccessSummary('Solar plan activated & visits scheduled', res));
+        } else if (isNewPackageFlow) {
+          res = await restRequest('/api/v1/bookings/legacy-create', {
+            method: 'POST',
+            body: {
+              customerId,
+              assetType: 'vehicle',
+              vehicleId,
+              locationId,
+              packageId,
+              frequency: selectedPackage?.items?.[0]?.frequency || 'monthly',
+              validityDays: Number(selectedPackage?.validity_days || 30),
+              assignedDccStaffId: packageHasDcc && assignedDccStaffId ? assignedDccStaffId : undefined,
+              autoRenew: packageHasDcc ? packageAutoRenew : undefined,
+              startDate: scheduledDate,
+              notes: notes || undefined,
+              checkout: checkoutPayload,
+              idempotencyKey: idemKey,
+            },
+          });
+          onSuccess?.(res, formatSuccessSummary('Package booking created', res));
+        } else {
+          res = await restRequest('/api/v1/bookings/create-one-time', {
+            method: 'POST',
+            body: {
+              customerId,
+              serviceId,
+              assetType,
+              vehicleId: assetType === 'vehicle' ? vehicleId : null,
+              solarId: assetType === 'solar' ? solarId : null,
+              locationId,
+              scheduledDate,
+              scheduledTime: scheduledTime || null,
+              staffId: staffId || null,
+              notes: notes || null,
+              checkout: checkoutPayload,
+              idempotencyKey: idemKey,
+            },
+          });
+          const ref = res?.booking?.booking_code || (res?.booking?.id ? `BK-${String(res.booking.id).slice(0, 8).toUpperCase()}` : '');
+          onSuccess?.(res, formatSuccessSummary(ref ? `Service booked (${ref})` : 'Service booked', res));
+        }
       }
-      onSuccess?.(res);
       onClose?.();
     } catch (err) {
       setSubmitError(err?.message || 'Action failed. Please check availability and retry.');
@@ -430,6 +1102,45 @@ export function JobBookingAssignmentDialog({
   if (!open) return null;
 
   const badge = serviceability ? outcomeBadge(serviceability.outcome) : null;
+  const assetReady = Boolean(isJobMode || (assetType === 'vehicle' ? vehicleId : solarId));
+  const offeringReady = Boolean(
+    isJobMode ||
+    (isOneTimeFlow && serviceId) ||
+    (isNewPackageFlow && (assetType === 'vehicle' ? packageId : (solarPlanTarget && solarQuotePreview))) ||
+    (isEntitlementScheduleFlow && (consumableId || solarContractId))
+  );
+  const addressReady = Boolean(isJobMode || (locationId && serviceability && !serviceability.blocking));
+  const staffReady = Boolean(
+    mode === 'reschedule_job' ||
+    (isNewPackageFlow && !packageHasDcc) ||
+    isSolarAmcSchedule ||
+    (isNewPackageFlow && packageHasDcc) ||
+    (customerId && staffData && (!staffId || selectedStaff?.available))
+  );
+
+  const commercialLabel = isOneTimeFlow
+    ? 'One-Time Paid Service'
+    : isNewPackageFlow
+      ? (assetType === 'solar' ? 'New Solar Plan / AMC' : 'New Package / Subscription')
+      : isEntitlementScheduleFlow
+        ? 'Existing Package / AMC (No Charge)'
+        : meta.title;
+
+  const offeringSummaryLabel = isEntitlementScheduleFlow
+    ? (selectedEntitlement?.service_name || selectedEntitlement?.package_name || selectedSolarContract?.contract_number || '—')
+    : isNewPackageFlow
+      ? (assetType === 'solar' ? (selectedSolarOffering?.label || '—') : (selectedPackage?.name || '—'))
+      : (selectedService?.name || initialJob?.service_name_snapshot || initialJob?.service_name || '—');
+
+  const confirmCtaLabel = submitting
+    ? 'Processing...'
+    : isEntitlementScheduleFlow
+      ? 'Schedule Visit'
+      : (mode === 'new_booking' && checkoutBaseAmount > 0)
+        ? getCheckoutConfirmLabel(checkoutState, checkoutBaseAmount, 0)
+        : isNewPackageFlow
+          ? (assetType === 'solar' ? 'Activate Solar Plan' : 'Create Package Booking')
+          : meta.cta;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-0 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="jbad-title">
@@ -438,7 +1149,9 @@ export function JobBookingAssignmentDialog({
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--cwp-border,#e2e8f0)] bg-[var(--cwp-surface-subtle,#f8fafc)] shrink-0">
           <div>
             <h2 id="jbad-title" className="text-base font-semibold">{meta.title}</h2>
-            <p className="text-xs text-[var(--cwp-text-muted,#64748b)]">Verified customer, asset, package eligibility, serviceability & live staff availability</p>
+            <p className="text-xs text-[var(--cwp-text-muted,#64748b)]">
+              One-time service, new package/AMC, or existing package visit — with live serviceability, slots &amp; staff verification
+            </p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close dialog" className="cwp-icon-action rounded-lg p-1.5 hover:bg-black/5">
             <AppIcon name="close" size={18} />
@@ -449,6 +1162,23 @@ export function JobBookingAssignmentDialog({
         <div className="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-[var(--cwp-border,#e2e8f0)]">
           {/* Left Form Sections A–F */}
           <div className="lg:col-span-2 p-5 space-y-5">
+            {handoffQueueMeta && handoffQueueMeta.total > 1 ? (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-950 flex items-center justify-between gap-2">
+                <span>
+                  <strong>Onboarding Booking {handoffQueueMeta.current} of {handoffQueueMeta.total}:</strong> {handoffQueueMeta.label}
+                </span>
+              </div>
+            ) : null}
+            {catalogueError ? (
+              <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 flex items-center justify-between gap-2">
+                <span>{catalogueError}</span>
+                {onRetryCatalogue ? (
+                  <Button type="button" size="sm" variant="secondary" onClick={onRetryCatalogue}>
+                    Retry
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
             {/* Section A: Customer */}
             <section className="space-y-2">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">A. Customer</h3>
@@ -465,24 +1195,49 @@ export function JobBookingAssignmentDialog({
                       className="cwp-field w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
                     />
                   </div>
-                  {searchingCust && <div className="text-xs text-slate-500 flex items-center gap-1"><AppIcon name="progress_activity" size={13} className="animate-spin" />Searching...</div>}
+                  {searchingCust && (
+                    <div className="text-xs text-slate-500 flex items-center gap-1">
+                      <AppIcon name="progress_activity" size={13} className="animate-spin" />
+                      Searching...
+                    </div>
+                  )}
+                  {customerSearchError && (
+                    <div role="alert" className="text-xs text-red-600 rounded-lg border border-red-200 bg-red-50 px-3 py-2">
+                      {customerSearchError}
+                    </div>
+                  )}
+                  {!searchingCust && !customerSearchError && customerSearch.trim().length >= 2 && customerResults.length === 0 && (
+                    <div className="text-xs text-slate-500 rounded-lg border border-[var(--cwp-border,#e2e8f0)] bg-[var(--cwp-surface-subtle,#f8fafc)] px-3 py-2">
+                      No matching active customers found for "{customerSearch.trim()}".
+                    </div>
+                  )}
                   {customerResults.length > 0 && (
                     <div className="border border-[var(--cwp-border,#e2e8f0)] rounded-lg divide-y max-h-48 overflow-y-auto">
-                      {customerResults.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => handleSelectCustomer(c)}
-                          className="w-full text-left px-3 py-2 hover:bg-blue-50/60 flex items-center justify-between gap-2 text-sm"
-                        >
-                          <div>
-                            <div className="font-medium">{c.name}</div>
-                            <div className="text-xs text-slate-500">{c.phone || 'No phone'} · {c.customer_code || ''}</div>
-                          </div>
-                          {c.is_lead && <StatusBadge label="Lead" tone="warning" />}
-                          {c.is_active === false && <StatusBadge label="Inactive" tone="danger" />}
-                        </button>
-                      ))}
+                      {customerResults.map((c) => {
+                        const displayName = c.customerName || c.name || c.full_name || 'Unnamed Customer';
+                        const displayPhone = c.phone || c.customerNumber || c.customer_phone || 'No phone';
+                        const displayCode = c.customerCode || c.customer_code || '';
+                        const regs = Array.isArray(c.vehicles)
+                          ? c.vehicles.map((v) => v?.registration_no || v?.registrationNo).filter(Boolean).join(', ')
+                          : '';
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => handleSelectCustomer(c)}
+                            className="w-full text-left px-3 py-2 hover:bg-blue-50/60 flex items-center justify-between gap-2 text-sm"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium truncate">{displayName}</div>
+                              <div className="text-xs text-slate-500 truncate">
+                                {[displayPhone, displayCode, regs].filter(Boolean).join(' · ')}
+                              </div>
+                            </div>
+                            {c.is_lead && <StatusBadge label="Lead" tone="warning" />}
+                            {c.is_active === false && <StatusBadge label="Inactive" tone="danger" />}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -497,14 +1252,38 @@ export function JobBookingAssignmentDialog({
                     </div>
                   </div>
                   {!isJobMode && (
-                    <Button variant="secondary" size="sm" onClick={() => { setCustomerId(''); setContext(null); setVehicleId(''); setSolarId(''); setLocationId(''); setConsumableId(''); }}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setCustomerId('');
+                        setContext(null);
+                        setVehicleId('');
+                        setSolarId('');
+                        setServiceId('');
+                        setPackageId('');
+                        setLocationId('');
+                        setConsumableId('');
+                        setSolarContractId('');
+                        setSolarPlanTarget('');
+                        setSolarQuotePreview(null);
+                        setStaffId('');
+                        setCheckoutState(createDefaultCheckoutState());
+                        setCheckoutContext(null);
+                      }}
+                    >
                       Change
                     </Button>
                   )}
                 </div>
               )}
               {ctxError && <div role="alert" className="text-xs text-red-600">{ctxError}</div>}
-              {loadingCtx && <div className="text-xs text-slate-500 flex items-center gap-1"><AppIcon name="progress_activity" size={13} className="animate-spin" />Loading assets, packages & addresses...</div>}
+              {loadingCtx && (
+                <div className="text-xs text-slate-500 flex items-center gap-1">
+                  <AppIcon name="progress_activity" size={13} className="animate-spin" />
+                  Loading assets, packages &amp; addresses...
+                </div>
+              )}
             </section>
 
             {/* Section B: Asset */}
@@ -512,11 +1291,35 @@ export function JobBookingAssignmentDialog({
               <section className="space-y-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">B. Asset</h3>
                 {!isJobMode && (
-                  <div className="flex gap-2">
-                    <button type="button" onClick={() => { setAssetType('vehicle'); setSolarId(''); setConsumableId(''); }} className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${assetType === 'vehicle' ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-[var(--cwp-border,#e2e8f0)]'}`}>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAssetType('vehicle');
+                        setSolarId('');
+                        setConsumableId('');
+                        setSolarContractId('');
+                        setServiceId('');
+                        setSolarPlanTarget('');
+                        setSolarQuotePreview(null);
+                        setSolarQuoteError('');
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${assetType === 'vehicle' ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
+                    >
                       <AppIcon name="directions_car" size={14} /> Vehicle ({(context?.vehicles || []).length})
                     </button>
-                    <button type="button" onClick={() => { setAssetType('solar'); setVehicleId(''); setConsumableId(''); }} className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${assetType === 'solar' ? 'border-amber-600 bg-amber-50 text-amber-800' : 'border-[var(--cwp-border,#e2e8f0)]'}`}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAssetType('solar');
+                        setVehicleId('');
+                        setConsumableId('');
+                        setPackageId('');
+                        setServiceId('');
+                        setAssignedDccStaffId('');
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${assetType === 'solar' ? 'border-amber-600 bg-amber-50 text-amber-800' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
+                    >
                       <AppIcon name="solar_power" size={14} /> Solar ({(context?.solarInstallations || []).length})
                     </button>
                   </div>
@@ -528,96 +1331,347 @@ export function JobBookingAssignmentDialog({
                 ) : assetType === 'vehicle' ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {(context?.vehicles || []).map((v) => {
-                      const ents = (context?.entitlements || []).filter((e) => String(e.vehicle_id) === String(v.id));
+                      const ents = (context?.entitlements || []).filter((e) => String(e.vehicle_id) === String(v.id) && Number(e.available_qty || 0) > 0);
                       const active = String(vehicleId) === String(v.id);
                       return (
                         <button
                           key={v.id}
                           type="button"
-                          onClick={() => { setVehicleId(v.id); setConsumableId(''); if (v.location_id && !locationId) setLocationId(v.location_id); }}
+                          onClick={() => {
+                            setVehicleId(v.id);
+                            setConsumableId('');
+                            if (v.location_id && !locationId) setLocationId(v.location_id);
+                          }}
                           className={`text-left rounded-xl border p-3 text-xs space-y-1 transition ${active ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600' : 'border-[var(--cwp-border,#e2e8f0)] hover:border-blue-300'}`}
                         >
                           <div className="font-semibold text-sm flex items-center justify-between gap-2">
                             <span>{v.brand_or_model || v.car_model || 'Vehicle'}</span>
-                            <span className="font-mono text-[11px] text-slate-600">{v.registration_no}</span>
+                            <span className="font-mono text-[11px] text-slate-600">
+                              {v.registration_no || <span className="font-sans text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded font-semibold">Number Plate Pending</span>}
+                            </span>
                           </div>
-                          <div className="text-slate-500">{v.seater_type === '5_plus_seater' ? '5+ Seater' : v.seater_type === '5_seater' ? '5 Seater' : 'Seater unconfirmed'}{v.car_color ? ` · ${v.car_color}` : ''}</div>
+                          <div className="text-slate-500 flex flex-wrap items-center gap-1.5">
+                            <span>
+                              {v.seater_type === '5_plus_seater' ? '5+ Seater' : v.seater_type === '5_seater' ? '5 Seater' : 'Seater unconfirmed'}
+                              {v.car_color ? ` · ${v.car_color}` : ''}
+                            </span>
+                            {v.verification_status === 'verified' && <span className="text-[10px] text-emerald-700 font-semibold">· Verified</span>}
+                            {v.verification_status === 'recheck_required' && <span className="text-[10px] text-amber-700 font-semibold">· Recheck</span>}
+                          </div>
                           <div className="pt-0.5">
                             {ents.length > 0 ? ents.map((e) => (
-                              <div key={e.consumable_id} className="text-[11px] text-emerald-700 font-medium">{e.package_name || e.service_name} — {e.available_qty} available</div>
-                            )) : <div className="text-[11px] text-slate-500">No active package — eligible for paid service</div>}
+                              <div key={e.consumable_id} className="text-[11px] text-emerald-700 font-medium">
+                                {e.package_name || e.service_name} — {e.available_qty} left
+                              </div>
+                            )) : (
+                              <div className="text-[11px] text-slate-500">No active package — buy package or book one-time</div>
+                            )}
                           </div>
                         </button>
                       );
                     })}
-                    {context && (context.vehicles || []).length === 0 && <div className="text-xs text-slate-500">No vehicles registered for this customer.</div>}
+                    {context && (context.vehicles || []).length === 0 && (
+                      <div className="text-xs text-slate-500">No vehicles registered for this customer.</div>
+                    )}
+                    <div className="sm:col-span-2">
+                      {!addingVehicle ? (
+                        <button
+                          type="button"
+                          onClick={() => setAddingVehicle(true)}
+                          className="text-xs font-medium text-sky-700 hover:underline inline-flex items-center gap-1"
+                        >
+                          <AppIcon name="add" size={14} /> Add Vehicle
+                        </button>
+                      ) : (
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                          <label className="flex items-center gap-2 text-xs font-medium text-amber-950 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(newVehicleForm.platePending)}
+                              onChange={(e) => setNewVehicleForm((f) => ({ ...f, platePending: e.target.checked, registrationNo: e.target.checked ? '' : f.registrationNo }))}
+                              className="w-4 h-4 accent-amber-600"
+                            />
+                            Registration number not available yet
+                          </label>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              disabled={Boolean(newVehicleForm.platePending)}
+                              placeholder={newVehicleForm.platePending ? 'Pending on-site capture' : 'Reg No. (e.g. UP32AB1234)'}
+                              value={newVehicleForm.registrationNo}
+                              onChange={(e) => setNewVehicleForm((f) => ({ ...f, registrationNo: e.target.value }))}
+                              className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white disabled:bg-slate-100"
+                            />
+                            <select
+                              value={newVehicleForm.seaterType}
+                              onChange={(e) => setNewVehicleForm((f) => ({ ...f, seaterType: e.target.value }))}
+                              className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white"
+                            >
+                              <option value="5_seater">5 Seater (Hatchback / Sedan)</option>
+                              <option value="5_plus_seater">5+ Seater (SUV / MUV)</option>
+                            </select>
+                            <input
+                              type="text"
+                              placeholder="Model (e.g. Hyundai Creta)"
+                              value={newVehicleForm.carModel}
+                              onChange={(e) => setNewVehicleForm((f) => ({ ...f, carModel: e.target.value }))}
+                              className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Colour (e.g. White)"
+                              value={newVehicleForm.carColor}
+                              onChange={(e) => setNewVehicleForm((f) => ({ ...f, carColor: e.target.value }))}
+                              className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white"
+                            />
+                          </div>
+                          {vehicleFormError && <div role="alert" className="text-xs text-red-600">{vehicleFormError}</div>}
+                          <div className="flex gap-2">
+                            <Button size="sm" variant="primary" loading={savingVehicle} onClick={handleSaveNewVehicle}>
+                              Save Vehicle
+                            </Button>
+                            <Button size="sm" variant="secondary" onClick={() => { setAddingVehicle(false); setVehicleFormError(''); }}>
+                              Cancel
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {(context?.solarInstallations || []).map((s) => {
-                      const ents = (context?.entitlements || []).filter((e) => String(e.solar_id) === String(s.id));
-                      const active = String(solarId) === String(s.id);
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {(context?.solarInstallations || []).map((s) => {
+                        const ents = (context?.entitlements || []).filter((e) => String(e.solar_id) === String(s.id) && Number(e.available_qty || 0) > 0);
+                        const amcs = (solarContracts || []).filter((c) => ['active', 'visits_due'].includes(String(c.status || '').toLowerCase()) && Number(c.remaining_visits ?? c.planned_visits ?? 0) > 0 && (!c.solar_installation_id || String(c.solar_installation_id) === String(s.id)));
+                        const active = String(solarId) === String(s.id);
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => {
+                              setSolarId(s.id);
+                              setConsumableId('');
+                              setSolarContractId('');
+                              setSolarQuotePreview(null);
+                              if (s.location_id && !locationId) setLocationId(s.location_id);
+                            }}
+                            className={`text-left rounded-xl border p-3 text-xs space-y-1 transition ${active ? 'border-amber-600 bg-amber-50/70 ring-1 ring-amber-600' : 'border-[var(--cwp-border,#e2e8f0)] hover:border-amber-300'}`}
+                          >
+                            <div className="font-semibold text-sm flex items-center justify-between gap-2">
+                              <span>{s.site_label || 'Solar Site'}</span>
+                              {(s.is_estimated || s.verification_status === 'estimated') && (
+                                <span className="text-[10px] font-semibold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">Estimated</span>
+                              )}
+                              {s.verification_status === 'verified' && (
+                                <span className="text-[10px] font-semibold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">Verified</span>
+                              )}
+                            </div>
+                            <div className="text-slate-500">{formatSolarPanelsLabel(s)}{s.kw_load ? ` · ${s.kw_load} kW` : ''}</div>
+                            {ents.map((e) => (
+                              <div key={e.consumable_id} className="text-[11px] text-emerald-700 font-medium">
+                                {e.package_name || e.service_name} — {e.available_qty} visits left
+                              </div>
+                            ))}
+                            {amcs.map((c) => (
+                              <div key={c.id} className="text-[11px] text-emerald-700 font-medium">
+                                AMC {c.contract_number || ''} — {c.remaining_visits ?? c.planned_visits} visits left
+                              </div>
+                            ))}
+                            {ents.length === 0 && amcs.length === 0 && (
+                              <div className="text-[11px] text-slate-500">No active AMC — buy plan or book one-time</div>
+                            )}
+                          </button>
+                        );
+                      })}
+                      {context && (context.solarInstallations || []).length === 0 && (
+                        <div className="text-xs text-slate-500">No solar installations registered.</div>
+                      )}
+                    </div>
+
+                    {/* Inline Add Solar Installation */}
+                    {!addingSolarSite ? (
+                      <button
+                        type="button"
+                        onClick={() => setAddingSolarSite(true)}
+                        className="text-xs font-medium text-sky-700 hover:underline inline-flex items-center gap-1"
+                      >
+                        <AppIcon name="add" size={14} /> Add Solar Installation
+                      </button>
+                    ) : (() => {
+                      const pInfo = resolveSolarPanelInfo(newSolarForm);
                       return (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() => { setSolarId(s.id); setConsumableId(''); if (s.location_id && !locationId) setLocationId(s.location_id); }}
-                          className={`text-left rounded-xl border p-3 text-xs space-y-1 transition ${active ? 'border-amber-600 bg-amber-50/70 ring-1 ring-amber-600' : 'border-[var(--cwp-border,#e2e8f0)] hover:border-amber-300'}`}
-                        >
-                          <div className="font-semibold text-sm">{s.site_label || 'Solar Site'}</div>
-                          <div className="text-slate-500">{formatSolarPanelsLabel(s)}{s.kw_load ? ` · ${s.kw_load} kW` : ''}</div>
-                          {ents.length > 0 ? ents.map((e) => (
-                            <div key={e.consumable_id} className="text-[11px] text-emerald-700 font-medium">{e.package_name || e.service_name} — {e.available_qty} visits available</div>
-                          )) : <div className="text-[11px] text-slate-500">No active AMC — eligible for paid solar service</div>}
-                        </button>
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              placeholder="Site label (e.g. Terrace)"
+                              value={newSolarForm.siteLabel}
+                              onChange={(e) => setNewSolarForm((f) => ({ ...f, siteLabel: e.target.value }))}
+                              className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white"
+                            />
+                            <input
+                              type="number"
+                              min="1"
+                              placeholder={pInfo.isEstimated ? `~${pInfo.panelCount} (est.)` : 'Panels (e.g. 12)'}
+                              value={newSolarForm.panelCount}
+                              onChange={(e) => setNewSolarForm((f) => ({ ...f, panelCount: e.target.value }))}
+                              className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white"
+                            />
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0.1"
+                              placeholder="kW (e.g. 5.5)"
+                              value={newSolarForm.kwLoad}
+                              onChange={(e) => setNewSolarForm((f) => ({ ...f, kwLoad: e.target.value }))}
+                              className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white"
+                            />
+                          </div>
+                          <label className="flex items-center gap-2 text-xs font-medium text-amber-950 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(newSolarForm.isEstimated || pInfo.isEstimated)}
+                              onChange={(e) => setNewSolarForm((f) => ({ ...f, isEstimated: e.target.checked }))}
+                              className="w-4 h-4 accent-amber-600"
+                            />
+                            Estimated panel count – verify on site
+                          </label>
+                          {pInfo.isEstimated && pInfo.panelCount && (
+                            <p className="text-[11px] text-amber-800">
+                              Auto-estimated: <strong>~{pInfo.panelCount} panels</strong> from {pInfo.kwLoad} kW (@ {DEFAULT_SOLAR_PANEL_WATTS}W avg) — verify on-site.
+                            </p>
+                          )}
+                          {solarSiteError && <div role="alert" className="text-xs text-red-600">{solarSiteError}</div>}
+                          <div className="flex gap-2">
+                            <Button size="sm" variant="primary" loading={savingSolarSite} onClick={handleSaveNewSolarSite}>
+                              Save Site
+                            </Button>
+                            <Button size="sm" variant="secondary" onClick={() => { setAddingSolarSite(false); setSolarSiteError(''); }}>
+                              Cancel
+                            </Button>
+                          </div>
+                        </div>
                       );
-                    })}
-                    {context && (context.solarInstallations || []).length === 0 && <div className="text-xs text-slate-500">No solar installations registered.</div>}
+                    })()}
                   </div>
                 )}
               </section>
             )}
 
-            {/* Section C: Service & Commercial Eligibility */}
+            {/* Section C: Service & Commercial Basis */}
             {customerId && !isJobMode && (
-              <section className="space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">C. Service & Commercial Basis</h3>
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" onClick={() => setCommercialMode('existing_entitlement')} className={`px-3 py-1.5 rounded-lg text-xs font-medium border ${commercialMode === 'existing_entitlement' ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-[var(--cwp-border,#e2e8f0)]'}`}>
-                    <AppIcon name="inventory_2" size={14} className="inline mr-1" />Use Existing Package ({activeAssetEntitlements.length})
-                  </button>
-                  <button type="button" onClick={() => { setCommercialMode('one_time_paid'); setConsumableId(''); }} className={`px-3 py-1.5 rounded-lg text-xs font-medium border ${commercialMode === 'one_time_paid' ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-[var(--cwp-border,#e2e8f0)]'}`}>
-                    New One-Time Paid Service
-                  </button>
-                </div>
-
-                {commercialMode === 'existing_entitlement' ? (
-                  <div className="space-y-2">
-                    {activeAssetEntitlements.length === 0 ? (
-                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-                        No package benefit applies to this specific asset. Benefits belonging to other vehicles cannot be used here — switch to "New One-Time Paid Service" if needed.
-                      </div>
-                    ) : activeAssetEntitlements.map((e) => (
-                      <button
-                        key={e.consumable_id}
-                        type="button"
-                        onClick={() => { setConsumableId(e.consumable_id); setServiceId(e.service_id || serviceId); }}
-                        className={`w-full text-left rounded-xl border p-3 text-xs ${String(consumableId) === String(e.consumable_id) ? 'border-emerald-600 bg-emerald-50/70' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
-                      >
-                        <div className="font-semibold text-sm">{e.service_name || e.package_name}</div>
-                        <div className="text-slate-600 mt-1 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
-                          <span>Purchased: <strong>{e.total_qty}</strong></span>
-                          <span>Consumed: <strong>{e.consumed_qty}</strong></span>
-                          <span>Reserved: <strong>{e.reserved_qty}</strong></span>
-                          <span className="text-emerald-700">Available: <strong>{e.available_qty}</strong></span>
-                          <span>Unconsumed: <strong>{e.remaining_unconsumed_qty}</strong></span>
-                          {e.valid_until && <span>Valid until: {formatIstDateDisplay(e.valid_until)}</span>}
-                        </div>
-                      </button>
-                    ))}
+              <section className="space-y-2.5">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">C. Service &amp; Commercial Basis</h3>
+                {mode !== 'schedule_entitlement' && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCommercialMode('one_time_paid');
+                        setConsumableId('');
+                        setSolarContractId('');
+                        setPackageId('');
+                        setSolarPlanTarget('');
+                        setSolarQuotePreview(null);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${commercialMode === 'one_time_paid' ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
+                    >
+                      <AppIcon name="event_available" size={14} /> One-Time Paid Service
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCommercialMode('new_package');
+                        setConsumableId('');
+                        setSolarContractId('');
+                        setServiceId('');
+                        setScheduledTime('');
+                        setStaffId('');
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${commercialMode === 'new_package' ? 'border-indigo-600 bg-indigo-50 text-indigo-800' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
+                    >
+                      <AppIcon name="inventory_2" size={14} /> New Package / Plan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCommercialMode('existing_entitlement');
+                        setPackageId('');
+                        setSolarPlanTarget('');
+                        setSolarQuotePreview(null);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${commercialMode === 'existing_entitlement' ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
+                    >
+                      <AppIcon name="verified" size={14} />
+                      Use Existing Package ({activeAssetEntitlements.length + (assetType === 'solar' ? activeSolarContractsForAsset.length : 0)})
+                    </button>
                   </div>
-                ) : (
-                  <div className="space-y-1">
+                )}
+
+                {/* Mode 1: Existing Package / Entitlement / Solar AMC */}
+                {isEntitlementScheduleFlow && (
+                  <div className="space-y-2">
+                    {loadingSolarContracts && assetType === 'solar' && (
+                      <div className="text-xs text-slate-500">Loading Solar AMC contracts...</div>
+                    )}
+                    {solarContractsError && assetType === 'solar' && (
+                      <div role="alert" className="text-xs text-red-600">{solarContractsError}</div>
+                    )}
+                    {activeAssetEntitlements.length === 0 && (assetType !== 'solar' || activeSolarContractsForAsset.length === 0) ? (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                        No active package benefit or AMC applies to this specific asset. Switch to "One-Time Paid Service" or "New Package / Plan".
+                      </div>
+                    ) : (
+                      <>
+                        {activeAssetEntitlements.map((e) => (
+                          <button
+                            key={e.consumable_id}
+                            type="button"
+                            onClick={() => {
+                              setConsumableId(e.consumable_id);
+                              setSolarContractId('');
+                              setServiceId(e.service_id || serviceId);
+                            }}
+                            className={`w-full text-left rounded-xl border p-3 text-xs ${String(consumableId) === String(e.consumable_id) ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
+                          >
+                            <div className="font-semibold text-sm">{e.service_name || e.package_name}</div>
+                            <div className="text-slate-600 mt-1 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
+                              <span>Purchased: <strong>{e.total_qty}</strong></span>
+                              <span>Consumed: <strong>{e.consumed_qty}</strong></span>
+                              <span>Reserved: <strong>{e.reserved_qty}</strong></span>
+                              <span className="text-emerald-700">Available: <strong>{e.available_qty}</strong></span>
+                              {e.valid_until && <span>Valid until: {formatIstDateDisplay(e.valid_until)}</span>}
+                            </div>
+                          </button>
+                        ))}
+                        {assetType === 'solar' && activeSolarContractsForAsset.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => {
+                              setSolarContractId(c.id);
+                              setConsumableId('');
+                              setScheduledTime('');
+                              setStaffId('');
+                            }}
+                            className={`w-full text-left rounded-xl border p-3 text-xs ${String(solarContractId) === String(c.id) ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
+                          >
+                            <div className="font-semibold text-sm">Solar AMC Contract {c.contract_number || ''}</div>
+                            <div className="text-slate-600 mt-1 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
+                              <span>Remaining visits: <strong className="text-emerald-700">{c.remaining_visits ?? c.planned_visits}</strong></span>
+                              {c.end_date && <span>Valid until: {formatIstDateDisplay(c.end_date)}</span>}
+                            </div>
+                          </button>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* Mode 2: One-Time Paid Service */}
+                {isOneTimeFlow && (
+                  <div className="space-y-1.5">
                     <label htmlFor="jbad-service" className="text-xs font-medium">Select Service</label>
                     <select
                       id="jbad-service"
@@ -633,10 +1687,181 @@ export function JobBookingAssignmentDialog({
                       ))}
                     </select>
                     {validation?.commercial && (
-                      <div className="text-xs text-slate-600 pt-1">
-                        Authoritative price: <strong>₹{validation.commercial.totalAmount}</strong> · {validation.commercial.basisLabel}
+                      <div className="text-xs text-slate-600 pt-0.5">
+                        Authoritative price: <strong>{formatCurrency(validation.commercial.totalAmount)}</strong> · {validation.commercial.basisLabel}
                       </div>
                     )}
+                    {!validation?.commercial && servicePriceMeta?.label && (
+                      <div className="text-xs text-slate-600 pt-0.5">
+                        Estimate: <strong>{servicePriceMeta.label}</strong>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Mode 3: New Package / Subscription / Solar AMC */}
+                {isNewPackageFlow && assetType === 'vehicle' && (
+                  <div className="space-y-2.5">
+                    {activeMatchingVehicleBookings.length > 0 && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                        <span>This vehicle already has <strong>{activeMatchingVehicleBookings.length}</strong> active package/booking.</span>
+                        {activeAssetEntitlements.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCommercialMode('existing_entitlement');
+                              setPackageId('');
+                            }}
+                            className="font-semibold underline text-amber-900"
+                          >
+                            Switch to Existing Package
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    <div className="space-y-1">
+                      <label htmlFor="jbad-package" className="text-xs font-medium">Select Vehicle Package / Subscription</label>
+                      <select
+                        id="jbad-package"
+                        value={packageId}
+                        onChange={(e) => setPackageId(e.target.value)}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
+                      >
+                        <option value="">— Choose a package —</option>
+                        {vehiclePackages.map((p) => {
+                          const pr = resolveItemPricing(p, { kind: 'package', vehicle: selectedVehicle });
+                          return (
+                            <option key={p.id} value={p.id}>
+                              {p.name}{p.validity_days ? ` (${p.validity_days} days)` : ''}{pr?.status === 'resolved' ? ` — ${formatCurrency(pr.amount)}` : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                    {selectedPackage && (
+                      <div className="text-xs text-slate-600 flex flex-wrap gap-x-3 gap-y-1">
+                        <span>Price: <strong>{checkoutBaseAmount > 0 ? formatCurrency(checkoutBaseAmount) : (packagePriceMeta?.label || 'Not configured')}</strong></span>
+                        <span>Validity: <strong>{selectedPackage.validity_days || 30} days</strong></span>
+                        {packageHasDcc && <span className="text-indigo-700 font-medium">Includes Daily Car Cleaning (DCC)</span>}
+                      </div>
+                    )}
+                    {packageHasDcc && (
+                      <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 space-y-2.5">
+                        <div className="space-y-1">
+                          <label htmlFor="jbad-dcc-staff" className="text-xs font-medium text-indigo-950">Preferred DCC Staff (optional)</label>
+                          <select
+                            id="jbad-dcc-staff"
+                            value={assignedDccStaffId}
+                            onChange={(e) => setAssignedDccStaffId(e.target.value)}
+                            className="w-full px-3 py-2 text-sm rounded-lg border border-indigo-200 bg-white"
+                          >
+                            <option value="">Assign later in Route Planning</option>
+                            {dccStaffOptions.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name || s.staff_name}{s.staff_code ? ` (${s.staff_code})` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <label className="flex items-center gap-2 text-xs text-indigo-950 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={packageAutoRenew}
+                            onChange={(e) => setPackageAutoRenew(e.target.checked)}
+                            className="rounded border-indigo-300"
+                          />
+                          <span>Enable automatic monthly renewal (recommended for DCC subscriptions)</span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {isNewPackageFlow && assetType === 'solar' && (
+                  <div className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50/40 p-3">
+                    <div className="space-y-1">
+                      <label htmlFor="jbad-solar-plan" className="text-xs font-medium">Select Published Solar Plan / Offering</label>
+                      <select
+                        id="jbad-solar-plan"
+                        value={solarPlanTarget}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const opt = publishedSolarOptions.find((o) => o.value === val);
+                          setSolarPlanTarget(val);
+                          setSolarQuotePreview(null);
+                          setSolarQuoteError('');
+                          if (opt?.cfg?.visits_count) setSolarVisitsCount(String(opt.cfg.visits_count));
+                          if (opt?.cfg?.schedule_config?.interval) setSolarFrequency(opt.cfg.schedule_config.interval);
+                        }}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-amber-200 bg-white"
+                      >
+                        <option value="">— Choose a solar plan —</option>
+                        {publishedSolarOptions.map((o) => (
+                          <option key={o.value} value={o.value}>{o.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label htmlFor="jbad-solar-visits" className="text-xs font-medium">Visits Count</label>
+                        <input
+                          id="jbad-solar-visits"
+                          type="number"
+                          min="1"
+                          value={solarVisitsCount}
+                          onChange={(e) => { setSolarVisitsCount(e.target.value); setSolarQuotePreview(null); }}
+                          className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-amber-200 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="jbad-solar-freq" className="text-xs font-medium">Visit Frequency</label>
+                        <select
+                          id="jbad-solar-freq"
+                          value={solarFrequency}
+                          onChange={(e) => setSolarFrequency(e.target.value)}
+                          className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-amber-200 bg-white"
+                        >
+                          <option value="one_time">One-Time</option>
+                          <option value="monthly">Monthly</option>
+                          <option value="quarterly">Quarterly</option>
+                          <option value="semi_annual">Half-Yearly</option>
+                          <option value="custom">Custom Dates</option>
+                        </select>
+                      </div>
+                    </div>
+                    {solarFrequency === 'custom' && (
+                      <div>
+                        <label htmlFor="jbad-solar-custom" className="text-xs font-medium">Custom Visit Dates (YYYY-MM-DD, comma-separated)</label>
+                        <input
+                          id="jbad-solar-custom"
+                          type="text"
+                          value={solarCustomDates}
+                          onChange={(e) => setSolarCustomDates(e.target.value)}
+                          placeholder="2027-01-15, 2027-04-15"
+                          className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-amber-200 bg-white"
+                        />
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <div className="text-xs">
+                        {loadingSolarQuote && <span className="text-slate-500">Calculating quote...</span>}
+                        {!loadingSolarQuote && solarQuotePreview && (
+                          <span className="font-semibold text-emerald-800">
+                            Quote Total ({solarQuotePreview.visitCount || solarVisitsCount} visits): {formatCurrency(solarQuotePreview.totalAmount)}
+                          </span>
+                        )}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={!solarId || !solarPlanTarget || loadingSolarQuote}
+                        loading={loadingSolarQuote}
+                        onClick={handleCalculateSolarQuote}
+                      >
+                        Refresh Quote
+                      </Button>
+                    </div>
+                    {solarQuoteError && <div role="alert" className="text-xs text-red-600">{solarQuoteError}</div>}
                   </div>
                 )}
               </section>
@@ -658,7 +1883,7 @@ export function JobBookingAssignmentDialog({
                         key={l.id}
                         type="button"
                         onClick={() => setLocationId(l.id)}
-                        className={`w-full text-left rounded-xl border p-3 text-xs space-y-0.5 ${active ? 'border-blue-600 bg-blue-50/70' : 'border-[var(--cwp-border,#e2e8f0)] hover:border-blue-300'}`}
+                        className={`w-full text-left rounded-xl border p-3 text-xs space-y-0.5 ${active ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600' : 'border-[var(--cwp-border,#e2e8f0)] hover:border-blue-300'}`}
                       >
                         <div className="font-semibold text-sm flex items-center gap-1.5">
                           <AppIcon name="location_on" size={14} className="text-slate-500" />
@@ -671,6 +1896,11 @@ export function JobBookingAssignmentDialog({
                       </button>
                     );
                   })}
+                  {serviceabilityError && (
+                    <div role="alert" className="rounded-lg p-2.5 text-xs bg-red-50 text-red-800 border border-red-200">
+                      {serviceabilityError}
+                    </div>
+                  )}
                   {serviceability?.reasons?.length > 0 && (
                     <div className={`rounded-lg p-2.5 text-xs ${serviceability.blocking ? 'bg-red-50 text-red-800 border border-red-200' : 'bg-amber-50 text-amber-900 border border-amber-200'}`}>
                       {serviceability.reasons.join(' ')}
@@ -680,46 +1910,80 @@ export function JobBookingAssignmentDialog({
               </section>
             )}
 
-            {/* Section E: Appointment Date & Time */}
+            {/* Section E: Date & Time */}
             {customerId && (
               <section className="space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">E. Appointment Date & Time (IST)</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">
+                  E. {isNewPackageFlow ? 'Start Date (IST)' : 'Appointment Date & Time (IST)'}
+                </h3>
+                <div className={`grid grid-cols-1 ${needsSlotAndStaffPicker ? 'sm:grid-cols-2' : ''} gap-3`}>
                   <div>
-                    <label htmlFor="jbad-date" className="text-xs font-medium flex items-center gap-1"><AppIcon name="calendar_today" size={14} />Date</label>
-                    <input id="jbad-date" type="date" value={scheduledDate} onChange={(e) => { setScheduledDate(e.target.value); setScheduledTime(''); }} className="cwp-field mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]" />
+                    <label htmlFor="jbad-date" className="text-xs font-medium flex items-center gap-1">
+                      <AppIcon name="calendar_today" size={14} />{isNewPackageFlow ? 'Start Date' : 'Date'}
+                    </label>
+                    <input
+                      id="jbad-date"
+                      type="date"
+                      value={scheduledDate}
+                      onChange={(e) => { setScheduledDate(e.target.value); setScheduledTime(''); }}
+                      className="cwp-field mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
+                    />
                   </div>
-                  <div>
-                    <label htmlFor="jbad-time" className="text-xs font-medium flex items-center gap-1"><AppIcon name="schedule" size={14} />Time Slot</label>
-                    {loadingSlots ? (
-                      <div className="mt-2 text-xs text-slate-500">Loading slots...</div>
-                    ) : slotsData?.slots?.length > 0 ? (
-                      <select id="jbad-time" value={scheduledTime} onChange={(e) => setScheduledTime(e.target.value)} className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]">
-                        <option value="">— Select time slot —</option>
-                        {slotsData.slots.map((sl) => (
-                          <option key={sl.time} value={sl.time} disabled={!sl.available}>
-                            {formatIstTime(sl.time, { includeSeconds: false })}{sl.available ? '' : ` (Unavailable${sl.reason ? `: ${sl.reason}` : ''})`}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input id="jbad-time" type="time" value={scheduledTime} onChange={(e) => setScheduledTime(e.target.value)} className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]" />
-                    )}
-                  </div>
+                  {needsSlotAndStaffPicker && (
+                    <div>
+                      <label htmlFor="jbad-time" className="text-xs font-medium flex items-center gap-1">
+                        <AppIcon name="schedule" size={14} />Time Slot{isEntitlementScheduleFlow && !isSolarAmcSchedule ? ' *' : ''}
+                      </label>
+                      {loadingSlots ? (
+                        <div className="mt-2 text-xs text-slate-500">Loading slots...</div>
+                      ) : slotsData?.slots?.length > 0 ? (
+                        <select
+                          id="jbad-time"
+                          value={scheduledTime}
+                          onChange={(e) => setScheduledTime(e.target.value)}
+                          className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
+                        >
+                          <option value="">— Select time slot —</option>
+                          {slotsData.slots.map((sl) => (
+                            <option key={sl.time} value={sl.time} disabled={!sl.available}>
+                              {formatIstTime(sl.time, { includeSeconds: false })}{sl.available ? '' : ` (Unavailable${sl.reason ? `: ${sl.reason}` : ''})`}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          id="jbad-time"
+                          type="time"
+                          value={scheduledTime}
+                          onChange={(e) => setScheduledTime(e.target.value)}
+                          className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
+                        />
+                      )}
+                    </div>
+                  )}
                 </div>
+                {slotsError && <div role="alert" className="text-xs text-red-600">{slotsError}</div>}
                 {slotsData?.warning && <div className="text-xs text-amber-700">{slotsData.warning}</div>}
               </section>
             )}
 
             {/* Section F: Staff Availability */}
-            {customerId && mode !== 'reschedule_job' && (
+            {customerId && needsSlotAndStaffPicker && mode !== 'reschedule_job' && (
               <section className="space-y-2">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">F. Staff Selection</h3>
-                  {staffData && <span className="text-[11px] text-slate-500">{staffData.availableCount} available · {staffData.unavailableCount} unavailable</span>}
+                  {staffData && (
+                    <span className="text-[11px] text-slate-500">
+                      {staffData.availableCount} available · {staffData.unavailableCount} unavailable
+                    </span>
+                  )}
                 </div>
+                {staffError && <div role="alert" className="text-xs text-red-600">{staffError}</div>}
                 {loadingStaff ? (
-                  <div className="text-xs text-slate-500 flex items-center gap-1"><AppIcon name="progress_activity" size={13} className="animate-spin" />Checking live staff schedules, leave & DCC routes...</div>
+                  <div className="text-xs text-slate-500 flex items-center gap-1">
+                    <AppIcon name="progress_activity" size={13} className="animate-spin" />
+                    Checking live staff schedules, leave &amp; DCC routes...
+                  </div>
                 ) : (
                   <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
                     {(staffData?.staff || []).map((st) => {
@@ -729,7 +1993,7 @@ export function JobBookingAssignmentDialog({
                           key={st.staffId}
                           type="button"
                           disabled={!st.available}
-                          onClick={() => setStaffId(st.staffId)}
+                          onClick={() => setStaffId(active ? '' : st.staffId)}
                           className={`w-full text-left rounded-lg border p-2.5 text-xs flex items-start justify-between gap-2 transition ${
                             !st.available
                               ? 'opacity-65 cursor-not-allowed bg-slate-50/70 border-slate-200'
@@ -751,53 +2015,69 @@ export function JobBookingAssignmentDialog({
                         </button>
                       );
                     })}
-                    {staffData && (staffData.staff || []).length === 0 && <div className="text-xs text-slate-500">No active staff match this scope.</div>}
+                    {staffData && (staffData.staff || []).length === 0 && (
+                      <div className="text-xs text-slate-500">No active staff match this scope.</div>
+                    )}
                   </div>
                 )}
               </section>
             )}
 
-            {/* Notes / Reason */}
-            {mode === 'schedule_entitlement' && (
+            {/* Existing package zero-charge assurance banner */}
+            {isEntitlementScheduleFlow && customerId && (
               <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 px-3 py-2.5 text-xs text-sky-900 dark:text-sky-200 flex items-start gap-2">
                 <AppIcon name="verified" size={16} className="shrink-0 mt-0.5 text-sky-600" />
                 <div>
-                  <p className="font-semibold">Covered by existing package — no duplicate charge</p>
-                  <p className="text-[11px] opacity-90">This visit consumes an existing entitlement. No new bill or payment requirement will be created.</p>
+                  <p className="font-semibold">Covered by existing package / AMC — no duplicate charge</p>
+                  <p className="text-[11px] opacity-90">This visit consumes an existing entitlement or AMC visit. No new bill or payment requirement will be created.</p>
                 </div>
               </div>
             )}
-            {mode === 'new_booking' && serviceId && customerId && (() => {
-              const svcPriceMeta = selectedService
-                ? resolveItemPricing(selectedService, { kind: 'service', vehicle: selectedVehicle, solar: selectedSolar })
-                : null;
-              const baseAmt = svcPriceMeta?.status === 'resolved' ? Number(svcPriceMeta.amount || 0) : 0;
-              if (baseAmt <= 0) return null;
-              return (
-                <BookingCheckoutSection
-                  value={checkoutState}
-                  onChange={setCheckoutState}
-                  customerId={customerId}
-                  businessUnitId={context?.customer?.business_unit_id || ''}
-                  serviceLabel={selectedService?.name || 'One-Time Service'}
-                  assetLabel={assetType === 'vehicle' ? (selectedVehicle?.registration_no || '') : (selectedSolar ? formatSolarPanelsLabel(selectedSolar) : '')}
-                  baseAmount={baseAmt}
-                  addonsTotal={0}
-                  docType="standard_service_bill"
-                  onContextLoaded={setCheckoutContext}
-                />
-              );
-            })()}
+
+            {/* Universal Financial Checkout Section */}
+            {showCheckout && (
+              <BookingCheckoutSection
+                value={checkoutState}
+                onChange={setCheckoutState}
+                customerId={customerId}
+                businessUnitId={customerBuId}
+                serviceLabel={
+                  isNewPackageFlow
+                    ? (assetType === 'solar' ? (selectedSolarOffering?.label || 'Solar Plan') : (selectedPackage?.name || 'Package'))
+                    : (selectedService?.name || 'One-Time Service')
+                }
+                assetLabel={assetType === 'vehicle' ? (selectedVehicle?.registration_no || '') : (selectedSolar ? formatSolarPanelsLabel(selectedSolar) : '')}
+                baseAmount={checkoutBaseAmount}
+                addonsTotal={0}
+                docType="standard_service_bill"
+                onContextLoaded={setCheckoutContext}
+              />
+            )}
+
+            {/* Notes / Reason */}
             <section className="space-y-2">
               {(mode === 'reassign_job' || mode === 'reschedule_job') ? (
                 <div>
                   <label htmlFor="jbad-reason" className="text-xs font-medium">Reason *</label>
-                  <input id="jbad-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why is this job being changed?" className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]" />
+                  <input
+                    id="jbad-reason"
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    placeholder="Why is this job being changed?"
+                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
+                  />
                 </div>
               ) : (
                 <div>
                   <label htmlFor="jbad-notes" className="text-xs font-medium">Instructions / Notes (optional)</label>
-                  <textarea id="jbad-notes" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Access or work instructions for staff..." className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]" />
+                  <textarea
+                    id="jbad-notes"
+                    rows={2}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Access or work instructions for staff..."
+                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
+                  />
                 </div>
               )}
             </section>
@@ -805,34 +2085,40 @@ export function JobBookingAssignmentDialog({
 
           {/* Right Summary Sidebar — Section G Final Review */}
           <aside className="p-5 bg-[var(--cwp-surface-subtle,#f8fafc)] space-y-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">G. Readiness & Summary</h3>
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">G. Readiness &amp; Summary</h3>
             <dl className="space-y-2 text-xs">
               <div><dt className="text-slate-500">Customer</dt><dd className="font-medium">{context?.customer?.name || initialJob?.customer_name || '—'}</dd></div>
               <div><dt className="text-slate-500">Asset</dt><dd className="font-medium">{isJobMode ? ([initialJob?.registration_no, initialJob?.car_model].filter(Boolean).join(' · ') || 'Job asset') : assetType === 'vehicle' ? (selectedVehicle ? `${selectedVehicle.brand_or_model || 'Vehicle'} — ${selectedVehicle.registration_no}` : '—') : (selectedSolar ? `${selectedSolar.site_label || 'Solar'} (${formatSolarPanelsLabel(selectedSolar)})` : '—')}</dd></div>
-              <div><dt className="text-slate-500">Service</dt><dd className="font-medium">{selectedService?.name || initialJob?.service_name_snapshot || initialJob?.service_name || '—'}</dd></div>
+              <div><dt className="text-slate-500">Booking Type</dt><dd className="font-medium">{commercialLabel}</dd></div>
+              <div><dt className="text-slate-500">Offering</dt><dd className="font-medium">{offeringSummaryLabel}</dd></div>
+              {checkoutBaseAmount > 0 && (
+                <div><dt className="text-slate-500">Authoritative Amount</dt><dd className="font-semibold text-slate-900 tabular-nums">{formatCurrency(checkoutBaseAmount)}</dd></div>
+              )}
               <div><dt className="text-slate-500">Location</dt><dd className="font-medium">{isJobMode ? (initialJob?.address_snapshot?.addressText || initialJob?.address_text || 'Booked address') : (selectedLocation ? `${selectedLocation.label || 'Address'} — ${selectedLocation.address_text || ''}` : '—')}</dd></div>
-              <div><dt className="text-slate-500">Appointment</dt><dd className="font-medium">{formatIstDateDisplay(scheduledDate)}{scheduledTime ? ` · ${formatIstTime(scheduledTime, { includeSeconds: false })} IST` : ''}</dd></div>
-              <div><dt className="text-slate-500">Assigned Staff</dt><dd className="font-medium">{selectedStaff?.name || (mode === 'reschedule_job' ? (initialJob?.assigned_staff_name || 'Unchanged') : 'Unassigned')}</dd></div>
+              <div><dt className="text-slate-500">{isNewPackageFlow ? 'Start Date' : 'Appointment'}</dt><dd className="font-medium">{formatIstDateDisplay(scheduledDate)}{needsSlotAndStaffPicker && scheduledTime ? ` · ${formatIstTime(scheduledTime, { includeSeconds: false })} IST` : ''}</dd></div>
+              <div><dt className="text-slate-500">Assigned Staff</dt><dd className="font-medium">{isNewPackageFlow && packageHasDcc ? (dccStaffOptions.find((s) => String(s.id) === String(assignedDccStaffId))?.name || 'Assign in Route Planning') : (selectedStaff?.name || (mode === 'reschedule_job' ? (initialJob?.assigned_staff_name || 'Unchanged') : 'Unassigned'))}</dd></div>
             </dl>
 
             <div className="border-t border-[var(--cwp-border,#e2e8f0)] pt-3 space-y-1.5 text-xs">
-              {['Customer verified', 'Asset verified', 'Service selected', 'Address serviceable', 'Staff available'].map((label, idx) => {
-                const ok = [
-                  Boolean(customerId),
-                  Boolean(isJobMode || vehicleId || solarId),
-                  Boolean(isJobMode || serviceId || consumableId),
-                  Boolean(isJobMode || (locationId && serviceability && !serviceability.blocking)),
-                  Boolean(!staffId || selectedStaff?.available),
-                ][idx];
-                return (
+              {[
+                { label: 'Customer verified', ok: Boolean(customerId) },
+                { label: 'Asset verified', ok: assetReady },
+                { label: 'Service / plan selected', ok: offeringReady },
+                { label: 'Address serviceable', ok: addressReady },
+                { label: isNewPackageFlow ? 'Assignment ready' : 'Staff available', ok: staffReady },
+              ].map(({ label, ok }) => (
                 <div key={label} className="flex items-center gap-2">
                   {ok ? <AppIcon name="check_circle" size={14} className="text-emerald-600 shrink-0" /> : <AppIcon name="cancel" size={14} className="text-slate-400 shrink-0" />}
                   <span className={ok ? 'text-slate-800' : 'text-slate-500'}>{label}</span>
                 </div>
-                );
-              })}
+              ))}
             </div>
 
+            {validationError && (
+              <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800">
+                {validationError}
+              </div>
+            )}
             {validation?.blockingErrors?.length > 0 && (
               <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800 space-y-1">
                 <IssueIndicator
@@ -864,15 +2150,7 @@ export function JobBookingAssignmentDialog({
           <div className="flex items-center gap-2 ml-auto">
             <Button variant="secondary" onClick={onClose} disabled={submitting}>Cancel</Button>
             <Button variant="primary" onClick={handleSubmit} disabled={!canSubmit} loading={submitting}>
-              {submitting
-                ? 'Processing...'
-                : mode === 'new_booking' && selectedService
-                  ? getCheckoutConfirmLabel(
-                      checkoutState,
-                      resolveItemPricing(selectedService, { kind: 'service', vehicle: selectedVehicle, solar: selectedSolar })?.amount || 0,
-                      0
-                    )
-                  : meta.cta}
+              {confirmCtaLabel}
             </Button>
           </div>
         </div>

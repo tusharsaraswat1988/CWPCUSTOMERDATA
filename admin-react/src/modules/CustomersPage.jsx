@@ -16,8 +16,8 @@ import {
 import { CollapsibleFilterBar } from '../components/CollapsibleFilterBar';
 import { CompactKpiStrip } from '../components/CompactKpiStrip';
 import { DependencyErrorBanner } from '../components/OperationalStatePanel';
-const NewBookingModal = lazy(() =>
-  import('../components/NewBookingModal').then((m) => ({ default: m.NewBookingModal }))
+const JobBookingAssignmentDialog = lazy(() =>
+  import('../components/JobBookingAssignmentDialog').then((m) => ({ default: m.JobBookingAssignmentDialog }))
 );
 import { restRequest as getV1 } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
@@ -860,13 +860,25 @@ export default function CustomersPage() {
         </Suspense>
       ) : null}
 
-      {/* Assign Job / Package Modal (reuses canonical NewBookingModal) */}
+      {/* Assign Job / Package / Visit Modal (Unified canonical JobBookingAssignmentDialog) */}
       {bookingModal.open ? (
         <Suspense fallback={null}>
-          <NewBookingModal
+          <JobBookingAssignmentDialog
             open={bookingModal.open}
+            mode="new_booking"
+            initialCommercialMode={
+              bookingModal.flow === 'package'
+                ? 'new_package'
+                : bookingModal.flow === 'existing'
+                  ? 'existing_entitlement'
+                  : 'one_time_paid'
+            }
             onClose={() => setBookingModal({ open: false, customerId: '', flow: '', prefill: null, queue: [], queueIndex: 0 })}
-            onBooked={() => {
+            onSuccess={(res, message) => {
+              toast.success(message || 'Booking saved successfully.');
+              if (res?.settlement?.warnings?.length) {
+                toast.info(res.settlement.warnings[0]);
+              }
               setBookingRefreshVersion((v) => v + 1);
               loadDirectory();
               const nextIdx = (bookingModal.queueIndex || 0) + 1;
@@ -884,18 +896,17 @@ export default function CustomersPage() {
                 }, 150);
               }
             }}
-            initialFlow={bookingModal.flow}
-            initialCustomerId={bookingModal.customerId}
-            initialAssetType={bookingModal.prefill?.assetType || ''}
-            initialVehicleId={bookingModal.prefill?.vehicleId || ''}
-            initialSolarId={bookingModal.prefill?.solarId || ''}
-            initialLocationId={bookingModal.prefill?.locationId || ''}
-            initialPackageId={bookingModal.prefill?.packageId || ''}
-            initialServiceId={bookingModal.prefill?.serviceId || ''}
-            initialSolarPlanTarget={bookingModal.prefill?.solarPlanTarget || ''}
-            initialDate={bookingModal.prefill?.startDate || ''}
-            initialStaffId={bookingModal.prefill?.assignedStaffId || ''}
-            initialDccStaffId={bookingModal.prefill?.assignedDccStaffId || ''}
+            initialCustomerId={bookingModal.customerId || null}
+            initialAssetType={bookingModal.prefill?.assetType || null}
+            initialVehicleId={bookingModal.prefill?.vehicleId || null}
+            initialSolarId={bookingModal.prefill?.solarId || null}
+            initialLocationId={bookingModal.prefill?.locationId || null}
+            initialPackageId={bookingModal.prefill?.packageId || null}
+            initialServiceId={bookingModal.prefill?.serviceId || null}
+            initialSolarPlanTarget={bookingModal.prefill?.solarPlanTarget || null}
+            initialDate={bookingModal.prefill?.startDate || null}
+            initialStaffId={bookingModal.prefill?.assignedStaffId || null}
+            initialDccStaffId={bookingModal.prefill?.assignedDccStaffId || null}
             initialNotes={bookingModal.prefill?.notes || ''}
             handoffQueueMeta={
               Array.isArray(bookingModal.queue) && bookingModal.queue.length > 1
@@ -906,12 +917,10 @@ export default function CustomersPage() {
                   }
                 : null
             }
-            packages={packages}
-            services={services}
-            packagesLoading={bookingModal.open && packages.length === 0 && !refErrors.packages}
-            servicesLoading={bookingModal.open && services.length === 0 && !refErrors.services}
             catalogueError={refErrors.packages || refErrors.services || ''}
             onRetryCatalogue={() => setRefReloadKey((k) => k + 1)}
+            packages={packages}
+            services={services}
             staffList={staffList}
           />
         </Suspense>

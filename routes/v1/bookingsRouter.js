@@ -1536,7 +1536,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
 
   if (method === 'POST' && subPath === '/legacy-create') {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const body = await readJsonBody(req);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req && req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     const result = await bookingLifecycleService.createBooking(body, { actor: actorName, scope, idempotencyKey });
     deps.invalidateLiveCustomersCache?.();

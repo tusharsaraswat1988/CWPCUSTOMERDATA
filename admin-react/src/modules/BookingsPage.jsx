@@ -49,7 +49,6 @@ import { AddressReviewQueuePanel } from '../components/AddressReviewQueuePanel';
 import { MatchedCustomerBookingCard } from '../components/MatchedCustomerBookingCard';
 import { CompactKpiStrip } from '../components/CompactKpiStrip';
 import { StaffCalendarView } from '../components/StaffCalendarView';
-import { NewBookingModal } from '../components/NewBookingModal';
 import { EmbeddedSlotPicker } from '../components/EmbeddedSlotPicker';
 import { CustomerContextPanel } from '../components/CustomerContextPanel';
 import { normalizeOpsRoutesResponse } from '../lib/useOpsRoutesQueries';
@@ -198,15 +197,36 @@ export default function BookingsPage() {
   });
 
   // Modals & Drawers
-  const [newBookingState, setNewBookingState] = useState({
+  const [guidedDialog, setGuidedDialog] = useState({
     open: false,
-    flow: '',
-    customerId: '',
-    date: '',
-    time: '',
-    staffId: '',
+    mode: 'new_booking',
+    initialCommercialMode: null,
+    initialCustomerId: null,
+    initialDate: null,
+    initialTime: null,
+    initialStaffId: null,
+    initialJob: null,
   });
-  const [guidedDialog, setGuidedDialog] = useState({ open: false, mode: 'new_booking', initialJob: null });
+  const openUnifiedBooking = ({
+    mode = 'new_booking',
+    commercialMode = null,
+    customerId = null,
+    date = null,
+    time = null,
+    staffId = null,
+    initialJob = null,
+  } = {}) => {
+    setGuidedDialog({
+      open: true,
+      mode,
+      initialCommercialMode: commercialMode,
+      initialCustomerId: customerId || null,
+      initialDate: date || null,
+      initialTime: time || null,
+      initialStaffId: staffId || null,
+      initialJob: initialJob || null,
+    });
+  };
   const [addressReviewOpen, setAddressReviewOpen] = useState(false);
   const [selectedBooking, setSelectedBooking] = useState(null);
   const [routeTarget, setRouteTarget] = useState(null);
@@ -282,13 +302,11 @@ export default function BookingsPage() {
     if (urlParams.date) setCalendarDate(urlParams.date);
     const sp = new URLSearchParams(wouterSearch || '');
     if (sp.get('newBooking') === '1' && canManageBookings) {
-      setNewBookingState({
-        open: true,
-        flow: sp.get('flow') || '',
+      const urlFlow = sp.get('flow') || '';
+      openUnifiedBooking({
+        commercialMode: urlFlow === 'package' ? 'new_package' : urlFlow === 'existing' ? 'existing_entitlement' : 'one_time_paid',
         customerId: sp.get('customerId') || urlParams.customerId || '',
         date: sp.get('date') || '',
-        time: '',
-        staffId: '',
       });
       updateCurrentQueryParams({ newBooking: '', customerId: '', flow: '' });
     }
@@ -357,7 +375,7 @@ export default function BookingsPage() {
   const leaveRequestsQuery = useQuery({
     queryKey: ['leave-requests', 'approved'],
     queryFn: () => restRequest('/api/v1/workforce/leave-requests?status=approved&limit=200'),
-    enabled: Boolean(canReadWorkforce && (activeTab === 'calendar' || newBookingState.open)),
+    enabled: Boolean(canReadWorkforce && (activeTab === 'calendar' || guidedDialog.open)),
     staleTime: 60_000,
   });
 
@@ -793,11 +811,27 @@ export default function BookingsPage() {
     {
       key: 'asset',
       label: 'Asset',
-      render: (b) => (
-        <span className="text-xs font-medium text-slate-800 whitespace-nowrap">
-          {b.asset_type === 'solar' ? `Solar (${formatSolarPanelsLabel(b)})` : b.registration_no || 'Vehicle'}
-        </span>
-      ),
+      render: (b) => {
+        if (b.asset_type === 'solar') {
+          const isEst = Boolean(b.solar_is_estimated || b.solar_verification_status === 'estimated');
+          return (
+            <div className="flex flex-wrap items-center gap-1 text-xs font-medium text-slate-800">
+              <span>Solar ({formatSolarPanelsLabel(b)})</span>
+              {isEst && <StatusBadge label="Est. – Verify" tone="warning" />}
+            </div>
+          );
+        }
+        const isPend = !b.registration_no || b.vehicle_verification_status === 'pending_registration';
+        return (
+          <div className="flex flex-col gap-0.5 text-xs">
+            <span className="font-medium text-slate-800 whitespace-nowrap">
+              {b.registration_no || [b.car_model, b.car_color].filter(Boolean).join(' ') || 'Vehicle'}
+            </span>
+            {isPend && <StatusBadge label="Number Plate Pending" tone="warning" />}
+            {b.vehicle_verification_status === 'recheck_required' && <StatusBadge label="Recheck Plate" tone="warning" />}
+          </div>
+        );
+      },
     },
     {
       key: 'service',
@@ -928,11 +962,27 @@ export default function BookingsPage() {
     {
       key: 'asset',
       label: 'Vehicle / Asset',
-      render: (b) => (
-        <span className="text-xs font-medium text-slate-800 whitespace-nowrap">
-          {b.asset_type === 'solar' ? `Solar (${formatSolarPanelsLabel(b)})` : b.registration_no || 'Vehicle'}
-        </span>
-      ),
+      render: (b) => {
+        if (b.asset_type === 'solar') {
+          const isEst = Boolean(b.solar_is_estimated || b.solar_verification_status === 'estimated');
+          return (
+            <div className="flex flex-wrap items-center gap-1 text-xs font-medium text-slate-800">
+              <span>Solar ({formatSolarPanelsLabel(b)})</span>
+              {isEst && <StatusBadge label="Est. – Verify" tone="warning" />}
+            </div>
+          );
+        }
+        const isPend = !b.registration_no || b.vehicle_verification_status === 'pending_registration';
+        return (
+          <div className="flex flex-col gap-0.5 text-xs">
+            <span className="font-medium text-slate-800 whitespace-nowrap">
+              {b.registration_no || [b.car_model, b.car_color].filter(Boolean).join(' ') || 'Vehicle'}
+            </span>
+            {isPend && <StatusBadge label="Number Plate Pending" tone="warning" />}
+            {b.vehicle_verification_status === 'recheck_required' && <StatusBadge label="Recheck Plate" tone="warning" />}
+          </div>
+        );
+      },
     },
     {
       key: 'plan',
@@ -1129,27 +1179,11 @@ export default function BookingsPage() {
               </Button>
               <Button
                 size="sm"
-                variant="secondary"
-                icon="fact_check"
-                onClick={() => setGuidedDialog({ open: true, mode: 'new_booking', initialJob: null })}
-              >
-                Guided Booking
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon="inventory_2"
-                onClick={() => setNewBookingState({ open: true, flow: 'package', customerId: '', date: '', time: '', staffId: '' })}
-              >
-                Purchase a Package
-              </Button>
-              <Button
-                size="sm"
                 variant="primary"
                 icon="calendar_add_on"
-                onClick={() => setNewBookingState({ open: true, flow: '', customerId: '', date: '', time: '', staffId: '' })}
+                onClick={() => openUnifiedBooking({ commercialMode: 'one_time_paid' })}
               >
-                Book a Service
+                New Booking
               </Button>
             </>
           ) : null}
@@ -1439,10 +1473,10 @@ export default function BookingsPage() {
                   openScheduleModal(booking);
                 }}
                 onSellNewPackage={(customerId) =>
-                  setNewBookingState({ open: true, flow: 'package', customerId, date: '', time: '', staffId: '' })
+                  openUnifiedBooking({ commercialMode: 'new_package', customerId })
                 }
                 onNewOneTimeBooking={(customerId) =>
-                  setNewBookingState({ open: true, flow: 'one_time', customerId, date: '', time: '', staffId: '' })
+                  openUnifiedBooking({ commercialMode: 'one_time_paid', customerId })
                 }
               />
             ))}
@@ -1468,7 +1502,7 @@ export default function BookingsPage() {
             emptyDescription={
               hasActiveFilters && (kpis.oneTimeTotal > 0 || kpis.plansTotal > 0)
                 ? `There are ${kpis.oneTimeTotal} one-time booking${kpis.oneTimeTotal === 1 ? '' : 's'} and ${kpis.plansTotal} plan${kpis.plansTotal === 1 ? '' : 's'} in total. Clear filters or check the Plans tab.`
-                : 'Click Book a Service to schedule a single Car Wash, Detailing, or Solar service.'
+                : 'Click New Booking to book a service, purchase a package/AMC, or schedule a package visit.'
             }
             ariaLabel="One-time bookings registry"
           />
@@ -1544,7 +1578,7 @@ export default function BookingsPage() {
           }}
           onSelectSolarVisit={(ev) => setSelectedSolarEvent(ev)}
           onQuickBookSlot={({ date, time, staffId }) =>
-            setNewBookingState({ open: true, flow: 'one_time', customerId: '', date, time, staffId })
+            openUnifiedBooking({ commercialMode: 'one_time_paid', date, time, staffId })
           }
         />
       ) : null}
@@ -1682,11 +1716,11 @@ export default function BookingsPage() {
                     activeBooking={selectedBooking}
                     onNewPackage={(cid) => {
                       setSelectedBooking(null);
-                      setNewBookingState({ open: true, flow: 'package', customerId: cid, date: '', time: '', staffId: '' });
+                      openUnifiedBooking({ commercialMode: 'new_package', customerId: cid });
                     }}
                     onBookOneTime={(cid) => {
                       setSelectedBooking(null);
-                      setNewBookingState({ open: true, flow: 'one_time', customerId: cid, date: '', time: '', staffId: '' });
+                      openUnifiedBooking({ commercialMode: 'one_time_paid', customerId: cid });
                     }}
                     onPaymentRecorded={() => {
                       queryClient.invalidateQueries({ queryKey: ['bookings'] });
@@ -1820,40 +1854,6 @@ export default function BookingsPage() {
           </div>
         ) : null}
       </Dialog>
-
-      {/* New Booking / Package Wizard */}
-      <NewBookingModal
-        open={newBookingState.open}
-        onClose={() => setNewBookingState((s) => ({ ...s, open: false }))}
-        initialFlow={newBookingState.flow}
-        initialCustomerId={newBookingState.customerId}
-        initialDate={newBookingState.date}
-        initialTime={newBookingState.time}
-        initialStaffId={newBookingState.staffId}
-        packages={packages}
-        services={services}
-        packagesLoading={packagesQuery.isLoading}
-        servicesLoading={servicesQuery.isLoading}
-        catalogueError={
-          packagesQuery.isError
-            ? (packagesQuery.error?.message || 'Unable to load packages.')
-            : servicesQuery.isError
-              ? (servicesQuery.error?.message || 'Unable to load services.')
-              : ''
-        }
-        onRetryCatalogue={() => {
-          packagesQuery.refetch();
-          servicesQuery.refetch();
-        }}
-        staffList={staffList}
-        existingJobs={jobs}
-        existingBookings={bookings}
-        leaveRequests={leaveRequests}
-        onOpenExistingBooking={(booking) => {
-          setActiveTab(getBookingType(booking) === 'package' ? 'plans' : 'bookings');
-          setSelectedBooking(booking);
-        }}
-      />
 
       {/* Edit Booking / Plan Modal */}
       <Dialog
@@ -2275,14 +2275,42 @@ export default function BookingsPage() {
       <JobBookingAssignmentDialog
         open={guidedDialog.open}
         mode={guidedDialog.mode}
+        initialCommercialMode={guidedDialog.initialCommercialMode}
+        initialCustomerId={guidedDialog.initialCustomerId}
+        initialDate={guidedDialog.initialDate}
+        initialTime={guidedDialog.initialTime}
+        initialStaffId={guidedDialog.initialStaffId}
         initialJob={guidedDialog.initialJob}
+        packages={packages}
         services={services}
-        onClose={() => setGuidedDialog({ open: false, mode: 'new_booking', initialJob: null })}
-        onSuccess={() => {
+        staffList={staffList}
+        onClose={() =>
+          setGuidedDialog({
+            open: false,
+            mode: 'new_booking',
+            initialCommercialMode: null,
+            initialCustomerId: null,
+            initialDate: null,
+            initialTime: null,
+            initialStaffId: null,
+            initialJob: null,
+          })
+        }
+        onSuccess={(res, message) => {
           queryClient.invalidateQueries({ queryKey: ['bookings'] });
           queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
           queryClient.invalidateQueries({ queryKey: ['unified-calendar-events'] });
-          toast?.success?.('Booking updated successfully.');
+          queryClient.invalidateQueries({ queryKey: ['embedded-slots'] });
+          queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
+          queryClient.invalidateQueries({ queryKey: ['unassigned-dcc-vehicles'] });
+          queryClient.invalidateQueries({ queryKey: ['solarContracts'] });
+          queryClient.invalidateQueries({ queryKey: ['solarVisits'] });
+          queryClient.invalidateQueries({ queryKey: ['finance'] });
+          queryClient.invalidateQueries({ queryKey: ['customer-finance-summary'] });
+          toast?.success?.(message || 'Booking saved successfully.');
+          if (res?.settlement?.warnings?.length) {
+            toast?.info?.(res.settlement.warnings[0]);
+          }
         }}
       />
 

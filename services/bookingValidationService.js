@@ -238,24 +238,53 @@ async function resolveCommercialBasis(client, {
   // Solar pricing: route via canonical pricingService when active version exists,
   // preserving D-01/D-02/D-19/D-20 policy gates without inventing rates!
   if (assetType === 'solar') {
-    const slabRes = await client.query(
-      `SELECT id, min_panels, max_panels, price_per_panel, min_amount
-       FROM public.solar_plan_slabs
-       WHERE is_active = TRUE
-       ORDER BY min_panels ASC`
-    ).catch(() => ({ rows: [] }));
     const panels = Number(asset?.panel_count || 0);
-    const slab = slabRes.rows.find((s) => panels >= Number(s.min_panels) && (s.max_panels === null || panels <= Number(s.max_panels)));
-    if (slab && slab.price_per_panel !== null && slab.price_per_panel !== undefined) {
-      const perVisit = Math.max(Number(slab.min_amount || 0), panels * Number(slab.price_per_panel));
-      const amt = Math.round(perVisit * Math.max(1, Number(visitCount) || 1) * 100) / 100;
-      return {
-        commercialMode: mode,
-        totalAmount: amt,
-        payableNow: amt,
-        basisLabel: `Solar slab rate (${panels} panels × ${Math.max(1, Number(visitCount) || 1)} visit(s))`,
-        zeroChargeExplained: false,
-      };
+    const visits = Math.max(1, Number(visitCount) || 1);
+    const params = [panels];
+    let serviceFilterSql = 'TRUE';
+    if (service?.id) {
+      params.push(service.id);
+      serviceFilterSql = `sv.service_id = $${params.length}`;
+    }
+    const slabRes = await client.query(
+      `SELECT s.id, s.min_panels, s.max_panels, s.per_panel_rate, s.requires_negotiated_quote,
+              COALESCE(sv.config_json->>'min_visit_charge', pv.pricing_json->'planConfig'->>'min_visit_charge', '0') AS min_visit_charge
+       FROM public.solar_plan_slabs s
+       LEFT JOIN public.service_versions sv ON sv.id = s.service_version_id AND sv.status = 'published' AND ${serviceFilterSql}
+       LEFT JOIN public.package_versions pv ON pv.id = s.package_version_id AND pv.status = 'published'
+         AND COALESCE(pv.pricing_json->'planConfig'->>'plan_type', '') = 'one_time'
+       WHERE s.is_active = TRUE
+         AND (sv.id IS NOT NULL OR pv.id IS NOT NULL)
+         AND $1::int >= s.min_panels
+         AND (s.max_panels IS NULL OR $1::int <= s.max_panels)
+       ORDER BY (sv.id IS NOT NULL) DESC, s.min_panels DESC
+       LIMIT 1`,
+      params
+    ).catch((err) => {
+      if (err && err.code === '42P01') return { rows: [] };
+      throw err;
+    });
+    const slab = slabRes.rows[0] || null;
+    if (slab) {
+      if (slab.requires_negotiated_quote) {
+        throw createValidationError(
+          `Solar site has ${panels} panels which requires a negotiated quote before booking.`,
+          409,
+          'NEGOTIATED_QUOTE_REQUIRED'
+        );
+      }
+      if (slab.per_panel_rate !== null && slab.per_panel_rate !== undefined) {
+        const minCharge = Number(slab.min_visit_charge || 0);
+        const perVisit = Math.max(minCharge, panels * Number(slab.per_panel_rate));
+        const amt = Math.round(perVisit * visits * 100) / 100;
+        return {
+          commercialMode: mode,
+          totalAmount: amt,
+          payableNow: amt,
+          basisLabel: `Solar slab rate (${panels} panels × ${visits} visit(s))`,
+          zeroChargeExplained: amt === 0,
+        };
+      }
     }
     throw createValidationError(
       'Solar pricing slab is not configured for this panel count. Complete Solar pricing setup or use a negotiated Solar AMC quote.',
