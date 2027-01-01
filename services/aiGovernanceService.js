@@ -197,44 +197,245 @@ function createAiGovernanceService(db = defaultDb) {
       };
     },
     async pendingApprovals(limitOrOptions, ownerId) {
+      const {
+        deriveSpecificTitle,
+        deriveShortChangePreview,
+        deriveEntityFromPayload,
+        presentReceipt,
+        STATUS_LABELS,
+      } = require('./aiBusinessReviewPresenter');
+      const { MAX_REMINDERS_PER_OPERATION, REMINDER_COOLDOWN_SECONDS, PROPOSAL_MAX_AGE_MINUTES } = require('./aiOwnerPushService');
+
       const isObj = limitOrOptions && typeof limitOrOptions === 'object';
       const limit = boundedLimit(isObj ? limitOrOptions.limit : limitOrOptions);
       const statusFilter = isObj && limitOrOptions.status ? String(limitOrOptions.status).trim() : null;
 
-      const result = await db.query(
-        `SELECT o.id, o.capability_key, o.business_summary, o.risk_level, o.status, o.occurred_at, o.finished_at, o.business_unit_id,
-                a.display_name AS provider_name, b.name AS business_unit,
-                CASE WHEN o.status='approved' THEN EXISTS(
-                  SELECT 1 FROM public.ai_owner_approvals ap
-                  JOIN public.ai_owner_challenges h ON h.challenge_hash=ap.challenge_hash
-                  JOIN public.ai_owner_security_policy s ON s.singleton=TRUE
-                  WHERE ap.id::text=o.approval_reference AND h.operation_id=o.id
-                    AND h.security_epoch=s.security_epoch AND ap.consumed_at IS NULL AND ap.expires_at>clock_timestamp()
-                ) ELSE NULL END AS approval_valid,
-                (SELECT e.event_kind FROM public.ai_operation_events e WHERE e.operation_id=o.id ORDER BY e.id DESC LIMIT 1) AS latest_event_kind,
-                (SELECT e.business_description FROM public.ai_operation_events e WHERE e.operation_id=o.id ORDER BY e.id DESC LIMIT 1) AS latest_event_description,
-                (SELECT e.change_summary FROM public.ai_operation_events e WHERE e.operation_id=o.id AND e.event_kind='crm_executed' ORDER BY e.id DESC LIMIT 1) AS receipt
-         FROM public.ai_operation_requests o
-         JOIN public.ai_action_proposals p ON p.operation_id=o.id
-         LEFT JOIN public.ai_agent_connections a ON a.id=o.agent_id
-         LEFT JOIN public.business_units b ON b.id=o.business_unit_id
-         WHERE p.owner_id=$2 AND o.status IN ('pending_approval','approved','completed','blocked','failed')
-         ORDER BY CASE WHEN o.status IN ('pending_approval','approved') THEN 0 ELSE 1 END, o.occurred_at DESC, o.id DESC
-         LIMIT $1`,
-        [limit, ownerId]
-      );
+      let rows = [];
+      try {
+        const result = await db.query(
+          `SELECT o.id, o.capability_key, o.business_summary, o.risk_level, o.status, o.occurred_at, o.finished_at, o.business_unit_id,
+                  a.display_name AS provider_name, b.name AS business_unit,
+                  p.action_payload,
+                  (o.occurred_at + make_interval(mins => $3)) AS proposal_expires_at,
+                  (o.status = 'pending_approval' AND o.occurred_at + make_interval(mins => $3) <= clock_timestamp()) AS proposal_expired,
+                  CASE WHEN o.status='approved' THEN EXISTS(
+                    SELECT 1 FROM public.ai_owner_approvals ap
+                    JOIN public.ai_owner_challenges h ON h.challenge_hash=ap.challenge_hash
+                    JOIN public.ai_owner_security_policy s ON s.singleton=TRUE
+                    WHERE ap.id::text=o.approval_reference AND h.operation_id=o.id
+                      AND h.security_epoch=s.security_epoch AND ap.consumed_at IS NULL AND ap.expires_at>clock_timestamp()
+                  ) ELSE NULL END AS approval_valid,
+                  (SELECT e.event_kind FROM public.ai_operation_events e WHERE e.operation_id=o.id ORDER BY e.id DESC LIMIT 1) AS latest_event_kind,
+                  (SELECT e.business_description FROM public.ai_operation_events e WHERE e.operation_id=o.id ORDER BY e.id DESC LIMIT 1) AS latest_event_description,
+                  (SELECT e.change_summary FROM public.ai_operation_events e WHERE e.operation_id=o.id AND e.event_kind IN ('crm_executed','communication_queued') ORDER BY e.id DESC LIMIT 1) AS receipt,
+                  (SELECT COALESCE(MAX(r.reminder_number), 0)::int FROM public.ai_owner_push_reminders r WHERE r.operation_id=o.id AND r.owner_id=$2) AS reminder_count,
+                  (SELECT MAX(r.created_at) FROM public.ai_owner_push_reminders r WHERE r.operation_id=o.id AND r.owner_id=$2) AS last_reminded_at,
+                  (SELECT bi.batch_id FROM public.ai_action_batch_items bi JOIN public.ai_action_batches ab ON ab.id=bi.batch_id WHERE bi.operation_id=o.id AND ab.status='pending_approval' LIMIT 1) AS active_batch_id
+           FROM public.ai_operation_requests o
+           JOIN public.ai_action_proposals p ON p.operation_id=o.id
+           LEFT JOIN public.ai_agent_connections a ON a.id=o.agent_id
+           LEFT JOIN public.business_units b ON b.id=o.business_unit_id
+           WHERE p.owner_id=$2 AND o.status IN ('pending_approval','approved','completed','blocked','failed')
+           ORDER BY CASE WHEN o.status IN ('pending_approval','approved') THEN 0 ELSE 1 END, o.occurred_at DESC, o.id DESC
+           LIMIT $1`,
+          [limit, ownerId, PROPOSAL_MAX_AGE_MINUTES]
+        );
+        rows = result.rows || [];
+      } catch (err) {
+        // Fallback when migration 125 or optional tables are absent (e.g. unit test mocks / pre-mig env)
+        if (err?.code !== '42P01' && err?.code !== '42703') throw err;
+        const result = await db.query(
+          `SELECT o.id, o.capability_key, o.business_summary, o.risk_level, o.status, o.occurred_at, o.finished_at, o.business_unit_id,
+                  a.display_name AS provider_name, b.name AS business_unit,
+                  CASE WHEN o.status='approved' THEN EXISTS(
+                    SELECT 1 FROM public.ai_owner_approvals ap
+                    JOIN public.ai_owner_challenges h ON h.challenge_hash=ap.challenge_hash
+                    JOIN public.ai_owner_security_policy s ON s.singleton=TRUE
+                    WHERE ap.id::text=o.approval_reference AND h.operation_id=o.id
+                      AND h.security_epoch=s.security_epoch AND ap.consumed_at IS NULL AND ap.expires_at>clock_timestamp()
+                  ) ELSE NULL END AS approval_valid,
+                  (SELECT e.event_kind FROM public.ai_operation_events e WHERE e.operation_id=o.id ORDER BY e.id DESC LIMIT 1) AS latest_event_kind,
+                  (SELECT e.business_description FROM public.ai_operation_events e WHERE e.operation_id=o.id ORDER BY e.id DESC LIMIT 1) AS latest_event_description,
+                  (SELECT e.change_summary FROM public.ai_operation_events e WHERE e.operation_id=o.id AND e.event_kind='crm_executed' ORDER BY e.id DESC LIMIT 1) AS receipt
+           FROM public.ai_operation_requests o
+           JOIN public.ai_action_proposals p ON p.operation_id=o.id
+           LEFT JOIN public.ai_agent_connections a ON a.id=o.agent_id
+           LEFT JOIN public.business_units b ON b.id=o.business_unit_id
+           WHERE p.owner_id=$2 AND o.status IN ('pending_approval','approved','completed','blocked','failed')
+           ORDER BY CASE WHEN o.status IN ('pending_approval','approved') THEN 0 ELSE 1 END, o.occurred_at DESC, o.id DESC
+           LIMIT $1`,
+          [limit, ownerId]
+        );
+        rows = result.rows || [];
+      }
 
-      let rows = result.rows;
+      const nowMs = Date.now();
+      rows = rows.map((r) => {
+        const action = r.action_payload && typeof r.action_payload === 'object' ? r.action_payload : null;
+        const occurredMs = r.occurred_at ? new Date(r.occurred_at).getTime() : null;
+        const fallbackExpiry = occurredMs && Number.isFinite(occurredMs)
+          ? new Date(occurredMs + PROPOSAL_MAX_AGE_MINUTES * 60 * 1000).toISOString()
+          : null;
+        const expiresAt = r.proposal_expires_at || fallbackExpiry;
+        const isProposalExpired = r.proposal_expired === true || (r.status === 'pending_approval' && Boolean(expiresAt && Date.parse(expiresAt) <= nowMs));
+        const isApprovalExpired = (r.status === 'approved' && r.approval_valid === false) || (r.status === 'blocked' && r.latest_event_kind === 'approval_expired');
+        const effectiveStatus = (isProposalExpired || isApprovalExpired)
+          ? 'expired'
+          : (r.status === 'blocked' && r.latest_event_kind === 'owner_rejected')
+            ? 'rejected'
+            : r.status;
+        const reminderCount = Number(r.reminder_count || 0);
+        const lastRemindedMs = r.last_reminded_at ? new Date(r.last_reminded_at).getTime() : 0;
+        const cooldownUntilMs = lastRemindedMs ? lastRemindedMs + REMINDER_COOLDOWN_SECONDS * 1000 : 0;
+        const entity = action ? deriveEntityFromPayload(action) : null;
+        const businessTitle = deriveSpecificTitle(r.capability_key, action || {});
+        const changePreview = deriveShortChangePreview(r.capability_key, action || {}, r.business_summary);
+        const businessReceipt = (r.status === 'completed' || r.status === 'failed' || r.status === 'blocked')
+          ? presentReceipt({
+              status: effectiveStatus,
+              capabilityKey: r.capability_key,
+              action: action || {},
+              rawReceipt: r.receipt,
+              businessUnitName: r.business_unit,
+              agentName: r.provider_name,
+              finishedAt: r.finished_at,
+              eventDescription: r.latest_event_description,
+            })
+          : null;
+
+        // Do NOT ship raw action_payload in inbox listing responses!
+        const { action_payload, ...safeRow } = r;
+        return {
+          ...safeRow,
+          business_title: businessTitle,
+          entity_name: entity?.name || null,
+          entity_code: entity?.code || r.receipt?.customerCode || null,
+          entity_type: entity?.type || null,
+          change_preview: changePreview,
+          effective_status: effectiveStatus,
+          status_label: STATUS_LABELS[effectiveStatus] || effectiveStatus,
+          expires_at: expiresAt,
+          proposal_expired: isProposalExpired,
+          reminder_count: reminderCount,
+          max_reminders: MAX_REMINDERS_PER_OPERATION,
+          last_reminded_at: r.last_reminded_at || null,
+          reminder_cooldown_until: cooldownUntilMs > nowMs ? new Date(cooldownUntilMs).toISOString() : null,
+          can_remind: r.status === 'pending_approval' && !isProposalExpired && reminderCount < MAX_REMINDERS_PER_OPERATION && cooldownUntilMs <= nowMs,
+          active_batch_id: r.active_batch_id || null,
+          business_receipt: businessReceipt,
+        };
+      });
+
       if (statusFilter) {
-        if (statusFilter === 'awaiting_approval') rows = rows.filter((r) => r.status === 'pending_approval');
-        else if (statusFilter === 'approved') rows = rows.filter((r) => r.status === 'approved' && r.approval_valid === true);
-        else if (statusFilter === 'expired') rows = rows.filter((r) => (r.status === 'approved' && r.approval_valid === false) || (r.status === 'blocked' && r.latest_event_kind === 'approval_expired'));
-        else if (statusFilter === 'completed') rows = rows.filter((r) => r.status === 'completed');
-        else if (statusFilter === 'rejected') rows = rows.filter((r) => r.status === 'blocked' && r.latest_event_kind === 'owner_rejected');
-        else if (statusFilter === 'failed') rows = rows.filter((r) => r.status === 'failed' || (r.status === 'blocked' && r.latest_event_kind !== 'owner_rejected'));
+        if (statusFilter === 'awaiting_approval' || statusFilter === 'pending_approval') {
+          rows = rows.filter((r) => r.effective_status === 'pending_approval');
+        } else if (statusFilter === 'approved') {
+          rows = rows.filter((r) => r.effective_status === 'approved');
+        } else if (statusFilter === 'expired') {
+          rows = rows.filter((r) => r.effective_status === 'expired');
+        } else if (statusFilter === 'completed') {
+          rows = rows.filter((r) => r.effective_status === 'completed');
+        } else if (statusFilter === 'rejected') {
+          rows = rows.filter((r) => r.effective_status === 'rejected');
+        } else if (statusFilter === 'failed') {
+          rows = rows.filter((r) => r.effective_status === 'failed' || r.effective_status === 'blocked');
+        }
       }
 
       return { approvals: rows, limit };
+    },
+    /**
+     * Authoritative global pending approval count for the Admin header indicator.
+     * Business rule (no double counting):
+     *   - Pending single operations = non-expired pending_approval operations NOT currently
+     *     inside an active pending batch + still-valid approved operations.
+     *   - Pending batches = non-expired pending_approval batches (each batch counts as 1).
+     *   - Excludes completed, rejected, expired, failed, blocked, cancelled, and locked state.
+     */
+    async pendingApprovalCount(ownerId) {
+      const { PROPOSAL_MAX_AGE_MINUTES } = require('./aiOwnerPushService');
+      const pol = await db.query('SELECT locked FROM public.ai_owner_security_policy WHERE singleton = TRUE').catch(() => ({ rows: [{ locked: true }] }));
+      const locked = pol.rows[0]?.locked !== false;
+      if (locked) {
+        return {
+          pendingCount: 0,
+          pendingSingleCount: 0,
+          pendingBatchCount: 0,
+          locked: true,
+          countingRule: 'One batch counts as 1 pending approval; expired, rejected, completed, and locked-out items are excluded.',
+          updatedAt: new Date().toISOString(),
+        };
+      }
+
+      let singleCount = 0;
+      let batchCount = 0;
+      try {
+        const sRes = await db.query(
+          `SELECT COUNT(*)::int AS cnt
+           FROM public.ai_operation_requests o
+           JOIN public.ai_action_proposals p ON p.operation_id = o.id
+           WHERE p.owner_id = $1
+             AND (
+               (o.status = 'pending_approval'
+                 AND o.occurred_at + make_interval(mins => $2) > clock_timestamp()
+                 AND NOT EXISTS (
+                   SELECT 1 FROM public.ai_action_batch_items bi
+                   JOIN public.ai_action_batches ab ON ab.id = bi.batch_id
+                   WHERE bi.operation_id = o.id AND ab.status = 'pending_approval' AND ab.expires_at > clock_timestamp()
+                 ))
+               OR (o.status = 'approved' AND EXISTS (
+                 SELECT 1 FROM public.ai_owner_approvals ap
+                 JOIN public.ai_owner_challenges h ON h.challenge_hash = ap.challenge_hash
+                 JOIN public.ai_owner_security_policy sp ON sp.singleton = TRUE
+                 WHERE ap.id::text = o.approval_reference
+                   AND h.operation_id = o.id
+                   AND h.security_epoch = sp.security_epoch
+                   AND ap.consumed_at IS NULL
+                   AND ap.expires_at > clock_timestamp()
+               ))
+             )`,
+          [ownerId, PROPOSAL_MAX_AGE_MINUTES]
+        );
+        singleCount = Number(sRes.rows[0]?.cnt || 0);
+      } catch (err) {
+        if (err?.code === '42P01') {
+          const fallback = await db.query(
+            `SELECT COUNT(*)::int AS cnt
+             FROM public.ai_operation_requests o
+             JOIN public.ai_action_proposals p ON p.operation_id = o.id
+             WHERE p.owner_id = $1
+               AND o.status = 'pending_approval'
+               AND o.occurred_at + make_interval(mins => $2) > clock_timestamp()`,
+            [ownerId, PROPOSAL_MAX_AGE_MINUTES]
+          );
+          singleCount = Number(fallback.rows[0]?.cnt || 0);
+        } else {
+          throw err;
+        }
+      }
+
+      try {
+        const bRes = await db.query(
+          `SELECT COUNT(*)::int AS cnt
+           FROM public.ai_action_batches
+           WHERE owner_id = $1
+             AND status = 'pending_approval'
+             AND expires_at > clock_timestamp()`,
+          [ownerId]
+        );
+        batchCount = Number(bRes.rows[0]?.cnt || 0);
+      } catch (err) {
+        if (err?.code !== '42P01') throw err;
+      }
+
+      return {
+        pendingCount: singleCount + batchCount,
+        pendingSingleCount: singleCount,
+        pendingBatchCount: batchCount,
+        locked: false,
+        countingRule: 'One batch counts as 1 pending approval; expired, rejected, completed, and locked-out items are excluded.',
+        updatedAt: new Date().toISOString(),
+      };
     },
     async requirements(limit) {
       const result = await db.query(

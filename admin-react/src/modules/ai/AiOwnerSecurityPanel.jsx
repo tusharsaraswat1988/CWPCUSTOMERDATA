@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Link } from 'wouter';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { restRequest } from '../../lib/apiClient';
 import {
@@ -133,6 +134,7 @@ export function AiOwnerSecurityPanel() {
       setLockDialogOpen(false);
       toast.warning('Emergency AI lockdown activated. All active AI tokens and grants invalidated.');
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
     onError: (err) => {
       toast.error(getAiErrorMessage(err, 'Unable to activate emergency lockdown.'));
@@ -145,6 +147,7 @@ export function AiOwnerSecurityPanel() {
       setRestoreConfirm(false);
       toast.success('Protected execution restored. Connections must be explicitly reauthorized.');
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
     onError: (err) => {
       toast.error(getAiErrorMessage(err, 'Passkey restoration failed. Emergency lock remains active.'));
@@ -206,10 +209,16 @@ export function AiOwnerSecurityPanel() {
           <div className="text-[11px] text-slate-500">Push Devices</div>
           <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">{cmdData.activeApprovalDevices ?? 0}</div>
         </div>
-        <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+        <Link
+          href="/ai-intelligence?tab=approvals"
+          className="rounded-lg border border-slate-200 bg-white px-3 py-2 hover:border-amber-300 hover:bg-amber-50/40 transition-colors"
+        >
           <div className="text-[11px] text-slate-500">Pending Approvals</div>
-          <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">{cmdData.pendingApprovals ?? 0}</div>
-        </div>
+          <div className="font-semibold text-slate-900 mt-0.5 tabular-nums flex items-center justify-between">
+            <span>{cmdData.pendingApprovals ?? 0}</span>
+            <span className="text-[10.5px] text-sky-700 font-medium">Inbox →</span>
+          </div>
+        </Link>
         <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
           <div className="text-[11px] text-slate-500">Pending Batches</div>
           <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">{cmdData.pendingBatches ?? 0}</div>

@@ -47,17 +47,15 @@ function AiWorkspaceContent() {
 
   const securityQuery = useAiQuery('security', '/security');
   const overviewQuery = useAiQuery('overview', '/overview');
+  const pendingCountQuery = useAiQuery('pending-count', '/approvals/pending-count', { refetchInterval: 30_000 });
 
   const security = asObject(securityQuery.data);
   const overview = asObject(overviewQuery.data);
 
   const pendingApprovalsBadge = useMemo(() => {
-    const counts = asArray(overview.operationCounts);
-    const pending = counts
-      .filter((x) => ['pending_approval', 'approved'].includes(x?.status))
-      .reduce((sum, x) => sum + Number(x?.count || 0), 0);
-    return pending > 0 ? pending : null;
-  }, [overview.operationCounts]);
+    const count = Number(pendingCountQuery.data?.pendingCount ?? 0);
+    return count > 0 ? count : null;
+  }, [pendingCountQuery.data?.pendingCount]);
 
   const openRequirementsBadge = useMemo(() => {
     const counts = asArray(overview.requirementCounts);
@@ -141,7 +139,10 @@ function AiWorkspaceContent() {
             size="sm"
             variant="secondary"
             icon="refresh"
-            onClick={() => queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] })}
+            onClick={() => {
+              queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+              queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
+            }}
           >
             Refresh
           </Button>

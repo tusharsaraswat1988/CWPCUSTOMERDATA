@@ -8,8 +8,8 @@ import {
   Card,
   DataTable,
   Drawer,
+  EmptyState,
   IssueFilterControl,
-  SeverityIndicator,
   StatusBadge,
   useToast,
 } from '../../components/ui';
@@ -17,56 +17,30 @@ import {
   AiQueryState,
   asArray,
   asObject,
-  customerOverviewHref,
   formatIst,
   formatIstCompact,
   getAiErrorMessage,
   getApprovalStateMeta,
   humanize,
   useAiQuery,
-  verifyPasskeyAction,
 } from './aiHelpers';
+import {
+  ApprovalBusinessReview,
+  ApprovalReceiptView,
+  TechnicalDetailsDisclosure,
+  formatExpiryHint,
+  formatRelativeAge,
+} from './ApprovalBusinessReview';
 import { AiBatchApprovalsPanel } from './AiBatchApprovalsPanel';
 
 function deriveApprovalState(row) {
+  if (row?.effective_status) return row.effective_status;
   const status = String(row?.status || '').toLowerCase();
   if (status === 'approved' && row?.approval_valid === false) return 'expired';
+  if (row?.proposal_expired === true) return 'expired';
   if (status === 'blocked' && row?.latest_event_kind === 'approval_expired') return 'expired';
   if (status === 'blocked' && (row?.latest_event_kind === 'owner_rejected' || row?.rejection_reason)) return 'rejected';
   return status || 'unknown';
-}
-
-function normalizeDiffRow(change, idx) {
-  const item = asObject(change);
-  const label = item.label || `Field ${idx + 1}`;
-  if (item.before !== undefined || item.after !== undefined) {
-    return {
-      label,
-      before: item.before ?? '—',
-      proposed: item.after ?? item.value ?? '—',
-    };
-  }
-  if (item.currentValue !== undefined || item.proposedValue !== undefined) {
-    return {
-      label,
-      before: item.currentValue ?? '—',
-      proposed: item.proposedValue ?? item.value ?? '—',
-    };
-  }
-  const valStr = String(item.value ?? '—');
-  if (valStr.includes('→')) {
-    const [before, ...rest] = valStr.split('→');
-    return { label, before: before.trim() || '—', proposed: rest.join('→').trim() || '—' };
-  }
-  if (valStr.includes('->')) {
-    const [before, ...rest] = valStr.split('->');
-    return { label, before: before.trim() || '—', proposed: rest.join('->').trim() || '—' };
-  }
-  return {
-    label,
-    before: 'New / Unset',
-    proposed: valStr,
-  };
 }
 
 function ApprovalDetailDrawer({ item, onClose }) {
@@ -74,6 +48,7 @@ function ApprovalDetailDrawer({ item, onClose }) {
   const toast = useToast();
   const [confirmReject, setConfirmReject] = useState(false);
   const [localReceipt, setLocalReceipt] = useState(null);
+  const [reminderFeedback, setReminderFeedback] = useState(null);
 
   const id = item?.id;
   const effectiveState = deriveApprovalState(item);
@@ -82,7 +57,7 @@ function ApprovalDetailDrawer({ item, onClose }) {
   const reviewQuery = useQuery({
     queryKey: ['cwp-ai-governance', 'approval-review', id],
     queryFn: () => restRequest(`/api/v1/ai/approvals/${encodeURIComponent(id)}/review`),
-    enabled: Boolean(id && isReviewable),
+    enabled: Boolean(id),
     retry: false,
   });
 
@@ -108,16 +83,18 @@ function ApprovalDetailDrawer({ item, onClose }) {
     },
     onSuccess: (data) => {
       if (data?.approvedOnly) {
-        toast.warning(data.executionError || 'Owner passkey verified. Execution is currently unavailable.');
+        toast.warning(data.executionError || 'Identity verified, but execution did not complete.');
       } else {
         setLocalReceipt(data);
-        toast.success('Owner passkey verified and action executed. Receipt saved.');
+        toast.success('Verified and executed. Receipt saved.');
       }
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
     onError: (err) => {
-      toast.error(getAiErrorMessage(err, 'Approval or execution did not complete. Check the recorded status before retrying.'));
+      toast.error(getAiErrorMessage(err, 'Approval or execution did not complete. Check the status before retrying.'));
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
   });
 
@@ -129,11 +106,25 @@ function ApprovalDetailDrawer({ item, onClose }) {
       }),
     onSuccess: () => {
       setConfirmReject(false);
-      toast.info('Proposal rejected and closed.');
+      toast.info('Request rejected. No business data changed.');
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
+    },
+    onError: (err) => toast.error(getAiErrorMessage(err, 'Unable to reject request.')),
+  });
+
+  const remindMutation = useMutation({
+    mutationFn: () =>
+      restRequest(`/api/v1/ai/approvals/${encodeURIComponent(id)}/remind`, {
+        method: 'POST',
+        body: {},
+      }),
+    onSuccess: (res) => {
+      setReminderFeedback({ status: res?.deliveryStatus || res?.status, message: res?.message || 'Reminder requested.' });
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
     },
     onError: (err) => {
-      toast.error(getAiErrorMessage(err, 'Unable to reject proposal.'));
+      setReminderFeedback({ status: 'error', message: getAiErrorMessage(err, 'Unable to send reminder.') });
     },
   });
 
@@ -145,12 +136,14 @@ function ApprovalDetailDrawer({ item, onClose }) {
       }),
     onSuccess: (data) => {
       setLocalReceipt(data);
-      toast.success('Approved CRM action executed and receipt saved.');
+      toast.success('Approved action executed and receipt saved.');
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
     onError: (err) => {
-      toast.error(getAiErrorMessage(err, 'CRM execution failed or was denied.'));
+      toast.error(getAiErrorMessage(err, 'Execution failed or was denied.'));
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
   });
 
@@ -163,33 +156,35 @@ function ApprovalDetailDrawer({ item, onClose }) {
     onSuccess: () => {
       toast.info('Expired approval request closed.');
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
-    onError: (err) => {
-      toast.error(getAiErrorMessage(err, 'Unable to close expired request.'));
-    },
+    onError: (err) => toast.error(getAiErrorMessage(err, 'Unable to close expired request.')),
   });
 
+  const review = reviewQuery.data ? asObject(reviewQuery.data) : null;
+  const br = review?.businessReview || null;
   const events = asArray(eventsQuery.data?.events);
-  const executedEvent = events.find((e) => e?.event_kind === 'crm_executed' && e?.change_summary);
-  const failedEvent = [...events]
-    .reverse()
-    .find((e) => ['crm_execution_failed', 'owner_rejected', 'approval_expired'].includes(e?.event_kind));
 
-  const persistedReceipt =
-    localReceipt ||
-    reviewQuery.data?.receipt ||
-    item?.receipt ||
-    (executedEvent
+  const activeReceipt =
+    review?.businessReceipt ||
+    item?.business_receipt ||
+    (localReceipt
       ? {
-          ...asObject(executedEvent.change_summary),
-          customerId: executedEvent.change_summary?.customerId || executedEvent.affected_entity_id,
-          completedAt: executedEvent.recorded_at,
+          outcome: 'completed',
+          outcomeLabel: 'Successfully Completed',
+          headline: br?.title || item?.business_title || 'Action completed',
+          summary: 'The verified change has been saved.',
+          entityName: br?.entity?.name || item?.entity_name || null,
+          entityCode: localReceipt.customerCode || br?.entity?.code || item?.entity_code || null,
+          customerId: localReceipt.customerId || null,
+          customerCode: localReceipt.customerCode || null,
+          dataChanged: true,
+          nextActionLabel: localReceipt.customerCode ? `Open Record ${localReceipt.customerCode}` : 'Open Record',
+          agentName: br?.requestMeta?.agentName || item?.provider_name,
         }
       : null);
 
-  const review = reviewQuery.data ? asObject(reviewQuery.data) : null;
-  const diffRows = asArray(review?.changes).map(normalizeDiffRow);
-  const statusMeta = getApprovalStateMeta(persistedReceipt ? 'completed' : effectiveState);
+  const statusMeta = getApprovalStateMeta(activeReceipt?.outcome === 'completed' ? 'completed' : effectiveState);
 
   return (
     <Drawer
@@ -197,398 +192,314 @@ function ApprovalDetailDrawer({ item, onClose }) {
       onClose={() => {
         setConfirmReject(false);
         setLocalReceipt(null);
+        setReminderFeedback(null);
         onClose();
       }}
-      title={item?.business_summary || 'Approval Review'}
-      subtitle={`${item?.business_unit || 'Business Unit'} · ${item?.provider_name || 'ChatGPT'}`}
-      widthClass="max-w-2xl"
+      title={br?.title || item?.business_title || item?.business_summary || 'Approval Review'}
+      subtitle={`${br?.businessUnitName || item?.business_unit || 'CWP'} · ${br?.requestMeta?.agentName || item?.provider_name || 'Connected AI Assistant'}`}
+      widthClass="max-w-xl"
       footer={
-        <Button variant="secondary" size="sm" onClick={onClose}>
-          Close
-        </Button>
+        <div className="w-full flex flex-wrap items-center justify-between gap-2">
+          {id && isReviewable ? (
+            <Link
+              href={`/approve/${encodeURIComponent(id)}`}
+              className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 hover:underline"
+            >
+              <AppIcon name="smartphone" size={14} />
+              <span>Open Mobile Approval View</span>
+            </Link>
+          ) : <span />}
+          <Button variant="secondary" size="sm" onClick={onClose}>
+            Close
+          </Button>
+        </div>
       }
     >
       {item && (
-        <div className="space-y-4">
-          {/* Header Metadata */}
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="space-y-0.5 text-xs">
-              <div className="font-semibold text-slate-900">
-                Status: <StatusBadge label={statusMeta.label} tone={statusMeta.tone} dot />
-              </div>
-              <div className="text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span>Requested {formatIst(item.occurred_at)}</span>
-                <span aria-hidden="true">·</span>
-                <SeverityIndicator level={item.risk_level || 'medium'} prefix="Risk" size="sm" />
-                {review?.riskTier && (
-                  <StatusBadge
-                    label={`Tier ${review.riskTier}`}
-                    tone={review.riskTier === 'R3' || review.riskTier === 'R4' ? 'danger' : review.riskTier === 'R2' ? 'warning' : 'info'}
-                  />
-                )}
-              </div>
+        <div className="space-y-3.5">
+          {/* Status Header */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge label={statusMeta.label} tone={statusMeta.tone} dot />
+              {br?.riskLabel && <span className="text-[11px] text-slate-600 font-medium">{br.riskLabel}</span>}
             </div>
-            <div className="flex items-center gap-2">
-              {id && isReviewable && (
-                <Link
-                  href={`/approve/${encodeURIComponent(id)}`}
-                  className="text-[11px] font-medium text-sky-700 hover:underline px-2 py-1 rounded border border-sky-200 bg-sky-50"
-                >
-                  Mobile View
-                </Link>
-              )}
-              {review?.targetRecordLabel && (
-                <span className="text-xs font-medium text-slate-700">{review.targetRecordLabel}</span>
-              )}
+            <div className="text-[11px] text-slate-500">
+              Requested {formatIst(item.occurred_at)}
             </div>
           </div>
 
-          {/* Persistent Completion Receipt (survives refresh) */}
-          {persistedReceipt && (
-            <div
-              role="status"
-              className="rounded-lg border border-emerald-300 bg-emerald-50 p-3.5 space-y-2 text-xs text-emerald-900"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold inline-flex items-center gap-1.5">
-                  <AppIcon name="verified" size={16} />
-                  Execution Completed — Permanent Receipt
-                </span>
-                <StatusBadge label="Completed" tone="success" />
-              </div>
-              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {persistedReceipt.customerCode && (
-                  <div>
-                    <dt className="text-[11px] opacity-80">Customer / Lead Code</dt>
-                    <dd className="font-mono font-semibold">{persistedReceipt.customerCode}</dd>
-                  </div>
-                )}
-                <div>
-                  <dt className="text-[11px] opacity-80">Record Type</dt>
-                  <dd className="font-semibold">
-                    {persistedReceipt.isLead === true
-                      ? 'Lead'
-                      : persistedReceipt.isLead === false
-                        ? 'Customer'
-                        : 'CRM Record'}
-                  </dd>
-                </div>
-                {(persistedReceipt.completedAt || item.finished_at) && (
-                  <div>
-                    <dt className="text-[11px] opacity-80">Completed (IST)</dt>
-                    <dd>{formatIst(persistedReceipt.completedAt || item.finished_at)}</dd>
-                  </div>
-                )}
-              </dl>
-              {persistedReceipt.customerId && (
-                <div className="pt-1">
-                  <Link
-                    href={customerOverviewHref(persistedReceipt.customerId)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-700 text-white font-medium hover:bg-emerald-800"
-                  >
-                    <AppIcon name="folder_shared" size={15} />
-                    <span>Open Customer Record {persistedReceipt.customerCode || ''}</span>
-                  </Link>
-                </div>
-              )}
-            </div>
+          {/* Permanent Receipt (completed or failed) */}
+          {activeReceipt && (
+            <ApprovalReceiptView receipt={activeReceipt} backHref={null} />
           )}
 
-          {/* Expired Approval Explanation & Close Action */}
-          {(effectiveState === 'expired' || review?.approvalExpired) && !persistedReceipt && (
-            <div className="rounded-lg border border-rose-300 bg-rose-50 p-3.5 space-y-2.5 text-xs text-rose-900">
+          {/* Expired Approval Notice */}
+          {(effectiveState === 'expired' || review?.approvalExpired || review?.proposalExpired) && activeReceipt?.outcome !== 'completed' && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 space-y-2 text-xs text-rose-900">
               <div className="font-semibold inline-flex items-center gap-1.5">
-                <AppIcon name="timer" size={16} />
-                Approval Window Expired or Invalidated
+                <AppIcon name="timer_off" size={16} />
+                <span>Approval Request Expired</span>
               </div>
-              <p>
-                This approval is no longer valid because its approval window expired or owner security was locked/restored. Execution is strictly blocked.
-              </p>
-              {item.status === 'approved' ? (
-                <Button
-                  size="sm"
-                  variant="dangerOutline"
-                  icon="close"
-                  loading={expireMutation.isPending}
-                  onClick={() => expireMutation.mutate()}
-                >
+              <p>This request is no longer valid and cannot be executed. Ask the AI assistant to submit a fresh request if needed.</p>
+              {item.status === 'approved' && (
+                <Button size="xs" variant="dangerOutline" icon="close" loading={expireMutation.isPending} onClick={() => expireMutation.mutate()}>
                   Close Expired Request
                 </Button>
-              ) : (
-                <p className="font-medium">
-                  This expired request has already been closed. Ask the AI connector to submit a fresh proposal if still needed.
-                </p>
               )}
             </div>
           )}
 
-          {/* Failure / Rejection Reason */}
-          {(failedEvent || item?.latest_event_description) && !persistedReceipt && effectiveState !== 'expired' && (
-            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
-              <div className="font-semibold">
-                {humanize(failedEvent?.event_kind || item?.latest_event_kind || 'Outcome Details')}
-              </div>
-              <p className="cwp-ai-wrap-text">
-                {failedEvent?.business_description || item?.latest_event_description}
-              </p>
-            </div>
-          )}
+          {/* Business-Language Review Details */}
+          {activeReceipt?.outcome !== 'completed' && (
+            <AiQueryState query={reviewQuery} label="Loading validated proposal…" rows={3}>
+              {() => (
+                <div className="space-y-3">
+                  <ApprovalBusinessReview businessReview={br} fallbackChanges={asArray(review?.changes)} />
 
-          {/* Review Proposal & Before -> Proposed Field Diff */}
-          {isReviewable && !persistedReceipt && (
-            <Card
-              title="Proposed Business Changes"
-              subtitle="Verify every field before approving or executing"
-            >
-              <AiQueryState query={reviewQuery} label="Loading validated proposal..." rows={3}>
-                {() => (
-                  <div className="space-y-4">
-                    <p className="text-xs font-medium text-slate-900 cwp-ai-wrap-text">
-                      {review?.summary || item.business_summary}
-                    </p>
+                  {reminderFeedback && (
+                    <div
+                      role="status"
+                      className={`rounded-lg border px-3 py-2 text-xs ${
+                        reminderFeedback.status === 'provider_accepted' || reminderFeedback.status === 'queued'
+                          ? 'border-sky-200 bg-sky-50 text-sky-900'
+                          : 'border-amber-200 bg-amber-50 text-amber-900'
+                      }`}
+                    >
+                      {reminderFeedback.message}
+                    </div>
+                  )}
 
-                    {diffRows.length > 0 && (
-                      <div className="overflow-x-auto rounded-md border border-slate-200">
-                        <table className="w-full text-left border-collapse text-xs">
-                          <thead>
-                            <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wide text-slate-500">
-                              <th className="px-3 py-2 font-semibold">Field</th>
-                              <th className="px-3 py-2 font-semibold">Before</th>
-                              <th className="px-3 py-2 font-semibold">Proposed</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-200">
-                            {diffRows.map((row) => (
-                              <tr key={row.label}>
-                                <td className="px-3 py-2 font-medium text-slate-700">{row.label}</td>
-                                <td className="px-3 py-2 text-slate-500 cwp-ai-wrap-text">{row.before}</td>
-                                <td className="px-3 py-2 font-medium text-slate-900 cwp-ai-wrap-text">{row.proposed}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-
-                    {/* Two-step workflow separation */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                      {/* Step 1: Verify & Approve */}
-                      <div
-                        className={`rounded-lg border p-3 space-y-2 ${
-                          review?.status === 'approved'
-                            ? 'border-emerald-200 bg-emerald-50/70'
-                            : 'border-slate-200 bg-slate-50'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-900">Step 1: Verify & Approve</span>
-                          <StatusBadge
-                            label={review?.status === 'approved' ? 'Approved' : 'Pending'}
-                            tone={review?.status === 'approved' ? 'success' : 'warning'}
-                          />
-                        </div>
-                        <p className="text-[11px] text-slate-600">
-                          {review?.canExecuteAfterApproval ? 'Review the exact changes above. Your passkey verification authorizes and immediately executes this action.' : 'Confirm with your owner passkey. No execution is currently available.'}
-                        </p>
-                        {review?.status !== 'approved' && (
-                          <div className="flex flex-wrap gap-2 pt-1">
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              icon="verified_user"
-                              disabled={!review?.approvalEnabled || approveMutation.isPending}
-                              loading={approveMutation.isPending}
-                              onClick={() => approveMutation.mutate()}
-                            >
-                              {review?.canExecuteAfterApproval ? 'Verify & Execute' : 'Verify Passkey & Approve'}
-                            </Button>
-                            {!confirmReject ? (
+                  {/* Action Controls */}
+                  {isReviewable && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2.5 text-xs">
+                      {review?.status === 'pending_approval' && (
+                        <>
+                          <Button
+                            size="md"
+                            variant="primary"
+                            icon="verified_user"
+                            className="w-full justify-center"
+                            disabled={!review?.approvalEnabled || approveMutation.isPending}
+                            loading={approveMutation.isPending}
+                            onClick={() => approveMutation.mutate()}
+                          >
+                            {review?.canExecuteAfterApproval ? 'Verify & Execute' : 'Verify Passkey & Approve'}
+                          </Button>
+                          {!confirmReject ? (
+                            <div className="grid grid-cols-2 gap-2">
                               <Button
                                 size="sm"
                                 variant="dangerOutline"
                                 icon="cancel"
+                                className="justify-center"
                                 disabled={rejectMutation.isPending || approveMutation.isPending}
                                 onClick={() => setConfirmReject(true)}
                               >
-                                Reject
+                                Reject Request
                               </Button>
-                            ) : (
-                              <>
-                                <Button
-                                  size="sm"
-                                  variant="danger"
-                                  loading={rejectMutation.isPending}
-                                  onClick={() => rejectMutation.mutate()}
-                                >
-                                  Confirm Reject
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  onClick={() => setConfirmReject(false)}
-                                >
-                                  Cancel
-                                </Button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </div>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                icon="notifications_active"
+                                className="justify-center"
+                                disabled={!review?.reminderMeta?.canRemind || remindMutation.isPending}
+                                loading={remindMutation.isPending}
+                                onClick={() => remindMutation.mutate()}
+                              >
+                                Remind Me
+                              </Button>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-2">
+                              <Button size="sm" variant="danger" className="justify-center" loading={rejectMutation.isPending} onClick={() => rejectMutation.mutate()}>
+                                Confirm Reject
+                              </Button>
+                              <Button size="sm" variant="secondary" className="justify-center" onClick={() => setConfirmReject(false)}>
+                                Cancel
+                              </Button>
+                            </div>
+                          )}
+                        </>
+                      )}
 
-                      {/* Step 2: Execute Approved Action */}
-                      <div
-                        className={`rounded-lg border p-3 space-y-2 ${
-                          review?.executionEnabled
-                            ? 'border-blue-200 bg-blue-50/70'
-                            : 'border-slate-200 bg-slate-50'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-900">Step 2: Execute Approved Action</span>
-                          <StatusBadge
-                            label={review?.executionEnabled ? 'Ready' : 'Locked'}
-                            tone={review?.executionEnabled ? 'info' : 'neutral'}
-                          />
-                        </div>
-                        <p className="text-[11px] text-slate-600">
-                          {review?.executionEnabled
-                            ? 'Runs the canonical CRM service transaction and generates a permanent receipt.'
-                            : 'Available only after Step 1 passkey approval and while execution policy is unlocked.'}
-                        </p>
+                      {review?.status === 'approved' && (
                         <Button
-                          size="sm"
+                          size="md"
                           variant="primary"
                           icon="play_arrow"
-                          disabled={!review?.executionEnabled || executeMutation.isPending || approveMutation.isPending}
+                          className="w-full justify-center"
+                          disabled={!review?.executionEnabled || executeMutation.isPending}
                           loading={executeMutation.isPending}
                           onClick={() => executeMutation.mutate()}
                         >
                           Execute Approved Action
                         </Button>
-                      </div>
-                    </div>
+                      )}
 
-                    {executeMutation.isError && (
-                      <div role="alert" className="rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-                        {getAiErrorMessage(executeMutation.error, 'Execution failed. No completion confirmed.')}
-                      </div>
-                    )}
-                    {approveMutation.isError && (
-                      <div role="alert" className="rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-                        {getAiErrorMessage(approveMutation.error, 'Passkey approval failed.')}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </AiQueryState>
-            </Card>
+                      {approveMutation.isError && (
+                        <div role="alert" className="rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-rose-800">
+                          {getAiErrorMessage(approveMutation.error, 'Verification failed.')}
+                        </div>
+                      )}
+                      {executeMutation.isError && (
+                        <div role="alert" className="rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-rose-800">
+                          {getAiErrorMessage(executeMutation.error, 'Execution failed. No completion confirmed.')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <TechnicalDetailsDisclosure details={review?.technicalDetails} />
+                </div>
+              )}
+            </AiQueryState>
           )}
 
-          {/* Audit Timeline */}
-          <Card title="Audit & Execution Events" subtitle="Chronological log recorded for this operation">
-            <AiQueryState query={eventsQuery} label="Loading operation timeline..." rows={2}>
-              {() =>
-                events.length === 0 ? (
-                  <p className="text-xs text-slate-500">No detailed audit events recorded yet.</p>
-                ) : (
-                  <ol className="space-y-2.5 border-l-2 border-slate-200 pl-3.5">
-                    {events.map((evt) => (
-                      <li key={evt.id} className="space-y-0.5 text-xs">
-                        <p className="font-medium text-slate-900 cwp-ai-wrap-text">
-                          {evt.business_description || humanize(evt.event_kind)}
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          {humanize(evt.event_kind)} · {formatIst(evt.recorded_at)}
-                        </p>
-                      </li>
-                    ))}
-                  </ol>
-                )
-              }
-            </AiQueryState>
-          </Card>
+          {/* Compact Activity Timeline (collapsed by default so main review stays uncluttered) */}
+          <details className="rounded-lg border border-slate-200 bg-white overflow-hidden text-xs">
+            <summary className="px-3 py-2 font-medium text-slate-700 cursor-pointer hover:bg-slate-50 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5">
+                <AppIcon name="history" size={14} />
+                <span>Activity Timeline ({events.length})</span>
+              </span>
+              <span className="text-[11px] text-slate-400">View log</span>
+            </summary>
+            <div className="px-3 py-2.5 border-t border-slate-100">
+              {events.length === 0 ? (
+                <p className="text-slate-500">No events recorded yet.</p>
+              ) : (
+                <ol className="space-y-2 border-l-2 border-slate-200 pl-3">
+                  {events.map((evt) => (
+                    <li key={evt.id} className="space-y-0.5">
+                      <p className="font-medium text-slate-900 cwp-ai-wrap-text">
+                        {evt.business_description || humanize(evt.event_kind)}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {humanize(evt.event_kind)} · {formatIst(evt.recorded_at)}
+                      </p>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          </details>
         </div>
       )}
     </Drawer>
   );
 }
 
-const FILTER_TABS = [
-  { key: 'all', label: 'All' },
-  { key: 'pending_approval', label: 'Awaiting approval' },
-  { key: 'approved', label: 'Approved' },
-  { key: 'expired', label: 'Expired' },
+const HISTORY_FILTERS = [
+  { key: 'all', label: 'All History' },
   { key: 'completed', label: 'Completed' },
   { key: 'rejected', label: 'Rejected' },
-  { key: 'failed_closed', label: 'Failed / Closed' },
+  { key: 'expired', label: 'Expired' },
+  { key: 'failed_closed', label: 'Failed / Blocked' },
 ];
 
-function matchesFilter(row, filterKey) {
-  if (filterKey === 'all') return true;
-  const st = deriveApprovalState(row);
-  if (filterKey === 'failed_closed') {
-    return st === 'failed' || st === 'blocked';
-  }
-  return st === filterKey;
-}
-
 export function AiApprovalsPanel({ initialStatus = 'all', onStatusChange }) {
-  const [filter, setFilter] = useState(
-    FILTER_TABS.some((t) => t.key === initialStatus) ? initialStatus : 'all'
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const initialIsHistory = ['completed', 'rejected', 'expired', 'failed_closed', 'history'].includes(initialStatus);
+  const [section, setSection] = useState(initialIsHistory ? 'history' : 'pending');
+  const [historyFilter, setHistoryFilter] = useState(
+    HISTORY_FILTERS.some((t) => t.key === initialStatus) ? initialStatus : 'all'
   );
   const [selectedItem, setSelectedItem] = useState(null);
+  const [remindingId, setRemindingId] = useState(null);
 
   React.useEffect(() => {
-    const normalized = FILTER_TABS.some((t) => t.key === initialStatus) ? initialStatus : 'all';
-    setFilter(normalized);
+    if (['completed', 'rejected', 'expired', 'failed_closed', 'history'].includes(initialStatus)) {
+      setSection('history');
+      if (HISTORY_FILTERS.some((t) => t.key === initialStatus)) setHistoryFilter(initialStatus);
+    } else if (initialStatus === 'pending_approval' || initialStatus === 'approved') {
+      setSection('pending');
+    }
   }, [initialStatus]);
 
-  const approvalsQuery = useAiQuery('approvals', '/approvals?limit=100');
+  const approvalsQuery = useAiQuery('approvals', '/approvals?limit=100', { refetchInterval: 30_000 });
   const rows = asArray(approvalsQuery.data?.approvals);
 
-  const filteredRows = useMemo(
-    () => rows.filter((r) => matchesFilter(r, filter)),
-    [rows, filter]
+  const pendingRows = useMemo(
+    () => rows.filter((r) => ['pending_approval', 'approved'].includes(deriveApprovalState(r))),
+    [rows]
   );
+
+  const historyRows = useMemo(() => {
+    const nonPending = rows.filter((r) => !['pending_approval', 'approved'].includes(deriveApprovalState(r)));
+    if (historyFilter === 'all') return nonPending;
+    return nonPending.filter((r) => {
+      const st = deriveApprovalState(r);
+      if (historyFilter === 'failed_closed') return st === 'failed' || st === 'blocked';
+      return st === historyFilter;
+    });
+  }, [rows, historyFilter]);
+
+  const remindCardMutation = useMutation({
+    mutationFn: (operationId) => {
+      setRemindingId(operationId);
+      return restRequest(`/api/v1/ai/approvals/${encodeURIComponent(operationId)}/remind`, {
+        method: 'POST',
+        body: {},
+      });
+    },
+    onSuccess: (res) => {
+      setRemindingId(null);
+      const st = res?.deliveryStatus || res?.status;
+      if (st === 'provider_accepted' || st === 'queued') {
+        toast.info(res.message || 'Reminder notification sent to your registered device.');
+      } else {
+        toast.warning(res?.message || 'Unable to deliver reminder notification.');
+      }
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+    },
+    onError: (err) => {
+      setRemindingId(null);
+      toast.error(getAiErrorMessage(err, 'Unable to send reminder notification.'));
+    },
+  });
 
   const activeItem = useMemo(() => {
     if (!selectedItem) return null;
     return rows.find((r) => r.id === selectedItem.id) || selectedItem;
   }, [rows, selectedItem]);
 
-  const columns = [
+  const historyColumns = [
     {
-      key: 'business_summary',
-      label: 'Business Action',
+      key: 'business_title',
+      label: 'Action & Record',
       render: (r) => (
-        <div className="min-w-0">
-          <div className="font-medium text-slate-900 cwp-ai-wrap-text">{r.business_summary || 'AI proposal'}</div>
-          {r.risk_level && (
-            <div className="mt-0.5">
-              <SeverityIndicator level={r.risk_level} prefix="Risk" size="sm" />
+        <div className="min-w-0 space-y-0.5">
+          <div className="font-semibold text-slate-900 cwp-ai-wrap-text">
+            {r.business_title || r.business_summary || 'AI Request'}
+          </div>
+          {(r.entity_name || r.entity_code) && (
+            <div className="text-[11px] text-slate-600">
+              {r.entity_name || ''}
+              {r.entity_code ? `${r.entity_name ? ' · ' : ''}${r.entity_code}` : ''}
             </div>
           )}
         </div>
       ),
     },
     {
-      key: 'business_unit',
-      label: 'Business Unit / Provider',
+      key: 'provider_name',
+      label: 'Requested By',
       render: (r) => (
-        <div>
-          <div className="text-slate-800">{r.business_unit || '—'}</div>
-          <div className="text-[11px] text-slate-500">{r.provider_name || 'ChatGPT'}</div>
+        <div className="text-xs">
+          <div className="text-slate-800">{r.provider_name || 'AI Assistant'}</div>
+          <div className="text-[11px] text-slate-500">{r.business_unit || '—'}</div>
         </div>
       ),
     },
     {
       key: 'occurred_at',
-      label: 'Requested (IST)',
-      render: (r) => <span className="whitespace-nowrap">{formatIstCompact(r.occurred_at)}</span>,
+      label: 'Date (IST)',
+      render: (r) => <span className="whitespace-nowrap">{formatIstCompact(r.finished_at || r.occurred_at)}</span>,
     },
     {
       key: 'status',
-      label: 'Status',
+      label: 'Outcome',
       render: (r) => {
         const meta = getApprovalStateMeta(deriveApprovalState(r));
         return <StatusBadge label={meta.label} tone={meta.tone} dot />;
@@ -596,71 +507,208 @@ export function AiApprovalsPanel({ initialStatus = 'all', onStatusChange }) {
     },
     {
       key: 'actions',
-      label: 'Action',
+      label: 'Details',
       render: (r) => {
         const st = deriveApprovalState(r);
-        const btnLabel = st === 'completed' ? 'Receipt' : ['pending_approval', 'approved', 'expired'].includes(st) ? 'Review' : 'View';
         return (
-          <Button
-            size="xs"
-            variant={['pending_approval', 'approved'].includes(st) ? 'primary' : 'secondary'}
-            onClick={() => setSelectedItem(r)}
-          >
-            {btnLabel}
+          <Button size="xs" variant="secondary" onClick={() => setSelectedItem(r)}>
+            {st === 'completed' ? 'Receipt' : 'View'}
           </Button>
         );
       },
     },
   ];
 
-  function selectFilter(nextKey) {
-    setFilter(nextKey);
-    onStatusChange?.(nextKey);
+  function switchSection(next) {
+    setSection(next);
+    onStatusChange?.(next === 'pending' ? 'pending_approval' : historyFilter);
   }
 
   return (
     <div className="space-y-3">
-      <Card
-        title="Approval Queue"
-        subtitle="Two-step owner verification: Step 1 verifies and approves exact changes; Step 2 executes the canonical CRM transaction."
-      >
-        <IssueFilterControl
-          ariaLabel="Approval status filters"
-          value={filter}
-          onChange={selectFilter}
-          size="sm"
-          options={FILTER_TABS.map((tab) => ({
-            value: tab.key,
-            label: tab.label,
-            count: rows.filter((r) => matchesFilter(r, tab.key)).length,
-            tone:
-              tab.key === 'pending_approval'
-                ? 'warning'
-                : tab.key === 'expired' || tab.key === 'rejected'
-                  ? 'danger'
-                  : tab.key === 'completed'
-                    ? 'success'
-                    : undefined,
-          }))}
-        />
-      </Card>
+      {/* Compact Approval Inbox Header & Pending / History Switcher */}
+      <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-slate-900 leading-tight">Approval Inbox</h2>
+            <p className="text-[11.5px] text-slate-500 mt-0.5 leading-snug">
+              Pending requests remain available here even if a notification is swiped away or dismissed.
+            </p>
+          </div>
+          <div role="tablist" aria-label="Approval inbox views" className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs shrink-0">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'pending'}
+              onClick={() => switchSection('pending')}
+              className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer inline-flex items-center gap-1.5 ${
+                section === 'pending' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>Pending</span>
+              {pendingRows.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold tabular-nums">
+                  {pendingRows.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'history'}
+              onClick={() => switchSection('history')}
+              className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer ${
+                section === 'history' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              History
+            </button>
+          </div>
+        </div>
 
-      <Card padding="p-0">
-        <AiQueryState query={approvalsQuery} label="Loading approval requests..." rows={4}>
-          {() => (
-            <DataTable
-              ariaLabel="AI approval requests"
-              columns={columns}
-              rows={filteredRows}
-              keyField="id"
-              pageSize={20}
-              onRowClick={(r) => setSelectedItem(r)}
-              emptyTitle={`No ${filter === 'all' ? 'approval' : FILTER_TABS.find((t) => t.key === filter)?.label.toLowerCase()} requests`}
-              emptyDescription="Proposals submitted by connected AI assistants appear here for owner review."
+        {section === 'history' && (
+          <div className="pt-2 border-t border-slate-100">
+            <IssueFilterControl
+              ariaLabel="History status filters"
+              value={historyFilter}
+              onChange={(val) => {
+                setHistoryFilter(val);
+                onStatusChange?.(val);
+              }}
+              size="sm"
+              options={HISTORY_FILTERS.map((tab) => {
+                const base = rows.filter((r) => !['pending_approval', 'approved'].includes(deriveApprovalState(r)));
+                const count = tab.key === 'all'
+                  ? base.length
+                  : base.filter((r) => {
+                      const st = deriveApprovalState(r);
+                      return tab.key === 'failed_closed' ? st === 'failed' || st === 'blocked' : st === tab.key;
+                    }).length;
+                return {
+                  value: tab.key,
+                  label: tab.label,
+                  count,
+                  tone: tab.key === 'completed' ? 'success' : tab.key === 'expired' || tab.key === 'rejected' ? 'danger' : undefined,
+                };
+              })}
             />
-          )}
+          </div>
+        )}
+      </div>
+
+      {/* Pending Approval Cards */}
+      {section === 'pending' && (
+        <AiQueryState query={approvalsQuery} label="Loading pending approvals…" rows={3}>
+          {() =>
+            pendingRows.length === 0 ? (
+              <Card>
+                <EmptyState
+                  icon="inbox"
+                  title="No pending approvals"
+                  description="When a connected AI assistant prepares a business change for your review, it will appear here permanently until you approve, reject, or it expires."
+                />
+              </Card>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {pendingRows.map((r) => {
+                  const st = deriveApprovalState(r);
+                  const meta = getApprovalStateMeta(st);
+                  const canRemind = r.can_remind !== false && st === 'pending_approval';
+                  const age = formatRelativeAge(r.occurred_at);
+                  const expiry = formatExpiryHint(r.expires_at);
+                  return (
+                    <article
+                      key={r.id}
+                      className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <StatusBadge label={meta.label} tone={meta.tone} dot />
+                          {expiry && (
+                            <span className="text-[11px] font-medium text-amber-700">{expiry}</span>
+                          )}
+                        </div>
+
+                        <h3 className="text-sm font-bold text-slate-900 leading-snug break-words">
+                          {r.business_title || r.business_summary || 'Business Action'}
+                        </h3>
+
+                        {(r.entity_name || r.entity_code) && (
+                          <div className="text-xs font-medium text-slate-800 break-words">
+                            {r.entity_name || ''}
+                            {r.entity_code && (
+                              <span className="text-slate-500 font-mono text-[11px]">
+                                {r.entity_name ? ' · ' : ''}{r.entity_code}
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {r.change_preview && (
+                          <p className="text-xs text-slate-600 break-words">{r.change_preview}</p>
+                        )}
+
+                        <p className="text-[11px] text-slate-500 pt-0.5">
+                          Requested by {r.provider_name || 'AI Assistant'}
+                          {age ? ` · ${age}` : ''}
+                          {r.active_batch_id ? ' · Grouped in batch' : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          icon="open_in_new"
+                          onClick={() => setSelectedItem(r)}
+                        >
+                          Open Review
+                        </Button>
+                        {st === 'pending_approval' && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            icon="notifications_active"
+                            disabled={!canRemind || remindingId === r.id}
+                            loading={remindingId === r.id}
+                            onClick={() => remindCardMutation.mutate(r.id)}
+                          >
+                            {r.reminder_cooldown_until
+                              ? 'Reminder Sent'
+                              : (r.reminder_count || 0) >= (r.max_reminders || 3)
+                                ? 'Limit Reached'
+                                : 'Remind Me'}
+                          </Button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )
+          }
         </AiQueryState>
-      </Card>
+      )}
+
+      {/* History Table */}
+      {section === 'history' && (
+        <Card padding="p-0">
+          <AiQueryState query={approvalsQuery} label="Loading approval history…" rows={4}>
+            {() => (
+              <DataTable
+                ariaLabel="AI approval history"
+                columns={historyColumns}
+                rows={historyRows}
+                keyField="id"
+                pageSize={20}
+                onRowClick={(r) => setSelectedItem(r)}
+                emptyTitle="No matching history records"
+                emptyDescription="Completed, rejected, expired, and failed requests appear here with permanent business receipts."
+              />
+            )}
+          </AiQueryState>
+        </Card>
+      )}
 
       <ApprovalDetailDrawer item={activeItem} onClose={() => setSelectedItem(null)} />
 

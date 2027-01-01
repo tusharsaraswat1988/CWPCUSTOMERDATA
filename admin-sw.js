@@ -39,23 +39,39 @@ self.addEventListener('push', (event) => {
 
   const eventType = String(data.eventType || '');
   const isOwnerTest = eventType === 'OWNER_APPROVAL_TEST';
+  const isOwnerApproval = eventType === 'OWNER_APPROVAL_REQUIRED' || eventType === 'OWNER_BATCH_APPROVAL_REQUIRED';
   const title = data.title || 'CWP Admin Update';
+
+  // Only allow safe non-mutating notification actions (never approve/execute).
+  const safeActions = Array.isArray(data.actions)
+    ? data.actions
+        .filter((a) => a && typeof a.action === 'string' && typeof a.title === 'string' && ['review', 'open'].includes(a.action))
+        .slice(0, 1)
+        .map((a) => ({ action: a.action, title: a.title.slice(0, 32) }))
+    : isOwnerApproval
+      ? [{ action: 'review', title: 'Review Request' }]
+      : isOwnerTest
+        ? [{ action: 'review', title: 'Open Verification' }]
+        : [];
+
   const options = {
     body: data.body || 'New activity in CWP Admin.',
-    icon: data.icon || '/icons/icon-192x192.png',
-    badge: data.badge || '/icons/icon-96x96.png',
+    icon: data.icon || '/icons/cwp-notification-icon-v1.png',
+    badge: data.badge || '/icons/cwp-notification-badge-v1.png',
     tag: data.tag || 'cwp-admin-alert',
     renotify: true,
     requireInteraction: Boolean(data.urgent || data.requireInteraction),
     vibrate: data.urgent ? [200, 100, 200, 100, 200] : [180, 80, 180],
     timestamp: data.timestamp ? Date.parse(data.timestamp) || Date.now() : Date.now(),
+    ...(safeActions.length > 0 ? { actions: safeActions } : {}),
     data: {
       url: sanitizeAdminUrl(data.url),
       tab: data.tab || '',
       recordId: data.recordId || '',
       eventType,
       testId: data.testId || '',
-      deviceId: data.deviceId || ''
+      deviceId: data.deviceId || '',
+      isReminder: Boolean(data.isReminder)
     }
   };
 
@@ -132,6 +148,30 @@ self.addEventListener('notificationclick', (event) => {
       }
       return undefined;
     })
+  );
+});
+
+// Dismissing a notification NEVER rejects, cancels, approves, executes, or auto-resends.
+// The permanent Approval Inbox remains the reliable recovery mechanism.
+self.addEventListener('notificationclose', (event) => {
+  const payloadData = (event.notification && event.notification.data) || {};
+  const eventType = String(payloadData.eventType || '');
+  if (!eventType.startsWith('OWNER_')) return;
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then((clientList) => {
+        for (const client of clientList) {
+          if (client.url.includes('/admin')) {
+            client.postMessage({
+              type: 'ADMIN_PUSH_NOTIFICATION_DISMISSED',
+              eventType,
+              recordId: payloadData.recordId || ''
+            });
+          }
+        }
+      })
+      .catch(() => {})
   );
 });
 

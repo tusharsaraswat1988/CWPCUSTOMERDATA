@@ -1,7 +1,7 @@
 import React from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { restRequest } from '../../lib/apiClient';
-import { Button, Card, EmptyState, StatusBadge, useToast } from '../../components/ui';
+import { AppIcon, Button, Card, EmptyState, StatusBadge, useToast } from '../../components/ui';
 import { AiQueryState, asArray, asObject, formatIst, getAiErrorMessage, useAiQuery } from './aiHelpers';
 
 export function AiBatchApprovalsPanel() {
@@ -31,6 +31,7 @@ export function AiBatchApprovalsPanel() {
           : `Batch completed (${res?.completedCount || 0} operations).`
       );
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
     onError: (err) => toast.error(getAiErrorMessage(err, 'Batch verification or execution failed.')),
   });
@@ -42,8 +43,9 @@ export function AiBatchApprovalsPanel() {
         body: { excludeOperationIds: [operationId] },
       }),
     onSuccess: () => {
-      toast.info('Updated batch manifest created. Fresh approval applies to the exact new manifest.');
+      toast.info('Updated batch created. Fresh owner verification is required for the updated batch.');
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
     onError: (err) => toast.error(getAiErrorMessage(err, 'Unable to exclude item from batch.')),
   });
@@ -57,6 +59,7 @@ export function AiBatchApprovalsPanel() {
     onSuccess: () => {
       toast.info('Batch cancelled.');
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
     onError: (err) => toast.error(getAiErrorMessage(err, 'Unable to cancel batch.')),
   });
@@ -64,7 +67,7 @@ export function AiBatchApprovalsPanel() {
   return (
     <Card
       title="Batch Approvals"
-      subtitle={`Immutable manifests (max ${data.maxBatchSize || 10} operations). Excluding an item creates a new manifest requiring fresh verification.`}
+      subtitle={`Group up to ${data.maxBatchSize || 10} pending changes into one verified review. Removing an item creates a fresh batch requiring new verification.`}
       actions={
         <StatusBadge
           label={data.enabled ? 'Enabled' : 'Disabled by Policy'}
@@ -72,7 +75,7 @@ export function AiBatchApprovalsPanel() {
         />
       }
     >
-      <AiQueryState query={batchesQuery} label="Loading batch proposals..." rows={2}>
+      <AiQueryState query={batchesQuery} label="Loading batch proposals…" rows={2}>
         {() =>
           batches.length === 0 ? (
             <EmptyState
@@ -80,40 +83,72 @@ export function AiBatchApprovalsPanel() {
               title="No batch proposals"
               description={
                 data.enabled
-                  ? 'Select eligible pending approvals to group them into a single verified batch.'
-                  : 'Batch approval is disabled until AI_BATCH_APPROVAL_ENABLED=true is configured after verification.'
+                  ? 'Grouped approval requests appear here for single passkey verification.'
+                  : 'Batch approval is currently disabled by server policy.'
               }
             />
           ) : (
             <div className="space-y-3">
               {batches.map((batch) => {
-                const items = asArray(batch.items);
+                const bp = asObject(batch.businessPresentation);
+                const items = asArray(bp.items).length > 0 ? asArray(bp.items) : asArray(batch.items);
                 const isPending = batch.status === 'pending_approval';
+                const modeShort = bp.executionModeShort || (batch.execution_mode === 'atomic' ? 'All together' : 'One by one');
+                const modeDesc =
+                  bp.executionModeLabel ||
+                  (batch.execution_mode === 'atomic'
+                    ? 'All changes must succeed together.'
+                    : 'Each change is processed separately; some may succeed while others fail.');
+                const statusLabel = bp.statusLabel || batch.status;
+                const completedCount = bp.completedCount ?? items.filter((i) => i.itemStatus === 'completed').length;
+                const failedCount = bp.failedCount ?? items.filter((i) => i.itemStatus === 'failed').length;
+                const skippedCount = bp.skippedCount ?? items.filter((i) => i.itemStatus === 'skipped').length;
+
                 return (
-                  <div key={batch.id} className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-slate-900">
-                          {batch.item_count} Operation{batch.item_count === 1 ? '' : 's'}
-                        </span>
-                        <StatusBadge label={`Risk ${batch.effective_risk_tier}`} tone={batch.effective_risk_tier === 'R3' ? 'danger' : 'warning'} />
-                        <StatusBadge label={batch.execution_mode === 'atomic' ? 'All-or-nothing' : 'Per-item'} tone="info" />
-                        <StatusBadge label={batch.status} tone={batch.status === 'completed' ? 'success' : batch.status === 'partial' ? 'warning' : 'neutral'} />
+                  <div key={batch.id} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-900">
+                            {batch.item_count} Proposed Change{batch.item_count === 1 ? '' : 's'}
+                          </span>
+                          <StatusBadge
+                            label={statusLabel}
+                            tone={batch.status === 'completed' ? 'success' : batch.status === 'partial' ? 'warning' : batch.status === 'pending_approval' ? 'warning' : 'neutral'}
+                            dot
+                          />
+                          <StatusBadge label={modeShort} tone="info" />
+                        </div>
+                        <p className="text-[11px] text-slate-600">{modeDesc}</p>
+                        {(batch.status === 'completed' || batch.status === 'partial' || batch.status === 'failed') && (
+                          <div className="flex flex-wrap gap-2 text-[11px] font-medium pt-0.5">
+                            <span className="text-emerald-700">{completedCount} completed</span>
+                            {failedCount > 0 && <span className="text-rose-700">{failedCount} failed</span>}
+                            {skippedCount > 0 && <span className="text-slate-600">{skippedCount} skipped</span>}
+                          </div>
+                        )}
                       </div>
-                      <span className="text-[11px] text-slate-500">{formatIst(batch.created_at)}</span>
+                      <span className="text-[11px] text-slate-500 whitespace-nowrap">{formatIst(batch.created_at)}</span>
                     </div>
 
-                    <div className="divide-y divide-slate-100 rounded border border-slate-100">
+                    <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 overflow-hidden">
                       {items.map((it) => (
-                        <div key={it.operationId} className="px-2.5 py-2 flex flex-wrap items-center justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="font-medium text-slate-800 truncate">
-                              #{it.seq} · {it.summary || it.capabilityKey}
+                        <div key={it.operationId} className="px-3 py-2 flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="font-medium text-slate-900 break-words">
+                              #{it.seq} · {it.title || it.summary || 'Business change'}
                             </div>
-                            <div className="text-[11px] text-slate-500">
-                              Risk {it.riskTier} · Status: {it.itemStatus}
-                              {it.errorMessage ? ` · ${it.errorMessage}` : ''}
+                            <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-2 gap-y-0.5">
+                              {it.entityName && <span className="font-medium">{it.entityName}</span>}
+                              {it.entityCode && <span className="font-mono">{it.entityCode}</span>}
+                              <span>{it.statusLabel || it.itemStatus}</span>
+                              {it.receiptCode && (
+                                <span className="text-emerald-700 font-medium">Receipt: {it.receiptCode}</span>
+                              )}
                             </div>
+                            {it.errorMessage && (
+                              <div className="text-[11px] text-rose-700 break-words">{it.errorMessage}</div>
+                            )}
                           </div>
                           {isPending && (
                             <Button
@@ -150,6 +185,19 @@ export function AiBatchApprovalsPanel() {
                         </Button>
                       </div>
                     )}
+
+                    <details className="text-[11px] text-slate-500">
+                      <summary className="cursor-pointer inline-flex items-center gap-1 hover:text-slate-700">
+                        <AppIcon name="code" size={13} />
+                        <span>Technical Details</span>
+                      </summary>
+                      <dl className="mt-1.5 rounded bg-slate-50 border border-slate-200 px-2.5 py-2 space-y-1 font-mono">
+                        <div>Batch ID: {batch.id}</div>
+                        <div>Mode: {batch.execution_mode}</div>
+                        <div>Risk Tier: {batch.effective_risk_tier}</div>
+                        {batch.batch_digest && <div>Manifest Digest: {String(batch.batch_digest).slice(0, 12)}</div>}
+                      </dl>
+                    </details>
                   </div>
                 );
               })}

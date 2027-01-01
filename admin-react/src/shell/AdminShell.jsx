@@ -32,6 +32,17 @@ export function AdminShell({ activeRoute, children }) {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
 
   const canReadNotifications = hasPermission('org.read');
+  const isOwnerApprovalViewer = hasPermission('admin.users.manage');
+
+  const pendingApprovalsQuery = useQuery({
+    queryKey: ['cwp-ai-pending-count'],
+    queryFn: () => restRequest('/api/v1/ai/approvals/pending-count', { skipUnauthorizedHandler: true }),
+    enabled: isOwnerApprovalViewer,
+    staleTime: 25_000,
+    refetchInterval: 45_000,
+    retry: false,
+  });
+  const pendingApprovalsCount = Number(pendingApprovalsQuery.data?.pendingCount || 0);
 
   const notificationsQuery = useQuery({
     queryKey: ['admin-notifications'],
@@ -91,6 +102,9 @@ export function AdminShell({ activeRoute, children }) {
     let wasDisconnected = false;
     const handleNotificationEvent = () => {
       queryClient.invalidateQueries({ queryKey: ['admin-notifications'] });
+      if (isOwnerApprovalViewer) {
+        queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
+      }
     };
     const clearDisconnectTimer = () => {
       if (disconnectTimer) {
@@ -114,6 +128,7 @@ export function AdminShell({ activeRoute, children }) {
     const onOnline = () => {
       if (wasDisconnected) {
         queryClient.invalidateQueries({ queryKey: ['admin-notifications'] });
+        if (isOwnerApprovalViewer) queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
         window.dispatchEvent(new CustomEvent('cwp:sse-reconnected'));
       }
     };
@@ -125,6 +140,7 @@ export function AdminShell({ activeRoute, children }) {
         if (hasConnectedOnce && wasDisconnected) {
           wasDisconnected = false;
           queryClient.invalidateQueries({ queryKey: ['admin-notifications'] });
+          if (isOwnerApprovalViewer) queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
           window.dispatchEvent(new CustomEvent('cwp:sse-reconnected'));
         }
         hasConnectedOnce = true;
@@ -648,6 +664,21 @@ export function AdminShell({ activeRoute, children }) {
               {sseConnected ? 'Live' : 'Sync'}
             </span>
 
+            {isOwnerApprovalViewer && pendingApprovalsCount > 0 && (
+              <Link
+                href="/ai-intelligence?tab=approvals"
+                title="Open AI Approval Inbox"
+                aria-label={`${pendingApprovalsCount} pending AI approval${pendingApprovalsCount === 1 ? '' : 's'} — open Approval Inbox`}
+                className="inline-flex items-center gap-1 h-8 sm:h-7 px-2 rounded-lg sm:rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold whitespace-nowrap shrink-0"
+              >
+                <AppIcon name="assignment_turned_in" size={14} />
+                <span className="tabular-nums">{pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}</span>
+                <span className="hidden md:inline">
+                  Approval{pendingApprovalsCount === 1 ? '' : 's'}
+                </span>
+              </Link>
+            )}
+
             {canReadNotifications && (
               <div className="relative shrink-0">
                 <button
@@ -655,6 +686,7 @@ export function AdminShell({ activeRoute, children }) {
                   onClick={() => {
                     setNotificationsOpen(true);
                     notificationsQuery.refetch();
+                    if (isOwnerApprovalViewer) pendingApprovalsQuery.refetch();
                   }}
                   aria-label={unreadCount > 0 ? `Open notifications (${unreadCount > 99 ? '99+' : unreadCount} unread)` : 'Open notifications'}
                   title="Notifications"
@@ -879,6 +911,42 @@ export function AdminShell({ activeRoute, children }) {
           </div>
         }
       >
+        {isOwnerApprovalViewer && (
+          <div
+            className={`mb-3 rounded-xl border p-3 flex items-center justify-between gap-2 text-xs ${
+              pendingApprovalsCount > 0
+                ? 'border-amber-300 bg-amber-50 text-amber-950'
+                : 'border-slate-200 bg-slate-50 text-slate-700'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="font-semibold inline-flex items-center gap-1.5">
+                <AppIcon name="assignment_turned_in" size={15} />
+                <span>
+                  {pendingApprovalsCount > 0
+                    ? `${pendingApprovalsCount} Owner Approval${pendingApprovalsCount === 1 ? '' : 's'} Pending`
+                    : 'Owner Approval Inbox'}
+                </span>
+              </div>
+              <p className="text-[11px] opacity-80 mt-0.5">
+                {pendingApprovalsCount > 0
+                  ? 'Dismissed push notifications remain available here.'
+                  : 'All AI requests awaiting review or receipts live here.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setNotificationsOpen(false);
+                navigate('/ai-intelligence?tab=approvals');
+              }}
+              className="shrink-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 font-semibold text-[11px] hover:bg-slate-100 cursor-pointer"
+            >
+              Open Inbox
+            </button>
+          </div>
+        )}
+
         {notificationsQuery.isLoading ? (
           <p className="text-xs text-slate-500">Loading notifications...</p>
         ) : notificationsQuery.isError ? (

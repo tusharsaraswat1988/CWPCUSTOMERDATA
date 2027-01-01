@@ -1,5 +1,18 @@
 # CWP Implementation Changelog — Product Architecture V2 & Engineering Audit
 
+## 0G. CWP MCP Owner Approval UX, Notification Branding, Business Presentation & Approval Inbox (01 January 2027)
+
+**Scope:** Resolved all three owner usability defects confirmed during physical Android testing while preserving P0–P6 security, trusted sessions, passkey verification, batch approvals, emergency lockdown, and push deduplication guarantees.
+
+- **Notification Branding (U1):** Confirmed `icons/icon-96x96.png` had 0% transparency (white square in Android status bar alpha mask). Added authentic versioned assets `icons/cwp-notification-badge-v1.png` (96×96 RGBA, 74% transparent white CWP wordmark + swooshes) and `icons/cwp-notification-icon-v1.png` (192×192 RGBA with transparent corners). Updated `services/aiOwnerPushService.js`, `services/adminPushService.js`, and `admin-sw.js` (safe `review` action + non-authorizing `notificationclose` listener).
+- **Business-Language Review Presenter (U2 & U7):** Added `services/aiBusinessReviewPresenter.js` (read-only, digest-preserving, BU-scoped entity resolution) covering Customer/Lead Create & Update, Notes (honest Append/Replace/Clear distinction), Lead Conversion, WhatsApp Dispatch (expandable recipients, INR formatting, exclusions), Batch Approvals (`All together` / `One by one`), failure/rollback receipts, and error translations. Stale/missing targets block approval.
+- **Mobile Approval Screen, Inbox & Global Indicator (U3–U5):** Added shared `ApprovalBusinessReview.jsx`, redesigned `AiMobileApprovalPage.jsx` (compact 320px–1440px mobile-first UX with sticky safe-area actions and collapsed Technical Details), upgraded `AiApprovalsPanel.jsx` (Pending/History Approval Inbox with cards & Remind Me) and `AiBatchApprovalsPanel.jsx`, added `GET /api/v1/ai/approvals/pending-count` (batch counts as 1), and integrated the owner pending indicator into `AdminShell.jsx` without duplicating the bell icon.
+- **Reminder & Recovery (U6):** Added idempotent `migrations/125_ai_owner_push_reminders.sql` (migrations 121–124 frozen; `UNIQUE(operation_id, device_id)` preserved on `ai_owner_push_dispatches`), `queueReminderNotification()`, `dispatchPendingReminders()`, and `POST /api/v1/ai/approvals/:id/remind` (120s cooldown, max 3/op, 10/hr, capped at original expiry, lockdown/revoked checks).
+- **Verification:** Added `tests/test_ai_approval_ux_and_inbox.js` (wired into `npm run test:ai`) and `tests/test_ai_approval_ux_browser.cjs` (6 viewports 320px–1440px, 0 overflow, 0 errors). Migration 125 verified idempotently on DB-DEV (`ep-weathered-frost-bi6gwflo`). Physical Android verification remains **pending owner**.
+- **Report:** Section 16 of `docs/reports/CWP_MCP_OWNER_SECURITY_P0_P6_IMPLEMENTATION_REPORT.md`.
+
+---
+
 ## 0F. CWP MCP Owner Push Notification Failure, Subscription Lifecycle & Device Registration Remediation (01 January 2027)
 
 **Scope:** Investigated and resolved the HTTP `410 Gone` (`push_subscription_gone`) production incident for proposal `53cd4042-583c-4d45-b1bc-959eacc7dc90`. Confirmed primary root cause in `admin-react/src/main.jsx` (commit `c08bf12`) where Admin Portal startup unregistered every non-`/staff` service worker, wiping out `/admin` (`admin-sw.js`) and invalidating FCM subscriptions on page load.

@@ -201,6 +201,60 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
     }
   }
 
+  // U6 — Secure Notification Reminder for an existing pending approval
+  const remindPath = subPath.match(/^\/approvals\/([^/]+)\/remind$/);
+  if (method === 'POST' && remindPath && UUID.test(remindPath[1])) {
+    try {
+      if (!authContext.token) throw new Error('Owner session required');
+      const body = await readJsonBody(req, 2048);
+      const pushSvc = require('../../services/aiOwnerPushService');
+      const queued = await pushSvc.queueReminderNotification(db, authContext.actor.adminId, remindPath[1], {
+        idempotencyKey: body?.idempotencyKey || null,
+      });
+      if (queued.status === 'queued' && queued.queued > 0) {
+        const dispatch = await pushSvc
+          .dispatchPendingReminders(db, { operationId: remindPath[1], reminderNumber: queued.reminderNumber })
+          .catch((err) => ({ accepted: 0, failed: 1, expired: 0, error: err?.message || 'dispatch_error' }));
+        const finalStatus =
+          dispatch.accepted > 0
+            ? 'provider_accepted'
+            : dispatch.expired > 0
+              ? 'subscription_expired'
+              : dispatch.failed > 0
+                ? 'delivery_failed'
+                : 'queued';
+        const finalMessage =
+          finalStatus === 'provider_accepted'
+            ? 'Reminder notification accepted by push provider. Physical delivery depends on your device connection.'
+            : finalStatus === 'subscription_expired'
+              ? 'Your device notification subscription has expired. Open Owner Security to repair this device.'
+              : finalStatus === 'delivery_failed'
+                ? 'Reminder could not be delivered right now. You can review the request directly here.'
+                : queued.message;
+        return sendSuccess(res, { ...queued, deliveryStatus: finalStatus, message: finalMessage, dispatch });
+      }
+      return sendSuccess(res, { ...queued, deliveryStatus: queued.status, dispatch: null });
+    } catch (err) {
+      const status = err?.statusCode || 403;
+      const code = err?.code || 'REMINDER_DENIED';
+      const { translateErrorMessage } = require('../../services/aiBusinessReviewPresenter');
+      return sendError(res, translateErrorMessage(code, err?.message), status, code, err?.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : null);
+    }
+  }
+
+  // U5 — Authoritative Global Pending Approval Indicator Count (one batch counts as 1)
+  if (method === 'GET' && subPath === '/approvals/pending-count') {
+    try {
+      const svc = deps.aiGovernanceService || createAiGovernanceService(db);
+      return sendSuccess(res, await svc.pendingApprovalCount(authContext.actor.adminId));
+    } catch (err) {
+      if (err?.code === '42P01') {
+        return sendSuccess(res, { pendingCount: 0, pendingSingleCount: 0, pendingBatchCount: 0, locked: true, migrationPending: true });
+      }
+      return sendError(res, 'Pending approval count unavailable', 503, 'PENDING_COUNT_UNAVAILABLE');
+    }
+  }
+
   const lifecycle = subPath.match(/^\/approvals\/([^/]+)\/(reject|retry)$/);
   if (method === 'POST' && lifecycle && UUID.test(lifecycle[1])) {
     try {
@@ -422,21 +476,22 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
       const ownerId = authContext.actor.adminId;
       const { createAiOwnerSecurityService } = require('../../services/aiOwnerSecurityService');
       const security = await createAiOwnerSecurityService(db).status();
-      const [trustedRes, devicesRes, batchesRes, pendingRes, credsRes, agentsRes] = await Promise.all([
+      const [trustedRes, devicesRes, batchesRes, pendingCountRes, credsRes, agentsRes] = await Promise.all([
         require('../../services/aiTrustedSessionService').getStatus(db, ownerId).catch(() => ({ enabled: false, activeSession: null, recentUsage: [] })),
         require('../../services/aiOwnerPushService').listDevices(db, ownerId).catch(() => ({ devices: [] })),
         require('../../services/aiBatchApprovalService').listBatches(db, ownerId).catch(() => ({ batches: [] })),
-        db.query("SELECT COUNT(*)::int AS pending FROM public.ai_operation_requests o JOIN public.ai_action_proposals p ON p.operation_id=o.id WHERE p.owner_id=$1 AND o.status IN ('pending_approval','approved')", [ownerId]).catch(() => ({ rows: [{ pending: 0 }] })),
+        (deps.aiGovernanceService || createAiGovernanceService(db)).pendingApprovalCount(ownerId).catch(() => ({ pendingCount: 0, pendingSingleCount: 0, pendingBatchCount: 0 })),
         db.query('SELECT COUNT(*)::int AS active FROM public.ai_owner_credentials WHERE owner_id=$1 AND revoked_at IS NULL', [ownerId]).catch(() => ({ rows: [{ active: 0 }] })),
         db.query("SELECT id, display_name, provider_code, status, last_used_at FROM public.ai_agent_connections ORDER BY display_name ASC LIMIT 20").catch(() => ({ rows: [] })),
       ]);
       const activeDevices = (devicesRes.devices || []).filter((d) => !d.revoked_at).length;
-      const pendingBatches = (batchesRes.batches || []).filter((b) => b.status === 'pending_approval').length;
+      const pendingBatches = pendingCountRes.pendingBatchCount ?? (batchesRes.batches || []).filter((b) => b.status === 'pending_approval').length;
       return sendSuccess(res, {
         security,
         activePasskeys: credsRes.rows[0]?.active || 0,
         activeApprovalDevices: activeDevices,
-        pendingApprovals: pendingRes.rows[0]?.pending || 0,
+        pendingApprovals: pendingCountRes.pendingCount ?? 0,
+        pendingSingleApprovals: pendingCountRes.pendingSingleCount ?? 0,
         pendingBatches,
         trustedSession: trustedRes,
         agents: agentsRes.rows,

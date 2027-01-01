@@ -285,3 +285,103 @@ All P0–P6 controls remain intact: fresh WebAuthn passkey enrollment bound to e
 2. Apply `migrations/123_ai_owner_push_lifecycle_and_tests.sql` against production unpooled DB URL (owner-authorized).
 3. Verify `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` consistency across replicas using the safe 16-char fingerprint shown in Owner Approval Devices.
 4. On the owner's physical Android phone: open CWP Admin → **AI Intelligence → Owner Security → Owner Approval Devices** → **Repair Device** (or **Register This Device**) → complete fingerprint/passkey → **Send Test Notification** → verify background notification arrives → open it / tap **Confirm Received** → verify status becomes **Ready** → run a fresh safe MCP approval test (**do not execute** `53cd4042-583c-4d45-b1bc-959eacc7dc90`).
+
+---
+
+## 16. Owner Approval UX, Notification Branding, Business Presentation and Persistent Approval Inbox
+
+### 16.1 Original Owner Feedback & Confirmed Root Causes
+
+Following successful physical Android Web Push delivery, the owner reported three UX issues:
+
+1. **Unrecognizable white-square notification icon:** Decoded PNG pixel inspection confirmed `icons/icon-96x96.png` had **0.0% transparent pixels** (`97.9%` opaque, `2.1%` semi-transparent corners). Android Chrome renders Web Push `badge` assets strictly as monochrome alpha masks — painting every non-zero alpha pixel white and producing a solid white square in the status bar. `icons/icon-192x192.png` was also opaque RGB with white outer corners.
+2. **Technical instead of business-language approval details:** Approval screens displayed raw `businessUnitId` UUIDs, internal capability strings, and raw key names from proposal snapshots instead of resolved customer/lead/business names and clear before/after business changes.
+3. **Notification dismissal recovery:** Swiping away a notification hid the entry point without a prominent global pending-approval indicator, compact Approval Inbox cards, or a secure **Remind Me** recovery flow.
+
+### 16.2 Notification Asset Changes (U1)
+
+Created dedicated versioned assets derived directly from the authentic `cwp-logo.png` (no invented logo):
+
+- `icons/cwp-notification-badge-v1.png` — **96×96 RGBA PNG**, monochrome white silhouette of the authentic CWP wordmark and swooshes, **74.0% transparent background**, all 4 corners `alpha=0`.
+- `icons/cwp-notification-icon-v1.png` — **192×192 RGBA PNG**, full-color authentic CWP logo with transparent outer corners.
+- Updated `services/aiOwnerPushService.js` (approval, reminder, batch, and test payloads), `services/adminPushService.js`, and `admin-sw.js` to reference both versioned URLs.
+- Added safe non-mutating `review` action (`Review Request` / `Open Verification`) and non-authorizing `notificationclose` UX diagnostic listener in `admin-sw.js` (dismissing a notification never cancels, rejects, approves, executes, or auto-resends).
+- **Platform note:** Android/Chrome ultimately controls status-bar badge tinting and sizing; physical Android verification remains required to confirm on-device appearance.
+
+### 16.3 Business-Language Presentation Architecture (U2 & U7)
+
+Added server-controlled read-only presenter `services/aiBusinessReviewPresenter.js`:
+
+- Strictly separates canonical `action_payload` / `action_digest` (never mutated), owner-facing `businessReview` (zero raw UUIDs, zero JSON, zero digests, zero capability keys), collapsed `technicalDetails`, and `businessReceipt`.
+- Resolves business unit names, customer/lead names, customer codes, and WhatsApp recipient names strictly scoped to the proposal's own `business_unit_id`.
+- Provides dedicated templates for Customer Create (no fabricated code), Customer Update (only changed fields with before/after), Lead Create, Lead Update (humanized stage/source), Lead Conversion, Notes Update (honestly distinguishes **Appends**, **Replaces**, and **Clears**), WhatsApp Dispatch (expandable recipient list, INR formatting, readable exclusion reasons, Meta delivery disclaimer), and Batch Approvals (`atomic` → *"All changes must succeed together."*, `per_item` → *"Each change is processed separately; some may succeed while others fail."*).
+- Blocks approval/execution when live record lookup detects `staleSnapshot` or `targetMissing`.
+- Translates technical error codes (`STALE_SNAPSHOT`, `APPROVAL_EXPIRED`, `DIGEST_MISMATCH`, `AI_GATEWAY_LOCKED`, `DUPLICATE_CUSTOMER_PHONE`, etc.) into actionable business messages.
+- Preserves existing flat `reviewProposal()` fields for full backwards compatibility.
+
+### 16.4 Mobile Approval UX, Persistent Inbox & Global Indicator (U3, U4, U5)
+
+- Shared component `admin-react/src/modules/ai/ApprovalBusinessReview.jsx` used by both `/admin/approve/:operationId` (`AiMobileApprovalPage.jsx`) and the Approval Inbox drawer (`AiApprovalsPanel.jsx`).
+- Mobile-first `/admin/approve/:operationId` redesign with compact brand header, clear status/age/expiry, before/after rows, collapsed **Technical Details**, safe-area sticky bottom bar (**Verify & Execute**, **Reject Request**, **Remind Me**), and distinct states for verifying, executing, completed, rejected, expired, and lockdown.
+- Enhanced **Approval Inbox** with compact **Pending / History** views, status filters (Completed, Rejected, Expired, Failed / Blocked), business-readable cards (**Open Review | Remind Me**), and upgraded `AiBatchApprovalsPanel.jsx` (readable mode labels, completed/failed/skipped counts, collapsed Technical Details).
+- Added authoritative `GET /api/v1/ai/approvals/pending-count` using a non-double-counting rule: **one pending batch counts as 1** (excludes standalone ops inside that batch, expired, rejected, completed, and locked-out states).
+- Integrated owner-only pending-approval indicator pill beside the existing header bell in `AdminShell.jsx` (no duplicate bell icons) plus an **Owner Approval Inbox** banner inside the Notifications Drawer.
+
+### 16.5 Notification Recovery & Remind Me (U6)
+
+- Added additive, idempotent migration `migrations/125_ai_owner_push_reminders.sql` (`ai_owner_push_reminders` table; migrations `121`–`124` remain frozen; `UNIQUE(operation_id, device_id)` on `ai_owner_push_dispatches` preserved untouched).
+- Added `queueReminderNotification()` and `dispatchPendingReminders()` in `services/aiOwnerPushService.js` (wired into `startPushWorker`), exposed via `POST /api/v1/ai/approvals/:operationId/remind`.
+- Guardrails: per-operation cooldown (`120s`), max reminders per operation (`3`), per-owner hourly limit (`10/hr`), idempotency key support, expiry capped at original proposal validity (never extends validity!), emergency lockdown check, revoked-device exclusion, and honest delivery feedback (`provider_accepted` never claims physical delivery).
+
+### 16.6 Security Preserved (U8)
+
+- Passkey requirement for approval/execution unchanged; `AI_TRUSTED_SESSIONS_ENABLED` and `AI_BATCH_APPROVAL_ENABLED` flags untouched.
+- Zero digest mutation by presenter; stale/missing targets block approval.
+- Cross-owner and cross-business-unit restrictions preserved.
+- Notification click/dismissal/reminder never authorize or cancel operations.
+
+### 16.7 Changed Files & Migration
+
+- `icons/cwp-notification-badge-v1.png` (new)
+- `icons/cwp-notification-icon-v1.png` (new)
+- `migrations/125_ai_owner_push_reminders.sql` (new, verified idempotent on DB-DEV)
+- `admin-sw.js`
+- `services/adminPushService.js`
+- `services/aiOwnerPushService.js`
+- `services/aiBusinessReviewPresenter.js` (new)
+- `services/aiApprovalEndpoint.js`
+- `services/aiGovernanceService.js`
+- `services/aiBatchApprovalService.js`
+- `routes/v1/aiGovernanceRouter.js`
+- `admin-react/src/modules/ai/ApprovalBusinessReview.jsx` (new)
+- `admin-react/src/modules/ai/AiMobileApprovalPage.jsx`
+- `admin-react/src/modules/ai/AiApprovalsPanel.jsx`
+- `admin-react/src/modules/ai/AiBatchApprovalsPanel.jsx`
+- `admin-react/src/modules/ai/AiOwnerSecurityPanel.jsx`
+- `admin-react/src/modules/AiProductIntelligencePage.jsx`
+- `admin-react/src/shell/AdminShell.jsx`
+- `tests/test_ai_approval_ux_and_inbox.js` (new, wired into `npm run test:ai`)
+- `tests/test_ai_approval_ux_browser.cjs` (new)
+- `package.json`
+- `public/admin-react/*` (rebuilt via `npm run build:admin`)
+- `docs/reports/CWP_MCP_OWNER_SECURITY_P0_P6_IMPLEMENTATION_REPORT.md`
+- `CWP_IMPLEMENTATION_CHANGELOG.md`
+
+### 16.8 Verification Results
+
+- **Migration 125 on DB-DEV (`ep-weathered-frost-bi6gwflo`):** **PASS** (applied twice idempotently; constraints, indexes, and `ai_owner_push_dispatch_dedupe` verified; live `pendingApprovalCount` & `pendingApprovals` queries passed).
+- `node tests/test_ai_approval_ux_and_inbox.js`: **PASS** (U1 branding/alpha, U2 UUID/BU/create/lead/notes/WA/batch/stale/cross-BU/digest immutability, U5 count, U6 reminder guardrails, U7 receipts & error translations).
+- `npm run test:ai`: **PASS** (includes `test_ai_owner_push_lifecycle.js`, `test_ai_security_closure.js`, `test_ai_security_p0_p5.js`, `test_ai_approval_ux_and_inbox.js`).
+- `npm test`: **PASS** (full repository suite exited 0).
+- `node tests/test_ai_approval_ux_browser.cjs`: **PASS** (HTTP 200 PNG checks, mobile approval UX, Technical Details, Remind Me, Inbox Pending/History, global header pill, reject flow, zero page errors, zero horizontal overflow across `320px`, `360px`, `390px`, `768px`, `1024px`, `1440px`).
+- `npm run build:admin`: **PASS**.
+- **Physical Android Delivery Acceptance:** **PENDING OWNER** (cannot be claimed from Chromium emulation).
+
+### 16.9 Physical Android Acceptance Checklist
+
+1. Confirm the CWP notification status-bar icon is recognizable (no solid white square).
+2. Trigger a safe MCP approval request and verify the notification arrives with generic lock-screen text and full-color CWP icon in the shade.
+3. Tap the notification (or **Review Request**) and confirm `/admin/approve/:operationId` opens showing clear business-language details with no raw UUIDs in the default view.
+4. Swipe away the notification and verify the request stays pending in the **Approval Inbox** with the global header indicator visible.
+5. Tap **Remind Me** in the inbox and confirm a new notification arrives (without creating a duplicate business proposal or extending expiry).
+6. Confirm **Verify & Execute** and **Reject Request** continue to require fresh passkey verification / update authoritative status accurately.

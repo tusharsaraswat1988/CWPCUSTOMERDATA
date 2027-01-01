@@ -329,8 +329,8 @@ function formatNotificationPayload(eventType, data = {}) {
   return {
     title,
     body,
-    icon: '/icons/icon-192x192.png',
-    badge: '/icons/icon-96x96.png',
+    icon: '/icons/cwp-notification-icon-v1.png',
+    badge: '/icons/cwp-notification-badge-v1.png',
     tag,
     urgent,
     timestamp: data.timestamp || new Date().toISOString(),

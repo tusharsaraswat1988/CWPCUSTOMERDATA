@@ -27,10 +27,17 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const MAX_OWNER_DISPATCHES_PER_HOUR = 20;
 const MAX_AGENT_DISPATCHES_PER_HOUR = 30;
 const MAX_OWNER_TESTS_PER_HOUR = 10;
+const MAX_REMINDERS_PER_OPERATION = 3;
+const REMINDER_COOLDOWN_SECONDS = 120;
+const MAX_OWNER_REMINDERS_PER_HOUR = 10;
+const PROPOSAL_MAX_AGE_MINUTES = 60;
 const CLAIM_LEASE_SECONDS = 120;
 const BACKOFF_BASE_SECONDS = 15;
 const MAX_RETRY_AFTER_SECONDS = 300;
 const MIN_RETRY_AFTER_SECONDS = 5;
+
+const NOTIFICATION_ICON_URL = '/icons/cwp-notification-icon-v1.png';
+const NOTIFICATION_BADGE_URL = '/icons/cwp-notification-badge-v1.png';
 
 // Tightened official browser Web Push service hostnames (no broad *.googleapis.com wildcard!)
 const ALLOWED_PUSH_HOST_EXACT = new Set([
@@ -831,6 +838,12 @@ async function revokeDevice(db, ownerId, deviceId, reason = 'owner_revoked') {
       [deviceId]
     ).catch(() => {});
     await c.query(
+      `UPDATE public.ai_owner_push_reminders
+       SET status = 'cancelled', claim_token = NULL, error_code = 'device_revoked', error_message = 'device_revoked', updated_at = clock_timestamp()
+       WHERE device_id = $1 AND status IN ('queued', 'sending', 'failed')`,
+      [deviceId]
+    ).catch(() => {});
+    await c.query(
       `INSERT INTO public.ai_owner_security_events(owner_id, event_kind, business_description)
        VALUES($1, 'approval_device_revoked', $2)`,
       [ownerId, `Owner revoked approval push device: ${r.rows[0].device_label}`]
@@ -856,6 +869,12 @@ async function revokeAllDevices(db, ownerId, reason = 'owner_revoked_all') {
     );
     await c.query(
       `UPDATE public.ai_owner_push_tests
+       SET status = 'cancelled', claim_token = NULL, error_code = 'all_devices_revoked', error_message = 'all_devices_revoked', updated_at = clock_timestamp()
+       WHERE owner_id = $1 AND status IN ('queued', 'sending', 'failed')`,
+      [ownerId]
+    ).catch(() => {});
+    await c.query(
+      `UPDATE public.ai_owner_push_reminders
        SET status = 'cancelled', claim_token = NULL, error_code = 'all_devices_revoked', error_message = 'all_devices_revoked', updated_at = clock_timestamp()
        WHERE owner_id = $1 AND status IN ('queued', 'sending', 'failed')`,
       [ownerId]
@@ -914,11 +933,12 @@ function buildGenericApprovalPayload(operationId) {
   return {
     title: 'CWP — Owner approval required',
     body: 'A business action is awaiting your review.',
-    icon: '/icons/icon-192x192.png',
-    badge: '/icons/icon-96x96.png',
+    icon: NOTIFICATION_ICON_URL,
+    badge: NOTIFICATION_BADGE_URL,
     tag: `cwp-owner-approval-${operationId}`,
     urgent: true,
     requireInteraction: true,
+    actions: [{ action: 'review', title: 'Review Request' }],
     timestamp: new Date().toISOString(),
     url: `/admin/approve/${operationId}`,
     tab: 'approvals',
@@ -927,16 +947,57 @@ function buildGenericApprovalPayload(operationId) {
   };
 }
 
+function buildReminderNotificationPayload(operationId, reminderNumber = 1) {
+  if (!UUID.test(operationId || '')) throw new Error('Invalid operationId for reminder payload');
+  return {
+    title: 'CWP — Owner approval reminder',
+    body: 'A business action is still awaiting your review.',
+    icon: NOTIFICATION_ICON_URL,
+    badge: NOTIFICATION_BADGE_URL,
+    tag: `cwp-owner-approval-${operationId}`,
+    urgent: true,
+    requireInteraction: true,
+    isReminder: true,
+    reminderNumber: Number(reminderNumber) || 1,
+    actions: [{ action: 'review', title: 'Review Request' }],
+    timestamp: new Date().toISOString(),
+    url: `/admin/approve/${operationId}`,
+    tab: 'approvals',
+    recordId: operationId,
+    eventType: 'OWNER_APPROVAL_REQUIRED',
+  };
+}
+
+function buildBatchApprovalPayload(batchId) {
+  if (!UUID.test(batchId || '')) throw new Error('Invalid batchId for push payload');
+  return {
+    title: 'CWP — Batch approval required',
+    body: 'A batch of business actions is awaiting your review.',
+    icon: NOTIFICATION_ICON_URL,
+    badge: NOTIFICATION_BADGE_URL,
+    tag: `cwp-owner-batch-${batchId}`,
+    urgent: true,
+    requireInteraction: true,
+    actions: [{ action: 'review', title: 'Review Request' }],
+    timestamp: new Date().toISOString(),
+    url: '/admin/ai-intelligence?tab=approvals',
+    tab: 'approvals',
+    recordId: batchId,
+    eventType: 'OWNER_BATCH_APPROVAL_REQUIRED',
+  };
+}
+
 function buildTestNotificationPayload({ testId, deviceId }) {
   if (!UUID.test(testId || '') || !UUID.test(deviceId || '')) throw new Error('Invalid testId or deviceId');
   return {
     title: 'CWP — Security Notification Test',
     body: 'Your owner approval device is receiving notifications.',
-    icon: '/icons/icon-192x192.png',
-    badge: '/icons/icon-96x96.png',
+    icon: NOTIFICATION_ICON_URL,
+    badge: NOTIFICATION_BADGE_URL,
     tag: `cwp-owner-test-${testId}`,
     urgent: true,
     requireInteraction: true,
+    actions: [{ action: 'review', title: 'Open Verification' }],
     timestamp: new Date().toISOString(),
     url: `/admin/ai-intelligence?tab=security&pushTestId=${encodeURIComponent(testId)}`,
     tab: 'security',
@@ -1508,6 +1569,356 @@ async function dispatchPendingTests(db, { testId = null, maxAttempts = 3, worker
   return { accepted, failed, claimed: claimed.length };
 }
 
+/**
+ * Queues a bounded, cooldown-gated, idempotent owner-requested reminder notification
+ * for an existing valid pending_approval operation.
+ *
+ * Security invariants:
+ * - Never creates a new business proposal or mutates operation status.
+ * - Never extends proposal validity or approval expiry.
+ * - Never approves or executes any business operation.
+ * - Never bypasses emergency lockdown, device eligibility, or cooldown/rate limits.
+ * - Preserves UNIQUE(operation_id, device_id) on ai_owner_push_dispatches untouched.
+ */
+async function queueReminderNotification(db, ownerId, operationId, { idempotencyKey = null } = {}, env = process.env) {
+  if (!UUID.test(ownerId || '') || !UUID.test(operationId || '')) {
+    fail('Invalid owner or operation ID', 'INVALID_ID', 400);
+  }
+  if (env.AI_CONNECTION_OWNER_ID && ownerId !== env.AI_CONNECTION_OWNER_ID) {
+    fail('Only the authorized business owner may request approval reminders', 'OWNER_MISMATCH', 403);
+  }
+
+  const safeIdemKey = idempotencyKey && typeof idempotencyKey === 'string' && /^[A-Za-z0-9._:-]{1,120}$/.test(idempotencyKey.trim())
+    ? idempotencyKey.trim()
+    : null;
+
+  return db.withTransaction(async (c) => {
+    const pol = await c.query('SELECT locked FROM public.ai_owner_security_policy WHERE singleton = TRUE FOR UPDATE');
+    if (pol.rows[0]?.locked !== false) {
+      fail('AI execution and reminders are disabled by Emergency Lockdown.', 'AI_GATEWAY_LOCKED', 403);
+    }
+
+    const ownerRes = await c.query("SELECT id FROM public.admin_users WHERE id = $1 AND is_active = TRUE AND role = 'superadmin'", [ownerId]);
+    if (ownerRes.rows.length !== 1) fail('Active superadmin owner required', 'OWNER_UNAVAILABLE', 403);
+
+    const opRes = await c.query(
+      `SELECT o.id, o.status, o.occurred_at,
+              (o.occurred_at + make_interval(mins => $3)) AS proposal_expires_at,
+              (o.occurred_at + make_interval(mins => $3) <= clock_timestamp()) AS proposal_expired
+       FROM public.ai_operation_requests o
+       JOIN public.ai_action_proposals p ON p.operation_id = o.id
+       WHERE o.id = $1 AND p.owner_id = $2
+       FOR UPDATE OF o`,
+      [operationId, ownerId, PROPOSAL_MAX_AGE_MINUTES]
+    );
+    const op = opRes.rows[0];
+    if (!op) {
+      fail('Approval request not found for this owner.', 'APPROVAL_NOT_FOUND', 404);
+    }
+    if (op.status !== 'pending_approval') {
+      const msg = op.status === 'completed'
+        ? 'This request is already completed. Reminders are only available for pending approvals.'
+        : op.status === 'blocked'
+          ? 'This request is closed or rejected. Reminders cannot be sent.'
+          : op.status === 'approved'
+            ? 'This request is already approved and awaiting execution.'
+            : 'Reminders are only available for pending approval requests.';
+      fail(msg, 'REQUEST_NOT_PENDING', 409);
+    }
+    if (op.proposal_expired) {
+      fail('This approval request has expired. A fresh request is required.', 'APPROVAL_EXPIRED', 409);
+    }
+
+    // Check idempotency replay before cooldown/count checks
+    if (safeIdemKey) {
+      const replay = await c.query(
+        `SELECT id, device_id, reminder_number, status, created_at, expires_at
+         FROM public.ai_owner_push_reminders
+         WHERE owner_id = $1 AND operation_id = $2 AND idempotency_key = $3
+         ORDER BY created_at DESC`,
+        [ownerId, operationId, safeIdemKey]
+      );
+      if (replay.rows.length > 0) {
+        return {
+          status: 'idempotent_replay',
+          message: 'This reminder request was already processed.',
+          reminderNumber: replay.rows[0].reminder_number,
+          queued: replay.rows.length,
+          reminders: replay.rows,
+        };
+      }
+    }
+
+    // Verify eligible active verified owner devices
+    const devRes = await c.query(
+      `SELECT id, device_label
+       FROM public.ai_owner_approval_devices
+       WHERE owner_id = $1
+         AND revoked_at IS NULL
+         AND registration_verified = TRUE
+         AND verification_method = 'passkey'`,
+      [ownerId]
+    );
+    if (devRes.rows.length === 0) {
+      return {
+        status: 'device_registration_required',
+        message: 'No verified owner approval device is registered. Open Owner Security to register your phone.',
+        queued: 0,
+        reminders: [],
+      };
+    }
+
+    // Check per-operation max rounds & cooldown
+    const seqRes = await c.query(
+      `SELECT COALESCE(MAX(reminder_number), 0)::int AS max_seq,
+              MAX(created_at) AS last_created_at
+       FROM public.ai_owner_push_reminders
+       WHERE operation_id = $1 AND owner_id = $2`,
+      [operationId, ownerId]
+    );
+    const maxSeq = Number(seqRes.rows[0]?.max_seq || 0);
+    const lastCreatedAt = seqRes.rows[0]?.last_created_at ? new Date(seqRes.rows[0].last_created_at) : null;
+
+    if (maxSeq >= MAX_REMINDERS_PER_OPERATION) {
+      fail(`Reminder limit reached (${MAX_REMINDERS_PER_OPERATION} reminders per request). Use Open Review directly.`, 'REMINDER_LIMIT_REACHED', 429);
+    }
+
+    if (lastCreatedAt) {
+      const elapsedSec = Math.floor((Date.now() - lastCreatedAt.getTime()) / 1000);
+      if (elapsedSec < REMINDER_COOLDOWN_SECONDS) {
+        const waitSec = REMINDER_COOLDOWN_SECONDS - elapsedSec;
+        const err = new Error(`Reminder cooldown active. You can request another notification in ${waitSec}s.`);
+        err.code = 'REMINDER_COOLDOWN_ACTIVE';
+        err.statusCode = 429;
+        err.retryAfterSeconds = waitSec;
+        throw err;
+      }
+    }
+
+    // Check per-owner hourly limit (counts reminder rounds by distinct operation_id+reminder_number)
+    const rateRes = await c.query(
+      `SELECT COUNT(DISTINCT (operation_id, reminder_number))::int AS cnt
+       FROM public.ai_owner_push_reminders
+       WHERE owner_id = $1 AND created_at > clock_timestamp() - interval '1 hour'`,
+      [ownerId]
+    );
+    if ((rateRes.rows[0]?.cnt || 0) >= MAX_OWNER_REMINDERS_PER_HOUR) {
+      fail(`Hourly reminder limit reached (max ${MAX_OWNER_REMINDERS_PER_HOUR} reminders per hour).`, 'REMINDER_RATE_LIMITED', 429);
+    }
+
+    const nextNumber = maxSeq + 1;
+    // CRITICAL: expires_at NEVER exceeds original proposal validity!
+    const ins = await c.query(
+      `INSERT INTO public.ai_owner_push_reminders(
+         operation_id, owner_id, device_id, reminder_number, idempotency_key, status, expires_at, next_attempt_at
+       )
+       SELECT $1, $2, d.id, $3, $4, 'queued',
+              LEAST(clock_timestamp() + interval '10 minutes', $5::timestamptz),
+              clock_timestamp()
+       FROM public.ai_owner_approval_devices d
+       WHERE d.owner_id = $2
+         AND d.revoked_at IS NULL
+         AND d.registration_verified = TRUE
+         AND d.verification_method = 'passkey'
+       ON CONFLICT (operation_id, device_id, reminder_number) DO NOTHING
+       RETURNING id, device_id, reminder_number, status, created_at, expires_at`,
+      [operationId, ownerId, nextNumber, safeIdemKey, op.proposal_expires_at]
+    );
+
+    if (ins.rows.length > 0) {
+      await c.query(
+        `INSERT INTO public.ai_owner_security_events(owner_id, event_kind, business_description)
+         VALUES($1, 'approval_reminder_queued', $2)`,
+        [ownerId, `Owner requested notification reminder #${nextNumber} for a pending approval (${ins.rows.length} device(s)).`]
+      ).catch(() => {});
+    }
+
+    return {
+      status: ins.rows.length > 0 ? 'queued' : 'device_registration_required',
+      message: ins.rows.length > 0
+        ? `Reminder #${nextNumber} queued for ${ins.rows.length} verified device(s).`
+        : 'No verified owner devices were eligible for this reminder.',
+      reminderNumber: nextNumber,
+      queued: ins.rows.length,
+      cooldownSeconds: REMINDER_COOLDOWN_SECONDS,
+      remindersRemaining: Math.max(0, MAX_REMINDERS_PER_OPERATION - nextNumber),
+      reminders: ins.rows,
+    };
+  });
+}
+
+/**
+ * Durable dispatch worker for owner-requested reminder notifications.
+ * Enforces SSRF, DNS check, lockdown, expiry, operation pending status, and device revocation.
+ */
+async function dispatchPendingReminders(db, { operationId = null, reminderNumber = null, maxAttempts = 2, workerId = null, batchLimit = 20 } = {}, env = process.env, deps = {}) {
+  const wId = String(workerId || `push-reminder-worker-${process.pid}`).slice(0, 120);
+  const sendFn = deps.sendNotification || (async (sub, payload, opts) => {
+    const adminPush = require('./adminPushService');
+    await adminPush.init();
+    return webpush.sendNotification(sub, payload, { ...opts, timeout: 10000 });
+  });
+  const dnsLookupFn = deps.dnsLookup || dns.lookup;
+
+  const policyRes = await db.query('SELECT locked FROM public.ai_owner_security_policy WHERE singleton = TRUE');
+  if (policyRes.rows[0]?.locked !== false) {
+    await db.query(
+      `UPDATE public.ai_owner_push_reminders
+       SET status = 'cancelled', claim_token = NULL, error_code = 'emergency_lockdown', error_message = 'emergency_lockdown', updated_at = clock_timestamp()
+       WHERE status IN ('queued', 'sending', 'failed')`
+    ).catch(() => {});
+    return { accepted: 0, failed: 0, expired: 0, claimed: 0, locked: true };
+  }
+
+  await db.query(
+    `UPDATE public.ai_owner_push_reminders
+     SET status = 'expired', claim_token = NULL, updated_at = clock_timestamp()
+     WHERE status IN ('queued', 'sending', 'failed') AND expires_at <= clock_timestamp()`
+  );
+  await db.query(
+    `UPDATE public.ai_owner_push_reminders
+     SET status = 'failed', claim_token = NULL, error_code = 'claim_lease_expired', error_message = 'claim_lease_expired',
+         next_attempt_at = clock_timestamp(), updated_at = clock_timestamp()
+     WHERE status = 'sending' AND claimed_at <= clock_timestamp() - make_interval(secs => $1)`,
+    [CLAIM_LEASE_SECONDS]
+  );
+  await db.query(
+    `UPDATE public.ai_owner_push_reminders r
+     SET status = 'cancelled', claim_token = NULL, error_code = 'operation_no_longer_pending', error_message = 'operation_no_longer_pending', updated_at = clock_timestamp()
+     FROM public.ai_operation_requests o
+     WHERE r.operation_id = o.id
+       AND r.status IN ('queued', 'failed')
+       AND o.status <> 'pending_approval'`
+  );
+  await db.query(
+    `UPDATE public.ai_owner_push_reminders r
+     SET status = 'cancelled', claim_token = NULL, error_code = 'device_revoked', error_message = 'device_revoked', updated_at = clock_timestamp()
+     FROM public.ai_owner_approval_devices d
+     WHERE r.device_id = d.id
+       AND r.status IN ('queued', 'failed')
+       AND d.revoked_at IS NOT NULL`
+  );
+
+  const claimToken = randomUUID();
+  const claimed = await db.withTransaction(async (c) => {
+    const params = [maxAttempts, Math.min(50, Math.max(1, batchLimit)), claimToken, wId];
+    const filters = [];
+    if (operationId && UUID.test(operationId)) {
+      params.push(operationId);
+      filters.push(`AND r.operation_id = $${params.length}`);
+    }
+    if (Number.isInteger(reminderNumber) && reminderNumber >= 1) {
+      params.push(reminderNumber);
+      filters.push(`AND r.reminder_number = $${params.length}`);
+    }
+    const r = await c.query(
+      `WITH candidate AS (
+         SELECT r.id
+         FROM public.ai_owner_push_reminders r
+         JOIN public.ai_owner_approval_devices d ON d.id = r.device_id
+         JOIN public.ai_operation_requests o ON o.id = r.operation_id
+         WHERE r.status IN ('queued', 'failed')
+           AND r.attempt_count < $1
+           AND r.next_attempt_at <= clock_timestamp()
+           AND r.expires_at > clock_timestamp()
+           AND d.revoked_at IS NULL
+           AND d.registration_verified = TRUE
+           AND o.status = 'pending_approval'
+           ${filters.join(' ')}
+         ORDER BY r.next_attempt_at ASC, r.created_at ASC
+         LIMIT $2
+         FOR UPDATE OF r SKIP LOCKED
+       )
+       UPDATE public.ai_owner_push_reminders r
+       SET status = 'sending', claim_token = $3, claimed_at = clock_timestamp(), claimed_by = $4, updated_at = clock_timestamp()
+       FROM candidate
+       WHERE r.id = candidate.id
+       RETURNING r.id, r.operation_id, r.owner_id, r.device_id, r.reminder_number, r.attempt_count`,
+      params
+    );
+    if (r.rows.length === 0) return [];
+    const devRes = await c.query(
+      'SELECT id, endpoint, p256dh, auth_secret, device_label, revoked_at FROM public.ai_owner_approval_devices WHERE id = ANY($1::uuid[])',
+      [[...new Set(r.rows.map((x) => x.device_id))]]
+    );
+    const devMap = new Map(devRes.rows.map((d) => [d.id, d]));
+    return r.rows.map((x) => ({ ...x, device: devMap.get(x.device_id) }));
+  });
+
+  let accepted = 0;
+  let failed = 0;
+  let expired = 0;
+  for (const row of claimed) {
+    const attemptNo = Number(row.attempt_count) + 1;
+    try {
+      const { endpoint, host } = validatePushEndpoint(row.device?.endpoint, env);
+      if (deps.skipDnsCheck !== true) {
+        await assertSafeDnsResolution(host, dnsLookupFn);
+      }
+      const payload = JSON.stringify(buildReminderNotificationPayload(row.operation_id, row.reminder_number));
+      const pushResult = await sendFn(
+        { endpoint, keys: { p256dh: row.device.p256dh, auth: row.device.auth_secret } },
+        payload,
+        { TTL: 300, urgency: 'high' }
+      );
+      const httpStatus = Number.isInteger(pushResult?.statusCode) ? pushResult.statusCode : 201;
+      await db.query(
+        `UPDATE public.ai_owner_push_reminders
+         SET status = 'provider_accepted', claim_token = NULL, attempt_count = $2,
+             http_status = $4, error_code = NULL, error_message = NULL,
+             provider_accepted_at = clock_timestamp(), updated_at = clock_timestamp()
+         WHERE id = $1 AND claim_token = $3`,
+        [row.id, attemptNo, claimToken, httpStatus]
+      );
+      await db.query(
+        `UPDATE public.ai_owner_approval_devices
+         SET last_used_at = clock_timestamp(), last_success_at = clock_timestamp(),
+             last_error = NULL, last_error_code = NULL, last_http_status = $2
+         WHERE id = $1`,
+        [row.device_id, httpStatus]
+      ).catch(() => {});
+      accepted += 1;
+    } catch (err) {
+      const cls = classifyPushError(err, attemptNo);
+      const nextStatus = cls.revokeDevice ? 'expired' : 'failed';
+      if (cls.revokeDevice) expired += 1;
+      else failed += 1;
+
+      await db.query(
+        `UPDATE public.ai_owner_push_reminders
+         SET status = $2, claim_token = NULL, attempt_count = $3,
+             http_status = $4, error_code = $5, error_message = $6,
+             next_attempt_at = clock_timestamp() + make_interval(secs => $7),
+             updated_at = clock_timestamp()
+         WHERE id = $1 AND claim_token = $8`,
+        [row.id, nextStatus, attemptNo, cls.httpStatus, cls.category, cls.message, cls.retryable ? cls.backoffSeconds : 0, claimToken]
+      );
+      if (cls.revokeDevice) {
+        await db.query(
+          `UPDATE public.ai_owner_approval_devices
+           SET revoked_at = clock_timestamp(), revoked_reason = $2,
+               last_error = $3, last_error_code = $4, last_http_status = $5
+           WHERE id = $1`,
+          [row.device_id, cls.revokeReason, cls.message, cls.category, cls.httpStatus]
+        ).catch(() => {});
+      } else {
+        await db.query(
+          `UPDATE public.ai_owner_approval_devices
+           SET last_error = $2, last_error_code = $3, last_http_status = $4
+           WHERE id = $1`,
+          [row.device_id, cls.message, cls.category, cls.httpStatus]
+        ).catch(() => {});
+      }
+      await db.query(
+        `INSERT INTO public.ai_owner_security_events(owner_id, event_kind, business_description)
+         VALUES($1, $2, $3)`,
+        [row.owner_id, cls.eventKind, `Approval reminder push failed (${cls.category}) for ${row.device?.device_label || 'device'}: ${cls.message}`.slice(0, 500)]
+      ).catch(() => {});
+    }
+  }
+  return { accepted, failed, expired, claimed: claimed.length };
+}
+
 function startPushWorker(db, { pollIntervalMs = 5000, env = process.env, logger = console } = {}) {
   if (!isEnabled(env)) return { started: false, timer: null };
   let running = false;
@@ -1518,6 +1929,9 @@ function startPushWorker(db, { pollIntervalMs = 5000, env = process.env, logger 
       await dispatchPending(db, {}, env);
       await dispatchPendingTests(db, {}, env).catch((err) => {
         if (err?.code !== '42P01') logger.warn?.('[aiOwnerPushWorker] test dispatch error:', err?.message || 'unknown');
+      });
+      await dispatchPendingReminders(db, {}, env).catch((err) => {
+        if (err?.code !== '42P01') logger.warn?.('[aiOwnerPushWorker] reminder dispatch error:', err?.message || 'unknown');
       });
     } catch (err) {
       logger.warn?.('[aiOwnerPushWorker] cycle error:', err?.message || 'unknown');
@@ -1551,12 +1965,22 @@ module.exports = {
   queueTestNotification,
   getTestStatus,
   acknowledgeTestNotification,
+  queueReminderNotification,
   buildGenericApprovalPayload,
+  buildReminderNotificationPayload,
+  buildBatchApprovalPayload,
   buildTestNotificationPayload,
   dispatchPending,
   dispatchPendingTests,
+  dispatchPendingReminders,
   startPushWorker,
+  NOTIFICATION_ICON_URL,
+  NOTIFICATION_BADGE_URL,
   MAX_OWNER_DISPATCHES_PER_HOUR,
   MAX_AGENT_DISPATCHES_PER_HOUR,
   MAX_OWNER_TESTS_PER_HOUR,
+  MAX_REMINDERS_PER_OPERATION,
+  REMINDER_COOLDOWN_SECONDS,
+  MAX_OWNER_REMINDERS_PER_HOUR,
+  PROPOSAL_MAX_AGE_MINUTES,
 };

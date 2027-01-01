@@ -369,7 +369,12 @@ async function listBatches(db, ownerId) {
      LIMIT 50`,
     [ownerId]
   );
-  return { batches: res.rows, maxBatchSize: MAX_BATCH_SIZE };
+  const { presentBatch } = require('./aiBusinessReviewPresenter');
+  const batches = res.rows.map((b) => ({
+    ...b,
+    businessPresentation: presentBatch(b),
+  }));
+  return { batches, maxBatchSize: MAX_BATCH_SIZE };
 }
 
 /**

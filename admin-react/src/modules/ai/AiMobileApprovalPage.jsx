@@ -1,40 +1,25 @@
 import React, { useRef, useState } from 'react';
 import { Link } from 'wouter';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import BrandLogo from '../../lib/BrandLogo';
 import { restRequest } from '../../lib/apiClient';
 import { AppIcon, Button, StatusBadge, useToast } from '../../components/ui';
+import { asArray, getAiErrorMessage, getApprovalStateMeta } from './aiHelpers';
 import {
-  asArray,
-  customerOverviewHref,
-  formatIst,
-  getAiErrorMessage,
-  getApprovalStateMeta,
-} from './aiHelpers';
-
-function parseDiff(change, idx) {
-  const label = change?.label || `Field ${idx + 1}`;
-  if (change?.before !== undefined || change?.after !== undefined) {
-    return { label, before: change.before ?? '—', after: change.after ?? change.value ?? '—' };
-  }
-  const val = String(change?.value ?? '—');
-  if (val.includes('→')) {
-    const [before, ...rest] = val.split('→');
-    return { label, before: before.trim() || '—', after: rest.join('→').trim() || '—' };
-  }
-  return { label, before: '—', after: val };
-}
-
-function RiskTierBadge({ tier }) {
-  if (!tier) return null;
-  const tone = tier === 'R4' || tier === 'R3' ? 'danger' : tier === 'R2' ? 'warning' : 'info';
-  return <StatusBadge label={`Risk ${tier}`} tone={tone} />;
-}
+  ApprovalBusinessReview,
+  ApprovalReceiptView,
+  TechnicalDetailsDisclosure,
+  formatExpiryHint,
+  formatRelativeAge,
+} from './ApprovalBusinessReview';
 
 export function AiMobileApprovalPage({ operationId }) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const [confirmReject, setConfirmReject] = useState(false);
+  const [phase, setPhase] = useState('idle'); // idle | verifying | executing
   const [receipt, setReceipt] = useState(null);
+  const [reminderFeedback, setReminderFeedback] = useState(null);
   const inFlightRef = useRef(false);
 
   const reviewQuery = useQuery({
@@ -48,6 +33,7 @@ export function AiMobileApprovalPage({ operationId }) {
     mutationFn: async () => {
       if (inFlightRef.current) return null;
       inFlightRef.current = true;
+      setPhase('verifying');
       try {
         const { startAuthentication } = await import('@simplewebauthn/browser');
         const start = await restRequest(`/api/v1/ai/approvals/${encodeURIComponent(operationId)}/start`, {
@@ -55,24 +41,27 @@ export function AiMobileApprovalPage({ operationId }) {
           body: {},
         });
         const response = await startAuthentication({ optionsJSON: start.options });
+        setPhase('executing');
         return await restRequest(`/api/v1/ai/approvals/${encodeURIComponent(operationId)}/verify-and-execute`, {
           method: 'POST',
           body: { challenge: start.challenge, response },
         });
       } finally {
+        setPhase('idle');
         inFlightRef.current = false;
       }
     },
     onSuccess: (data) => {
       if (!data) return;
       if (data?.approvedOnly) {
-        toast.warning(data.executionError || 'Owner passkey verified, but execution did not complete.');
+        toast.warning(data.executionError || 'Identity verified, but execution did not complete.');
       } else {
         setReceipt(data);
-        toast.success('Verified & executed. Receipt recorded.');
+        toast.success('Verified and executed. Receipt saved.');
       }
       queryClient.invalidateQueries({ queryKey: ['cwp-mobile-approval', operationId] });
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
     onError: (err) => {
       toast.error(getAiErrorMessage(err, 'Verification was cancelled or failed. No business change occurred.'));
@@ -87,236 +76,324 @@ export function AiMobileApprovalPage({ operationId }) {
       }),
     onSuccess: () => {
       setConfirmReject(false);
-      toast.info('Action rejected. No business change occurred.');
+      toast.info('Request rejected. No business change occurred.');
       queryClient.invalidateQueries({ queryKey: ['cwp-mobile-approval', operationId] });
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
     onError: (err) => {
-      toast.error(getAiErrorMessage(err, 'Unable to reject action.'));
+      toast.error(getAiErrorMessage(err, 'Unable to reject request.'));
+    },
+  });
+
+  const remindMutation = useMutation({
+    mutationFn: () =>
+      restRequest(`/api/v1/ai/approvals/${encodeURIComponent(operationId)}/remind`, {
+        method: 'POST',
+        body: {},
+      }),
+    onSuccess: (res) => {
+      setReminderFeedback({ status: res?.deliveryStatus || res?.status, message: res?.message || 'Reminder requested.' });
+      queryClient.invalidateQueries({ queryKey: ['cwp-mobile-approval', operationId] });
+    },
+    onError: (err) => {
+      setReminderFeedback({ status: 'error', message: getAiErrorMessage(err, 'Unable to send reminder.') });
     },
   });
 
   const data = reviewQuery.data || null;
-  const activeReceipt = receipt || data?.receipt || null;
-  const statusMeta = getApprovalStateMeta(activeReceipt ? 'completed' : data?.approvalExpired ? 'expired' : data?.status);
-  const diffRows = asArray(data?.changes).map(parseDiff);
-  const sideEffects = asArray(data?.materialSideEffects);
+  const br = data?.businessReview || null;
+  const activeBusinessReceipt = data?.businessReceipt || (receipt ? {
+    outcome: 'completed',
+    outcomeLabel: 'Successfully Completed',
+    headline: br?.title || data?.summary || 'Action completed',
+    summary: 'Your verified business change has been saved.',
+    entityName: br?.entity?.name || null,
+    entityCode: receipt.customerCode || br?.entity?.code || null,
+    customerId: receipt.customerId || null,
+    customerCode: receipt.customerCode || null,
+    dataChanged: true,
+    nextActionLabel: receipt.customerCode ? `Open Record ${receipt.customerCode}` : 'Open Record',
+    changedItems: asArray(br?.changes).filter((c) => c.mode !== 'info').slice(0, 6).map((c) => ({ label: c.label, value: c.after })),
+    agentName: br?.requestMeta?.agentName || data?.agentName,
+  } : null);
+
+  const isExpired = Boolean(data?.approvalExpired || data?.proposalExpired || br?.status === 'expired');
+  const isRejected = br?.status === 'rejected';
+  const isBlockedPolicy = Boolean(data?.locked || (data?.status === 'blocked' && !isExpired && !isRejected));
+  const isCompleted = Boolean(activeBusinessReceipt?.outcome === 'completed' || data?.status === 'completed');
+  const isPendingAction = data?.status === 'pending_approval' && !isExpired && !isCompleted && !data?.locked;
+
+  const statusKey = phase === 'verifying'
+    ? 'verifying'
+    : phase === 'executing'
+      ? 'executing'
+      : isCompleted
+        ? 'completed'
+        : isRejected
+          ? 'rejected'
+          : isExpired
+            ? 'expired'
+            : isBlockedPolicy
+              ? 'blocked'
+              : data?.status || 'pending_approval';
+
+  const statusMeta = statusKey === 'verifying'
+    ? { label: 'Verifying identity…', tone: 'info' }
+    : statusKey === 'executing'
+      ? { label: 'Executing…', tone: 'info' }
+      : getApprovalStateMeta(statusKey);
 
   return (
-    <div className="min-h-dvh bg-slate-50 text-slate-900 flex flex-col">
-      {/* Compact Sticky Header */}
-      <header className="sticky top-0 z-10 bg-white border-b border-slate-200 px-3 py-2.5 flex items-center justify-between gap-2">
+    <div className="min-h-dvh bg-slate-50 text-slate-900 flex flex-col overflow-x-clip">
+      {/* Compact Brand Header */}
+      <header className="sticky top-0 z-10 bg-white/95 backdrop-blur border-b border-slate-200 px-3 py-2 flex items-center justify-between gap-2 cwp-safe-top">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-[#0E141B] text-[#05EAF5] flex items-center justify-center shrink-0">
-            <AppIcon name="verified_user" size={18} />
-          </div>
+          <BrandLogo slot="compactMark" alt="CWP" className="w-7 h-7 rounded-md object-contain shrink-0" />
           <div className="min-w-0">
-            <h1 className="text-sm font-semibold leading-tight truncate">Owner Approval</h1>
-            <p className="text-[11px] text-slate-500 truncate">CWP Detailers &amp; Motors</p>
+            <div className="text-[13px] font-bold leading-tight truncate text-slate-900">Owner Approval</div>
+            <div className="text-[10.5px] text-slate-500 leading-tight truncate">CWP Detailers &amp; Motors</div>
           </div>
         </div>
         <Link
           href="/ai-intelligence?tab=approvals"
-          className="text-xs font-medium text-sky-700 hover:text-sky-900 shrink-0 px-2 py-1 rounded-md hover:bg-slate-100"
+          className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:text-sky-900 shrink-0 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100"
         >
-          Approval Centre
+          <AppIcon name="inbox" size={14} />
+          <span>Inbox</span>
         </Link>
       </header>
 
-      <main className="flex-1 w-full max-w-lg mx-auto px-3 py-4 space-y-3">
+      <main className="flex-1 w-full max-w-lg mx-auto px-3 py-3 space-y-3 pb-28">
         {reviewQuery.isPending && (
           <div className="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-600 flex items-center gap-2">
             <AppIcon name="progress_activity" size={16} className="animate-spin text-sky-600" />
-            <span>Loading authoritative action details...</span>
+            <span>Loading approval request…</span>
           </div>
         )}
 
         {reviewQuery.isError && (
-          <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 p-4 space-y-2 text-xs text-rose-900">
-            <div className="font-semibold inline-flex items-center gap-1.5">
-              <AppIcon name="error" size={16} />
-              <span>Approval Unavailable</span>
+          <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 p-4 space-y-2.5 text-xs text-rose-900">
+            <div className="font-semibold inline-flex items-center gap-1.5 text-sm">
+              <AppIcon name="error" size={17} />
+              <span>Approval Request Unavailable</span>
             </div>
-            <p>{getAiErrorMessage(reviewQuery.error, 'This approval link is invalid, expired, or belongs to another account.')}</p>
+            <p className="leading-relaxed">
+              {getAiErrorMessage(reviewQuery.error, 'This approval link may have expired, been removed, or belongs to a different account.')}
+            </p>
             <Link
               href="/ai-intelligence?tab=approvals"
-              className="inline-flex items-center gap-1.5 mt-1 px-3 py-1.5 rounded-lg bg-white border border-rose-300 font-medium text-rose-900"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-rose-300 font-semibold text-rose-900"
             >
-              Open Approval Centre
+              <AppIcon name="inbox" size={14} />
+              <span>Open Approval Inbox</span>
             </Link>
           </div>
         )}
 
         {data && (
           <>
-            {/* Status & Risk Summary */}
-            <section className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Action Title + Status Header */}
+            <section className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <StatusBadge label={statusMeta.label} tone={statusMeta.tone} dot />
-                <div className="flex items-center gap-1.5">
-                  <RiskTierBadge tier={data.riskTier} />
-                  {typeof data.reversible === 'boolean' && (
-                    <StatusBadge
-                      label={data.reversible ? 'Reversible' : 'Non-reversible'}
-                      tone={data.reversible ? 'success' : 'warning'}
-                    />
-                  )}
-                </div>
+                {br?.riskLabel && (
+                  <span className="text-[11px] font-medium text-slate-500">{br.riskLabel}</span>
+                )}
               </div>
 
-              <h2 className="text-base font-semibold text-slate-900 break-words">{data.summary}</h2>
+              <h1 className="text-base font-bold text-slate-900 leading-snug break-words">
+                {br?.title || data.summary}
+              </h1>
 
-              <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] text-slate-600 pt-1 border-t border-slate-100">
-                <div>
-                  <dt className="text-slate-400">Business Unit</dt>
-                  <dd className="font-medium text-slate-800 break-words">{data.businessUnitName || '—'}</dd>
-                </div>
-                <div>
-                  <dt className="text-slate-400">Requesting AI</dt>
-                  <dd className="font-medium text-slate-800 break-words">{data.agentName || 'AI Assistant'}</dd>
-                </div>
-                <div>
-                  <dt className="text-slate-400">Requested (IST)</dt>
-                  <dd className="text-slate-800">{formatIst(data.occurredAt)}</dd>
-                </div>
-                <div>
-                  <dt className="text-slate-400">Expires (IST)</dt>
-                  <dd className="text-slate-800">{data.expiresAt ? formatIst(data.expiresAt) : 'Upon approval (2 min)'}</dd>
-                </div>
-              </dl>
+              {/* Request Age & Expiry Compact Metadata */}
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500 pt-1.5 border-t border-slate-100">
+                <span>
+                  By <strong className="font-medium text-slate-700">{br?.requestMeta?.agentName || data.agentName || 'AI Assistant'}</strong>
+                </span>
+                {br?.requestMeta?.occurredAt && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatRelativeAge(br.requestMeta.occurredAt)}</span>
+                  </>
+                )}
+                {isPendingAction && data.expiresAt && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-medium text-amber-700">{formatExpiryHint(data.expiresAt)}</span>
+                  </>
+                )}
+              </div>
             </section>
 
-            {/* Exact Proposed Changes */}
-            {diffRows.length > 0 && (
-              <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-                <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-                  Exact Proposed Changes
-                </div>
-                <div className="divide-y divide-slate-100">
-                  {diffRows.map((row) => (
-                    <div key={row.label} className="px-3.5 py-2.5 text-xs space-y-1">
-                      <div className="font-semibold text-slate-700">{row.label}</div>
-                      <div className="grid grid-cols-1 gap-1">
-                        {row.before !== '—' && (
-                          <div className="rounded bg-slate-50 px-2 py-1 text-slate-500 line-through break-words">
-                            {row.before}
-                          </div>
-                        )}
-                        <div className="rounded bg-sky-50 px-2 py-1 text-slate-900 font-medium break-words">
-                          {row.after}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {/* Material Side Effects */}
-            {sideEffects.length > 0 && (
-              <section className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 space-y-1">
+            {/* Security Lockdown / Expired / Rejected Notices */}
+            {data.locked && !isCompleted && (
+              <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-1.5">
                 <div className="font-semibold inline-flex items-center gap-1.5">
-                  <AppIcon name="info" size={15} />
-                  <span>Material Side Effects</span>
+                  <AppIcon name="lock" size={16} />
+                  <span>Blocked by Emergency Lockdown</span>
                 </div>
-                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
-                  {sideEffects.map((s) => (
-                    <li key={s}>{s}</li>
-                  ))}
-                </ul>
-              </section>
+                <p>AI execution is currently disabled. No business changes can be approved until protection is restored in Owner Security.</p>
+                <Link
+                  href="/ai-intelligence?tab=security"
+                  className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-amber-900 underline"
+                >
+                  Open Owner Security
+                </Link>
+              </div>
             )}
 
-            {/* Completion Receipt */}
-            {activeReceipt && (
-              <section role="status" className="rounded-xl border border-emerald-300 bg-emerald-50 p-3.5 space-y-2 text-xs text-emerald-950">
+            {isExpired && !isCompleted && (
+              <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900 space-y-1.5">
                 <div className="font-semibold inline-flex items-center gap-1.5">
-                  <AppIcon name="verified" size={18} />
-                  <span>Completed — Permanent Receipt</span>
+                  <AppIcon name="timer_off" size={16} />
+                  <span>Approval Request Expired</span>
                 </div>
-                {activeReceipt.customerCode && (
-                  <p>
-                    Record Code: <strong className="font-mono">{activeReceipt.customerCode}</strong>
-                  </p>
-                )}
-                {activeReceipt.customerId && (
-                  <Link
-                    href={customerOverviewHref(activeReceipt.customerId)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 text-white font-medium text-xs"
-                  >
-                    <AppIcon name="folder_shared" size={15} />
-                    <span>Open Record</span>
-                  </Link>
-                )}
-              </section>
+                <p>This request is no longer valid and cannot be executed. Ask your AI assistant to submit a fresh request if still needed.</p>
+              </div>
             )}
 
-            {/* Safety Notice */}
-            {!activeReceipt && data.status === 'pending_approval' && (
+            {isRejected && !isCompleted && (
+              <div role="status" className="rounded-xl border border-slate-300 bg-slate-100 p-3 text-xs text-slate-800 space-y-1">
+                <div className="font-semibold inline-flex items-center gap-1.5">
+                  <AppIcon name="cancel" size={16} />
+                  <span>Rejected by Owner</span>
+                </div>
+                <p>No business data was changed.</p>
+              </div>
+            )}
+
+            {/* Permanent Receipt (completed or failed) */}
+            {activeBusinessReceipt && (
+              <ApprovalReceiptView
+                receipt={activeBusinessReceipt}
+                backHref="/ai-intelligence?tab=approvals"
+              />
+            )}
+
+            {/* Full Business-Language Proposal Review */}
+            {!isCompleted && (
+              <ApprovalBusinessReview
+                businessReview={br}
+                fallbackChanges={asArray(data.changes)}
+              />
+            )}
+
+            {/* Reminder Feedback */}
+            {reminderFeedback && (
+              <div
+                role="status"
+                className={`rounded-lg border px-3 py-2 text-xs ${
+                  reminderFeedback.status === 'provider_accepted' || reminderFeedback.status === 'queued'
+                    ? 'border-sky-200 bg-sky-50 text-sky-900'
+                    : 'border-amber-200 bg-amber-50 text-amber-900'
+                }`}
+              >
+                {reminderFeedback.message}
+              </div>
+            )}
+
+            {/* Inline Execution / Verification Error */}
+            {verifyExecuteMutation.isError && (
+              <div role="alert" className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+                {getAiErrorMessage(verifyExecuteMutation.error, 'Verification failed or was cancelled. No business change occurred.')}
+              </div>
+            )}
+
+            {/* Safety Notice for Active Review */}
+            {isPendingAction && (
               <p className="text-[11px] text-slate-500 px-1 leading-relaxed">
-                Review only when stationary. Opening this screen or tapping a notification never executes a business change — fresh owner passkey verification is required.
+                Opening this screen or tapping a notification never executes a change. Fresh owner passkey verification is required.
               </p>
             )}
 
-            {/* Error Notice */}
-            {verifyExecuteMutation.isError && (
-              <div role="alert" className="rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">
-                {getAiErrorMessage(verifyExecuteMutation.error, 'Verification failed or cancelled. No change occurred.')}
-              </div>
-            )}
+            {/* Collapsed Technical Details */}
+            <TechnicalDetailsDisclosure details={data.technicalDetails} />
 
-            {/* Primary / Secondary One-Handed Actions */}
-            {!activeReceipt && data.status === 'pending_approval' && (
-              <div className="sticky bottom-0 bg-slate-50/95 pt-2 pb-4 space-y-2">
-                <Button
-                  size="lg"
-                  variant="primary"
-                  icon="verified_user"
-                  className="w-full justify-center min-h-[48px]"
-                  disabled={!data.approvalEnabled || verifyExecuteMutation.isPending || rejectMutation.isPending}
-                  loading={verifyExecuteMutation.isPending}
-                  onClick={() => verifyExecuteMutation.mutate()}
-                >
-                  {data.canExecuteAfterApproval ? 'Verify & Execute' : 'Verify Passkey & Approve'}
-                </Button>
-
-                {!confirmReject ? (
-                  <Button
-                    size="md"
-                    variant="dangerOutline"
-                    icon="cancel"
-                    className="w-full justify-center min-h-[44px]"
-                    disabled={verifyExecuteMutation.isPending || rejectMutation.isPending}
-                    onClick={() => setConfirmReject(true)}
-                  >
-                    Reject
-                  </Button>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <Button
-                      size="md"
-                      variant="danger"
-                      className="justify-center min-h-[44px]"
-                      loading={rejectMutation.isPending}
-                      onClick={() => rejectMutation.mutate()}
-                    >
-                      Confirm Reject
-                    </Button>
-                    <Button
-                      size="md"
-                      variant="secondary"
-                      className="justify-center min-h-[44px]"
-                      onClick={() => setConfirmReject(false)}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                )}
-              </div>
+            {/* Back to Inbox Link for non-receipt terminal states */}
+            {(isExpired || isRejected || isBlockedPolicy) && !activeBusinessReceipt && (
+              <Link
+                href="/ai-intelligence?tab=approvals"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-semibold hover:bg-slate-50"
+              >
+                <AppIcon name="inbox" size={15} />
+                <span>Back to Approval Inbox</span>
+              </Link>
             )}
           </>
         )}
       </main>
+
+      {/* Sticky Safe-Area Bottom Action Bar */}
+      {data && isPendingAction && (
+        <div className="fixed bottom-0 inset-x-0 z-10 bg-white/95 backdrop-blur border-t border-slate-200 px-3 pt-2.5 pb-3 cwp-safe-bottom">
+          <div className="max-w-lg mx-auto space-y-2">
+            <Button
+              size="lg"
+              variant="primary"
+              icon="verified_user"
+              className="w-full justify-center min-h-[46px]"
+              disabled={!data.approvalEnabled || verifyExecuteMutation.isPending || rejectMutation.isPending}
+              loading={verifyExecuteMutation.isPending}
+              onClick={() => verifyExecuteMutation.mutate()}
+            >
+              {phase === 'verifying'
+                ? 'Verifying Identity…'
+                : phase === 'executing'
+                  ? 'Executing…'
+                  : data.canExecuteAfterApproval
+                    ? 'Verify & Execute'
+                    : 'Verify Passkey & Approve'}
+            </Button>
+
+            {!confirmReject ? (
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  size="sm"
+                  variant="dangerOutline"
+                  icon="cancel"
+                  className="justify-center min-h-[40px]"
+                  disabled={verifyExecuteMutation.isPending || rejectMutation.isPending}
+                  onClick={() => setConfirmReject(true)}
+                >
+                  Reject Request
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="notifications_active"
+                  className="justify-center min-h-[40px]"
+                  disabled={!data.reminderMeta?.canRemind || remindMutation.isPending || verifyExecuteMutation.isPending}
+                  loading={remindMutation.isPending}
+                  onClick={() => remindMutation.mutate()}
+                >
+                  Remind Me
+                </Button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  size="sm"
+                  variant="danger"
+                  className="justify-center min-h-[40px]"
+                  loading={rejectMutation.isPending}
+                  onClick={() => rejectMutation.mutate()}
+                >
+                  Confirm Reject
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="justify-center min-h-[40px]"
+                  onClick={() => setConfirmReject(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
