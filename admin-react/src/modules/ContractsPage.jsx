@@ -42,6 +42,8 @@ import {
   NotIntegratedNotice,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
+import DccCancellationModal from '../components/DccCancellationModal';
+import DccLifecycleTab from '../components/DccLifecycleTab';
 
 export function classifyContractModel(booking) {
   const cat = String(booking?.resolved_category || booking?.service_category || '').toLowerCase().trim();
@@ -119,6 +121,10 @@ export default function ContractsPage() {
   const wouterSearch = useSearch();
 
   const canManageContracts = hasPermission('ops.contracts.manage');
+  const canSettleFinance =
+    hasPermission('finance.invoice.cancel')
+    || hasPermission('finance.bill.standard.issue')
+    || hasPermission('finance.invoice.statutory.issue');
   const canReadCustomers = hasPermission('crm.customers.read');
   const canManageBookings = hasPermission('ops.bookings.manage');
 
@@ -168,6 +174,7 @@ export default function ContractsPage() {
   const [cutoverPreview, setCutoverPreview] = useState(null);
   const [lifecycleAction, setLifecycleAction] = useState(null); // { contract, action: 'suspend'|'resume'|'cancel'|'renew'|'stop-renewal'|'resume-renewal' }
   const [lifecycleReason, setLifecycleReason] = useState('');
+  const [cancelStaleConflict, setCancelStaleConflict] = useState('');
   const isDccCancel = lifecycleAction?.action === 'cancel' && lifecycleAction?.contract?.contract_type === 'dcc';
   const cancelImpactQuery = useQuery({
     queryKey: ['dcc-cancel-impact', lifecycleAction?.contract?.id],
@@ -175,6 +182,7 @@ export default function ContractsPage() {
     enabled: Boolean(isDccCancel), staleTime: 0,
   });
   const cancelImpact = cancelImpactQuery.data?.impact;
+  const cancelPreview = cancelImpactQuery.data?.preview;
 
   const [stopRenewalBlockedInv, setStopRenewalBlockedInv] = useState(null);
   const [renewDates, setRenewDates] = useState({ startDate: '', endDate: '' });
@@ -237,9 +245,37 @@ export default function ContractsPage() {
     retry: false,
   });
 
+  const [lifecycleStatusFilter, setLifecycleStatusFilter] = useState('all');
+  const [lifecycleAutoRenewFilter, setLifecycleAutoRenewFilter] = useState('all');
+  const [includeHistoricalLifecycle, setIncludeHistoricalLifecycle] = useState(false);
+
   const renewalRunsQuery = useQuery({
     queryKey: ['v1-renewal-runs'],
     queryFn: () => restRequest('/api/v1/contracts/admin/renewals/runs'),
+    enabled: activeTab === 'lifecycle',
+    retry: false,
+  });
+
+  const dccLifecycleQuery = useQuery({
+    queryKey: [
+      'v1-dcc-lifecycle',
+      debouncedSearch,
+      lifecycleStatusFilter,
+      lifecycleAutoRenewFilter,
+      includeHistoricalLifecycle,
+      orgScope.businessUnitId,
+      orgScope.cityId,
+    ],
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      if (debouncedSearch) qs.set('search', debouncedSearch);
+      if (lifecycleStatusFilter && lifecycleStatusFilter !== 'all') qs.set('status', lifecycleStatusFilter);
+      if (lifecycleAutoRenewFilter && lifecycleAutoRenewFilter !== 'all') qs.set('autoRenew', lifecycleAutoRenewFilter);
+      qs.set('includeHistorical', includeHistoricalLifecycle ? 'true' : 'false');
+      if (orgScope.businessUnitId) qs.set('businessUnitId', orgScope.businessUnitId);
+      if (orgScope.cityId) qs.set('cityId', orgScope.cityId);
+      return restRequest(`/api/v1/contracts/admin/dcc-lifecycle?${qs.toString()}`);
+    },
     enabled: activeTab === 'lifecycle',
     retry: false,
   });
@@ -472,23 +508,61 @@ export default function ContractsPage() {
         method: 'POST',
         body: body || {},
       }),
-    onSuccess: (_res, vars) => {
-      toast.success(`Contract ${vars.action} succeeded.`);
-      if (_res?.duplicateCoverageReview) toast.warning('Existing overlapping DCC records require review; the other service source is still active.');
-      if (_res?.financeReview?.length) toast.warning(`${_res.financeReview.length} billing document(s) need Finance resolution. No payment was automatically reversed.`);
-      queryClient.invalidateQueries({queryKey:['bookings']});
-      queryClient.invalidateQueries({queryKey:['routes']});
+    onSuccess: (res, vars) => {
+      if (vars.action === 'cancel' || vars.action === 'settle-billing') {
+        if (res?.billingOnly || vars.action === 'settle-billing') {
+          if (res?.financeReview?.length && !res?.cancelledDocuments?.length && !res?.adjustedDocuments?.length && !res?.replacementDocuments?.length) {
+            toast.warning(`${res.financeReview.length} bill(s) kept open for Finance review.`);
+          } else {
+            toast.success('Billing settlement updated successfully.');
+          }
+        } else if (res?.replacementDocuments?.length) {
+          toast.success(`Service stopped. Final bill ${res.replacementDocuments[0].documentNumber} issued for ${formatCurrency(res.replacementDocuments[0].amount)}.`);
+        } else if (res?.adjustedDocuments?.length) {
+          toast.success(`Service stopped & billing adjustment applied (${res.adjustedDocuments[0].adjustmentDocumentNumber}).`);
+        } else if (res?.financeReview?.length) {
+          toast.warning(`Service stopped. ${res.financeReview.length} bill(s) left for Finance review.`);
+        } else {
+          toast.success('Service cancelled and billing updated.');
+        }
+        if (res?.duplicateCoverageReview) toast.warning('Overlapping active DCC coverage was preserved for this vehicle.');
+      } else {
+        toast.success(`Contract ${vars.action} succeeded.`);
+      }
       setLifecycleAction(null);
       setLifecycleReason('');
+      setCancelStaleConflict('');
       setStopRenewalBlockedInv(null);
       setRenewDates({ startDate: '', endDate: '' });
       queryClient.invalidateQueries({ queryKey: ['v1-contracts'] });
+      queryClient.invalidateQueries({ queryKey: ['v1-contracts-search'] });
       queryClient.invalidateQueries({ queryKey: ['v1-renewal-runs'] });
-      if (selectedV1Contract?.id === vars.contractId) {
+      queryClient.invalidateQueries({ queryKey: ['v1-dcc-lifecycle'] });
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['routes'] });
+      queryClient.invalidateQueries({ queryKey: ['finance'] });
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-profile'] });
+      if (vars.contractId) {
         queryClient.invalidateQueries({ queryKey: ['v1-contract-events', vars.contractId] });
+        queryClient.invalidateQueries({ queryKey: ['v1-renewal-history', vars.contractId] });
       }
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      if (err?.code === 'CANCELLATION_PREVIEW_STALE') {
+        const msg = err?.message || 'Contract data changed since preview. Please review the updated summary.';
+        setCancelStaleConflict(msg);
+        if (err?.details?.preview && vars?.contractId) {
+          queryClient.setQueryData(['dcc-cancel-impact', vars.contractId], {
+            impact: err.details.impact || cancelImpact,
+            preview: err.details.preview,
+          });
+        } else {
+          cancelImpactQuery.refetch();
+        }
+        toast.warning(msg);
+        return;
+      }
       if (err?.code === 'ALLOCATED_ADVANCE_INVOICE_EXISTS' || String(err?.message || '').includes('allocated payments')) {
         setStopRenewalBlockedInv(err?.details || { message: err.message });
       }
@@ -506,6 +580,7 @@ export default function ContractsPage() {
       toast.success('Renewal retry succeeded.');
       queryClient.invalidateQueries({ queryKey: ['v1-contracts'] });
       queryClient.invalidateQueries({ queryKey: ['v1-renewal-runs'] });
+      queryClient.invalidateQueries({ queryKey: ['v1-dcc-lifecycle'] });
     },
     onError: (err) => toast.error(err?.message || 'Renewal retry failed'),
   });
@@ -522,6 +597,7 @@ export default function ContractsPage() {
       setReplacementPkgId('');
       setMapPackageReason('');
       queryClient.invalidateQueries({ queryKey: ['v1-renewal-runs'] });
+      queryClient.invalidateQueries({ queryKey: ['v1-dcc-lifecycle'] });
     },
     onError: (err) => toast.error(err?.message || 'Failed to map replacement package'),
   });
@@ -531,10 +607,11 @@ export default function ContractsPage() {
       restRequest('/api/v1/contracts/admin/renewals/run-now', { method: 'POST', body: {} }),
     onSuccess: (res) => {
       toast.success(
-        `Renewal cycle ran: Stage A=${res?.stageA?.generated?.length || 0}, Stage B=${res?.stageB?.activated?.length || 0}, Expired=${res?.expired?.expiredContracts?.length || 0}`
+        `Renewal cycle ran: Activated=${res?.stageB?.activated?.length || 0} (${res?.stageB?.failed?.length || 0} failed), Generated=${res?.stageA?.generated?.length || 0} (${res?.stageA?.failed?.length || 0} failed), Expired=${res?.expired?.expiredContracts?.length || 0}`
       );
       queryClient.invalidateQueries({ queryKey: ['v1-contracts'] });
       queryClient.invalidateQueries({ queryKey: ['v1-renewal-runs'] });
+      queryClient.invalidateQueries({ queryKey: ['v1-dcc-lifecycle'] });
     },
     onError: (err) => toast.error(err?.message || 'Failed to run renewal cycle'),
   });
@@ -950,381 +1027,64 @@ export default function ContractsPage() {
       ) : null}
 
       {activeTab === 'lifecycle' ? (
-        <div className="space-y-4">
-          {v1ContractsQuery.isError && v1ContractsQuery.error?.status === 503 ? (
-            <NotIntegratedNotice
-              title="Contracts Service Temporarily Unavailable"
-              description="Live contract records could not be loaded right now. Please try again shortly."
-            />
-          ) : v1ContractsQuery.isError ? (
-            <Card title="Active Contracts & Solar AMC">
-              <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
-                Failed to load contracts: {v1ContractsQuery.error?.message}
-              </div>
-            </Card>
-          ) : (
-            <div className="space-y-4">
-              <Card
-                title="DCC Contracts & Renewal Lifecycle"
-                subtitle="Monthly anniversary cycles, 26-credit entitlements, auto-renew controls, and renewal failures"
-                actions={
-                  canManageContracts ? (
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        loading={cutoverDryRunMutation.isPending}
-                        onClick={() => cutoverDryRunMutation.mutate()}
-                      >
-                        Preview Cutover
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="tonal"
-                        loading={runRenewalsNowMutation.isPending}
-                        onClick={() => runRenewalsNowMutation.mutate()}
-                      >
-                        Run Renewal Cycle
-                      </Button>
-                    </div>
-                  ) : null
-                }
-              >
-                <div className="mb-4 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-                  <div className="w-full sm:max-w-md">
-                    <Input
-                      label="Search Customer / Vehicle"
-                      placeholder="Name, mobile number, vehicle no., or contract…"
-                      aria-label="Search DCC contracts by customer name, mobile number, vehicle number, or contract number"
-                      value={search}
-                      leadingIcon="search"
-                      trailingAction={
-                        search ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSearch('');
-                              setDebouncedSearch('');
-                              updateCurrentQueryParams({ search: '' });
-                            }}
-                            aria-label="Clear search"
-                            className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-700 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600"
-                          >
-                            <AppIcon name="close" size={15} />
-                          </button>
-                        ) : null
-                      }
-                      onChange={(e) => {
-                        setSearch(e.target.value);
-                        updateCurrentQueryParams({ search: e.target.value });
-                      }}
-                    />
-                  </div>
-                  <div className="flex items-center gap-2 text-xs text-slate-600 tabular-nums">
-                    <span>
-                      {search.trim()
-                        ? `Showing ${filteredV1Contracts.length} of ${v1ContractsQuery.data?.pagination?.total ?? allV1Contracts.length} contracts`
-                        : `${v1ContractsQuery.data?.pagination?.total ?? allV1Contracts.length} contracts`}
-                    </span>
-                    {search.trim() ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          setSearch('');
-                          setDebouncedSearch('');
-                          updateCurrentQueryParams({ search: '' });
-                        }}
-                      >
-                        Clear
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-
-                <DataTable
-                  columns={[
-                    {
-                      key: 'contract_number',
-                      label: 'Contract & Asset',
-                      render: (c) => (
-                        <div>
-                          <div className="font-mono text-xs font-semibold text-slate-900">{c.contract_number || c.id}</div>
-                          <div className="text-[11px] text-slate-600">{c.customer_name || c.customer_id || '—'}</div>
-                          {c.customer_phone ? (
-                            <div className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">{formatIndianPhone(c.customer_phone)}</div>
-                          ) : null}
-                          {c.vehicle_registration_no ? (
-                            <div className="text-[11px] font-mono text-slate-500">{c.vehicle_registration_no}</div>
-                          ) : null}
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'cycle',
-                      label: 'Cycle & Anchor',
-                      render: (c) => (
-                        <div className="text-xs">
-                          <div className="font-semibold text-slate-800">
-                            Cycle #{c.cycle_number || 1} · Anchor {c.anniversary_day || '—'}
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            {formatIstDateDisplay(c.start_date, { compact: true })} → {c.end_date ? formatIstDateDisplay(c.end_date, { compact: true }) : 'Open'}
-                          </div>
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'entitlement',
-                      label: 'Credits (26)',
-                      render: (c) => (
-                        <div className="text-xs">
-                          {c.entitlement_account_id ? (
-                            <>
-                              <div className="font-semibold text-slate-800">
-                                {c.entitlement_consumed_qty ?? 0}/{c.entitlement_purchased_qty ?? 26} used · {c.entitlement_remaining_qty ?? 0} left
-                              </div>
-                              <StatusBadge label={c.entitlement_status || 'active'} tone={statusToneFor(c.entitlement_status || 'active')} />
-                            </>
-                          ) : (
-                            <span className="text-slate-400">No account</span>
-                          )}
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'auto_renew',
-                      label: 'Auto-Renew & Invoice',
-                      render: (c) => (
-                        <div className="text-xs space-y-1">
-                          <StatusBadge
-                            label={c.status === 'cancelled' ? 'Cancelled — renewal off' : c.auto_renew === false ? 'Stopped' : 'Auto-Renew ON'}
-                            tone={c.status === 'cancelled' || c.auto_renew === false ? 'warning' : 'success'}
-                          />
-                          {c.latest_invoice_number ? (
-                            <div className="text-[11px] text-slate-600">
-                              {c.latest_invoice_number}: {formatCurrency(c.latest_invoice_outstanding ?? c.latest_invoice_total)} due
-                            </div>
-                          ) : null}
-                          {c.latest_renewal_run_status === 'failed' ? (
-                            <div className="text-[11px] font-semibold text-rose-700">
-                              Renewal Failed: {c.latest_renewal_failure_code}
-                            </div>
-                          ) : null}
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'status',
-                      label: 'Status',
-                      render: (c) => <StatusBadge label={c.status || 'active'} tone={statusToneFor(c.status || 'active')} dot />,
-                    },
-                    {
-                      key: 'actions',
-                      label: '',
-                      render: (c) => {
-                        const st = String(c.status || '').toLowerCase();
-                        const isSolar = String(c.contract_type || '').toLowerCase().includes('solar');
-                        return (
-                          <div className="flex flex-wrap items-center justify-end gap-1.5">
-                            <Button size="sm" variant="ghost" onClick={() => setRenewalHistoryTarget(c)}>
-                              History
-                            </Button>
-                            <Button size="sm" variant="ghost" onClick={() => setSelectedV1Contract(c)}>
-                              Events
-                            </Button>
-                            {canManageContracts && st === 'active' ? (
-                              <>
-                                {c.auto_renew !== false ? (
-                                  <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    onClick={() => {
-                                      setStopRenewalBlockedInv(null);
-                                      setLifecycleAction({ contract: c, action: 'stop-renewal' });
-                                      setLifecycleReason('');
-                                    }}
-                                  >
-                                    Stop Auto-Renew
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    size="sm"
-                                    variant="tonal"
-                                    onClick={() => {
-                                      setStopRenewalBlockedInv(null);
-                                      setLifecycleAction({ contract: c, action: 'resume-renewal' });
-                                      setLifecycleReason('');
-                                    }}
-                                  >
-                                    Resume Auto-Renew
-                                  </Button>
-                                )}
-                                <Button
-                                  size="sm"
-                                  variant="danger"
-                                  onClick={() => {
-                                    setStopRenewalBlockedInv(null);
-                                    setLifecycleAction({ contract: c, action: 'cancel' });
-                                    setLifecycleReason('');
-                                  }}
-                                >
-                                  Cancel
-                                </Button>
-                              </>
-                            ) : null}
-                            {canManageContracts && st === 'cancelled' && c.contract_type === 'dcc' ? (
-                              <Button size="sm" variant="secondary" onClick={() => {setLifecycleAction({contract:c,action:'cancel'});setLifecycleReason('');}}>Review / Repair Cancellation</Button>
-                            ) : null}
-                            {canManageContracts && st === 'suspended' ? (
-                              <>
-                                <Button
-                                  size="sm"
-                                  variant="primary"
-                                onClick={() =>
-                                  v1LifecycleMutation.mutate({
-                                    contractId: c.id,
-                                    action: 'resume',
-                                    body: { reason: 'Resumed from Contracts Admin' },
-                                  })
-                                }
-                              >
-                                Resume
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="danger"
-                                onClick={() => {
-                                  setLifecycleAction({ contract: c, action: 'cancel' });
-                                  setLifecycleReason('');
-                                }}
-                              >
-                                Cancel
-                              </Button>
-                            </>
-                          ) : null}
-                          {canManageContracts && isSolar ? (
-                            <Button
-                              size="sm"
-                              variant="tonal"
-                              icon="solar_power"
-                              onClick={() => {
-                                setInspectionTarget(c);
-                                setInspectionForm({
-                                  inspectionDate: formatIstDate(),
-                                  conditionStatus: 'good',
-                                  panelCount: '',
-                                  notes: '',
-                                });
-                              }}
-                            >
-                              Inspection
-                            </Button>
-                          ) : null}
-                        </div>
-                      );
-                    },
-                  },
-                ]}
-                rows={filteredV1Contracts}
-                loading={v1ContractsQuery.isLoading || (v1ContractsHasMore && Boolean(debouncedSearch) && v1ContractsSearchQuery.isFetching)}
-                emptyTitle={search.trim() ? 'No matching DCC contracts' : 'No contracts found'}
-                emptyDescription={search.trim() ? 'Try another name, mobile number, vehicle number, or clear the search.' : 'No contracts have been created yet.'}
-                keyField="id"
-              />
-            </Card>
-
-              <Card
-                title="DCC Renewal Runs & Failure Recovery"
-                subtitle={
-                  search.trim()
-                    ? `Filtered by "${search.trim()}" — ${filteredRenewalRuns.length} of ${allRenewalRuns.length} renewal runs`
-                    : 'Stage A advance invoices, Stage B activations, price-increase notices, and retired-package recovery'
-                }
-              >
-                <DataTable
-                  columns={[
-                    {
-                      key: 'parent_contract_number',
-                      label: 'Contract / Customer',
-                      render: (r) => (
-                        <div className="text-xs">
-                          <div className="font-mono font-semibold text-slate-900">{r.parent_contract_number} · Cycle #{r.cycle_number}</div>
-                          <div className="text-slate-500">{r.customer_name || '—'} ({r.vehicle_registration_no || '—'})</div>
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'billing_cycle',
-                      label: 'Cycle Window',
-                      render: (r) => (
-                        <span className="text-xs text-slate-700">
-                          {formatIstDateDisplay(r.billing_cycle_start, { compact: true })} → {formatIstDateDisplay(r.billing_cycle_end, { compact: true })}
-                        </span>
-                      ),
-                    },
-                    {
-                      key: 'status',
-                      label: 'Run Status',
-                      render: (r) => (
-                        <div className="space-y-1">
-                          <StatusBadge label={r.status} tone={r.status === 'failed' ? 'danger' : r.status === 'activated' ? 'success' : 'info'} dot />
-                          {r.failure_code ? <div className="text-[11px] text-rose-700">{r.failure_code}: {r.failure_message}</div> : null}
-                          {r.notification_status === 'failed_provider_unconfigured' ? (
-                            <div className="text-[11px] text-amber-700">Price-increase notice pending (provider unconfigured)</div>
-                          ) : null}
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'invoice_number',
-                      label: 'Invoice',
-                      render: (r) => r.invoice_number ? (
-                        <div className="text-xs">
-                          <div className="font-mono">{r.invoice_number}</div>
-                          <div className="text-slate-500">Out: {formatCurrency(r.invoice_outstanding_balance)}</div>
-                        </div>
-                      ) : '—',
-                    },
-                    {
-                      key: 'actions',
-                      label: '',
-                      render: (r) => canManageContracts && r.status === 'failed' ? (
-                        <div className="flex gap-1.5 justify-end">
-                          {r.failure_code === 'PACKAGE_RETIRED_REQUIRES_ADMIN' ? (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => {
-                                setMapPackageTarget(r);
-                                setReplacementPkgId('');
-                                setMapPackageReason('');
-                              }}
-                            >
-                              Map Package
-                            </Button>
-                          ) : null}
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            loading={retryRenewalMutation.isPending}
-                            onClick={() => retryRenewalMutation.mutate({ runId: r.id })}
-                          >
-                            Retry
-                          </Button>
-                        </div>
-                      ) : null,
-                    },
-                  ]}
-                  rows={filteredRenewalRuns}
-                  loading={renewalRunsQuery.isLoading}
-                  emptyTitle={search.trim() ? 'No matching renewal runs' : 'No renewal runs recorded yet'}
-                  keyField="id"
-                />
-              </Card>
-            </div>
-          )}
-        </div>
+        dccLifecycleQuery.isError && dccLifecycleQuery.error?.status === 503 ? (
+          <NotIntegratedNotice
+            title="Contracts Service Temporarily Unavailable"
+            description="Live contract records could not be loaded right now. Please try again shortly."
+          />
+        ) : (
+          <DccLifecycleTab
+            series={dccLifecycleQuery.data?.series || []}
+            summary={dccLifecycleQuery.data?.summary || {}}
+            renewalRuns={filteredRenewalRuns}
+            loading={dccLifecycleQuery.isLoading}
+            error={dccLifecycleQuery.error?.message || null}
+            runsLoading={renewalRunsQuery.isLoading}
+            search={search}
+            onSearchChange={(val) => {
+              setSearch(val);
+              if (!val) setDebouncedSearch('');
+              updateCurrentQueryParams({ search: val });
+            }}
+            statusFilter={lifecycleStatusFilter}
+            onStatusFilterChange={setLifecycleStatusFilter}
+            autoRenewFilter={lifecycleAutoRenewFilter}
+            onAutoRenewFilterChange={setLifecycleAutoRenewFilter}
+            includeHistorical={includeHistoricalLifecycle}
+            onIncludeHistoricalChange={setIncludeHistoricalLifecycle}
+            canManageContracts={canManageContracts}
+            canViewFinance={canSettleFinance}
+            onPreviewCutover={() => cutoverDryRunMutation.mutate()}
+            cutoverLoading={cutoverDryRunMutation.isPending}
+            onRunRenewalCycle={() => runRenewalsNowMutation.mutate()}
+            runCycleLoading={runRenewalsNowMutation.isPending}
+            onOpenHistory={(contract) => setRenewalHistoryTarget(contract)}
+            onOpenEvents={(contract) => setSelectedV1Contract(contract)}
+            onStopRenewal={(contract) => {
+              setStopRenewalBlockedInv(null);
+              setLifecycleAction({ contract, action: 'stop-renewal' });
+              setLifecycleReason('');
+            }}
+            onResumeRenewal={(contract) => {
+              setStopRenewalBlockedInv(null);
+              setLifecycleAction({ contract, action: 'resume-renewal' });
+              setLifecycleReason('');
+            }}
+            onCancelContract={(contract) => {
+              setStopRenewalBlockedInv(null);
+              setCancelStaleConflict('');
+              setLifecycleAction({ contract, action: 'cancel' });
+              setLifecycleReason('');
+            }}
+            onRetryRenewal={(run) => retryRenewalMutation.mutate({ runId: run.id })}
+            retryLoading={retryRenewalMutation.isPending}
+            onMapPackage={(run) => {
+              setMapPackageTarget(run);
+              setReplacementPkgId('');
+              setMapPackageReason('');
+            }}
+          />
+        )
       ) : null}
 
       {/* Contract & Entitlement Detail Drawer */}
@@ -1760,13 +1520,46 @@ export default function ContractsPage() {
         </div>
       </Dialog>
 
-      {/* Contract Lifecycle Action Dialog (Suspend / Cancel / Renew) */}
+      {/* Unified Material Design 3 DCC Cancellation & Billing Settlement Modal */}
+      <DccCancellationModal
+        open={Boolean(isDccCancel)}
+        onClose={() => {
+          setLifecycleAction(null);
+          setCancelStaleConflict('');
+        }}
+        preview={cancelPreview}
+        loading={cancelImpactQuery.isLoading || (cancelImpactQuery.isFetching && !cancelPreview)}
+        error={cancelImpactQuery.isError ? (cancelImpactQuery.error?.message || 'Impact could not be verified.') : null}
+        staleConflict={cancelStaleConflict}
+        submitting={v1LifecycleMutation.isPending}
+        onRetryPreview={() => {
+          setCancelStaleConflict('');
+          cancelImpactQuery.refetch();
+        }}
+        onSubmit={(payload) => {
+          const contract = lifecycleAction.contract;
+          const isAlreadyCancelled = String(contract.status || '').toLowerCase() === 'cancelled';
+          v1LifecycleMutation.mutate({
+            contractId: contract.id,
+            action: isAlreadyCancelled ? 'settle-billing' : 'cancel',
+            body: payload,
+          });
+        }}
+      />
+
+      {/* Non-DCC Contract Lifecycle Action Dialog (Stop Auto-Renew / Resume / Cancel / Renew) */}
       <Dialog
-        open={Boolean(lifecycleAction)}
+        open={Boolean(lifecycleAction && !isDccCancel)}
         onClose={() => setLifecycleAction(null)}
         title={
           lifecycleAction
-            ? `${lifecycleAction.action.toUpperCase()} Contract — ${lifecycleAction.contract.contract_number || lifecycleAction.contract.id}`
+            ? lifecycleAction.action === 'stop-renewal'
+              ? `Stop Auto-Renew — ${lifecycleAction.contract.contract_number || lifecycleAction.contract.id}`
+              : lifecycleAction.action === 'resume-renewal'
+                ? `Resume Auto-Renew — ${lifecycleAction.contract.contract_number || lifecycleAction.contract.id}`
+                : lifecycleAction.action === 'cancel'
+                  ? `Cancel Contract Immediately — ${lifecycleAction.contract.contract_number || lifecycleAction.contract.id}`
+                  : `${lifecycleAction.action.toUpperCase()} Contract — ${lifecycleAction.contract.contract_number || lifecycleAction.contract.id}`
             : 'Contract Action'
         }
         size="sm"
@@ -1776,7 +1569,11 @@ export default function ContractsPage() {
             <Button
               variant={lifecycleAction?.action === 'cancel' ? 'danger' : 'primary'}
               loading={v1LifecycleMutation.isPending}
-              disabled={Boolean(isDccCancel && (!cancelImpact || cancelImpactQuery.isFetching || cancelImpactQuery.isError || !lifecycleReason.trim()))}
+              disabled={Boolean(
+                (isDccCancel && (!cancelImpact || cancelImpactQuery.isFetching || cancelImpactQuery.isError || !lifecycleReason.trim()))
+                || (lifecycleAction?.action === 'stop-renewal' && !lifecycleReason.trim())
+                || (lifecycleAction?.action === 'resume-renewal' && !lifecycleReason.trim())
+              )}
               onClick={() => {
                 const { contract, action } = lifecycleAction;
                 const body =
@@ -1790,7 +1587,13 @@ export default function ContractsPage() {
                 v1LifecycleMutation.mutate({ contractId: contract.id, action, body });
               }}
             >
-              Confirm {lifecycleAction?.action}
+              {lifecycleAction?.action === 'stop-renewal'
+                ? 'Stop Future Renewals'
+                : lifecycleAction?.action === 'resume-renewal'
+                  ? 'Resume Auto-Renew'
+                  : lifecycleAction?.action === 'cancel'
+                    ? 'Cancel Contract Immediately'
+                    : `Confirm ${lifecycleAction?.action}`}
             </Button>
           </>
         }
@@ -1811,6 +1614,23 @@ export default function ContractsPage() {
           </div>
         ) : (
           <div className="space-y-3">
+            {lifecycleAction?.action === 'stop-renewal' ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+                <div className="font-semibold">End-of-Cycle Stop (Does NOT cancel current service)</div>
+                <p>
+                  The current paid cycle continues until{' '}
+                  <strong>{lifecycleAction.contract.end_date ? formatIstDateDisplay(lifecycleAction.contract.end_date, { compact: true }) : 'end date'}</strong>.
+                  Any unactivated upcoming renewal and its unallocated advance document will be cancelled automatically.
+                </p>
+                <p className="text-amber-800">To stop cleaning immediately instead, use Cancel contract.</p>
+              </div>
+            ) : null}
+            {lifecycleAction?.action === 'resume-renewal' ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 space-y-1">
+                <div className="font-semibold">Re-enable Automatic Renewal</div>
+                <p>The scheduler will resume generating the next monthly cycle within the configured advance window.</p>
+              </div>
+            ) : null}
             {isDccCancel ? (
               <div className="rounded-xl border border-slate-200 p-3 text-xs space-y-2">
                 <div className="font-semibold">Cancellation impact — {lifecycleAction.contract.customer_name} {lifecycleAction.contract.vehicle_registration_no || ''}</div>
@@ -1863,27 +1683,31 @@ export default function ContractsPage() {
           ) : (
             <>
               {(renewalHistoryQuery.data?.cycles || []).map((cy) => {
-                const ent = (renewalHistoryQuery.data?.entitlementAccounts || []).find((a) => a.contract_id === cy.id);
-                const inv = (renewalHistoryQuery.data?.invoices || []).find((i) => i.contract_id === cy.id);
+                const ents = (renewalHistoryQuery.data?.entitlementAccounts || []).filter((a) => a.contract_id === cy.id);
+                const invs = (renewalHistoryQuery.data?.invoices || []).filter((i) => i.contract_id === cy.id);
+                const isUpcoming = cy.status === 'renewal_pending';
                 return (
                   <div key={cy.id} className="p-3 rounded-xl border border-slate-200 text-xs space-y-1.5">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-slate-900">Cycle #{cy.cycle_number || 1} ({cy.contract_number})</span>
-                      <StatusBadge label={cy.status} tone={statusToneFor(cy.status)} />
+                      <StatusBadge label={isUpcoming ? 'Renewal scheduled' : cy.status} tone={isUpcoming ? 'info' : statusToneFor(cy.status)} />
                     </div>
                     <div className="text-slate-600">
                       {formatIstDateDisplay(cy.start_date, { compact: true })} → {formatIstDateDisplay(cy.end_date, { compact: true })} · Anchor {cy.anniversary_day || '—'}
                     </div>
-                    {ent ? (
-                      <div className="text-slate-700">
-                        Credits: {ent.consumed_qty}/{ent.purchased_qty} used · {ent.remaining_qty} left · {ent.expired_qty} expired ({ent.status})
+                    {ents.length > 0 ? ents.map((ent) => (
+                      <div key={ent.id} className="text-slate-700 tabular-nums">
+                        {ent.entitlement_kind === 'dcc_daily' ? 'Daily cleaning' : ent.entitlement_kind === 'wash_credit' ? 'Foam wash' : ent.entitlement_kind}:{' '}
+                        {ent.consumed_qty}/{ent.purchased_qty} used · {ent.remaining_qty} left · {ent.expired_qty} expired ({ent.status})
                       </div>
+                    )) : isUpcoming ? (
+                      <div className="text-slate-500">Credits activate on {formatIstDateDisplay(cy.start_date, { compact: true })}</div>
                     ) : null}
-                    {inv ? (
-                      <div className="text-slate-700">
-                        Invoice {inv.invoice_number}: {formatCurrency(inv.total_amount)} · Due {formatCurrency(inv.outstanding_balance)} ({inv.status})
+                    {invs.map((inv) => (
+                      <div key={inv.id} className="text-slate-700">
+                        {inv.doc_type === 'advance_receipt' ? 'Advance doc' : 'Invoice'} {inv.invoice_number}: {formatCurrency(inv.total_amount)} · Due {formatCurrency(inv.outstanding_balance)} ({inv.status})
                       </div>
-                    ) : null}
+                    ))}
                   </div>
                 );
               })}

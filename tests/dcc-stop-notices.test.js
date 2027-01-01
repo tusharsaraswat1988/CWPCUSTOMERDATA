@@ -40,7 +40,7 @@ test('real cancellation creates original-position notice; three independent dail
  }finally{await f.pg.close()}});
 test('no warning while auto-renew stopped mid-cycle; actual expiry creates notice, and no acknowledgement still expires after 3 working dates',{skip},async()=>{const f=await setup();try{
  const {db,q,pg,ids:i}=f;const {worker}=await seed(f);
- await pg.exec("ALTER TABLE contracts ADD COLUMN renewal_stopped_at timestamptz,ADD COLUMN renewal_stopped_by text,ADD COLUMN renewal_stop_reason text,ADD COLUMN renewal_stop_source text,ADD COLUMN effective_stop_date date,ADD COLUMN renewed_to_contract_id uuid,ADD COLUMN cycle_number int DEFAULT 1; ALTER TABLE billing_documents ADD COLUMN created_at timestamptz DEFAULT now()");
+ await pg.exec("ALTER TABLE contracts ADD COLUMN IF NOT EXISTS renewal_stopped_at timestamptz,ADD COLUMN IF NOT EXISTS renewal_stopped_by text,ADD COLUMN IF NOT EXISTS renewal_stop_reason text,ADD COLUMN IF NOT EXISTS renewal_stop_source text,ADD COLUMN IF NOT EXISTS effective_stop_date date,ADD COLUMN IF NOT EXISTS renewed_to_contract_id uuid,ADD COLUMN IF NOT EXISTS cycle_number int DEFAULT 1; ALTER TABLE billing_documents ADD COLUMN IF NOT EXISTS created_at timestamptz DEFAULT now()");
  const service=createDccRenewalService({db});
  await service.stopAutoRenewal({contractId:i.c,actor:'qa',reason:'stop renewal',stopSource:'admin'});
  assert.equal((await q('SELECT count(*)::int n FROM dcc_stop_notices')).rows[0].n,0);

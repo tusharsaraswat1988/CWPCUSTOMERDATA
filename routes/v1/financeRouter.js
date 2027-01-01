@@ -948,6 +948,15 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       const bookingDueCount = Number(bookingDueRes.rows[0]?.booking_due_count || 0);
       const totalOutstanding = round2(invoiceOutstandingTotal + bookingDueTotal);
 
+      const openAdvanceDocs = invoices.filter(
+        (i) => String(i.doc_type || '').toLowerCase() === 'advance_receipt'
+          && String(i.document_status || i.status || '').toLowerCase() === 'issued'
+          && Number(i.outstanding_balance || 0) > 0
+      );
+      const advanceRenewalPendingTotal = round2(
+        openAdvanceDocs.reduce((s, i) => s + Number(i.outstanding_balance || 0), 0)
+      );
+
       return sendSuccess(res, {
         customerId,
         confirmedPaymentsTotal,
@@ -956,6 +965,8 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         rejectedPaymentsTotal,
         totalInvoiced,
         invoiceOutstandingTotal,
+        advanceRenewalPendingTotal,
+        advanceRenewalPendingCount: openAdvanceDocs.length,
         bookingDueTotal,
         bookingDueCount,
         totalOutstanding,
@@ -1760,13 +1771,24 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     if (!customer) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
     if (scope.role !== 'customer') assertRecordBuAccess(scope, customer, 'Customer');
 
-    const [invRes, bookRes] = await Promise.all([
+    const [invRes, advRes, bookRes] = await Promise.all([
       db.query(
         `SELECT i.*, i.document_number AS invoice_number, i.document_status AS status, c.contract_number, c.contract_type, c.status AS contract_status
          FROM public.billing_documents i
          LEFT JOIN public.contracts c ON c.id = i.contract_id
          WHERE i.customer_id = $1
            AND i.doc_type IN ('standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note')
+           AND i.document_status = 'issued'
+           AND i.outstanding_balance > 0
+         ORDER BY i.due_date ASC`,
+        [customerId]
+      ),
+      db.query(
+        `SELECT i.*, i.document_number AS invoice_number, i.document_status AS status, c.contract_number, c.contract_type, c.status AS contract_status
+         FROM public.billing_documents i
+         LEFT JOIN public.contracts c ON c.id = i.contract_id
+         WHERE i.customer_id = $1
+           AND i.doc_type = 'advance_receipt'
            AND i.document_status = 'issued'
            AND i.outstanding_balance > 0
          ORDER BY i.due_date ASC`,
@@ -1791,12 +1813,16 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       ),
     ]);
     const canonicalTotal = invRes.rows.reduce((s, r) => s + Number(r.outstanding_balance || 0), 0);
+    const advanceRenewalTotal = advRes.rows.reduce((s, r) => s + Number(r.outstanding_balance || 0), 0);
     const legacyTotal = bookRes.rows.reduce((s, r) => s + Number(r.due_amount || 0), 0);
     return sendSuccess(res, {
       customerId,
       customerName: customer.name,
       canonicalInvoices: invRes.rows,
       canonicalOutstandingTotal: Math.round((canonicalTotal + Number.EPSILON) * 100) / 100,
+      advanceRenewalDocuments: advRes.rows,
+      advanceRenewalPendingTotal: Math.round((advanceRenewalTotal + Number.EPSILON) * 100) / 100,
+      advanceRenewalPendingCount: advRes.rows.length,
       legacyUninvoicedBookings: bookRes.rows,
       legacyBookingDueTotal: Math.round((legacyTotal + Number.EPSILON) * 100) / 100,
       combinedOutstanding: Math.round(((canonicalTotal + legacyTotal) + Number.EPSILON) * 100) / 100,

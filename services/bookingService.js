@@ -1216,8 +1216,10 @@ function computeProRataSettlement({ totalAmount = 0, startDate = null, endDate =
 
 /**
  * Preview cancellation & pro-rata details for a central booking row.
+ * For standalone legacy DCC bookings, also returns the unified settlement preview contract
+ * (matching ContractsPage's DccCancellationModal) while keeping all legacy fields intact.
  */
-async function getBookingCancellationPreview({ bookingId } = {}) {
+async function getBookingCancellationPreview({ bookingId, actorScope = null } = {}) {
   if (!bookingId) throw new Error('Booking ID is required.');
   if (!isNeonActive()) {
     return { success: true, bookingId, daysServed: 0, totalDays: 30, totalAmount: 0, suggestedAmount: 0, perDayRate: 0 };
@@ -1226,19 +1228,63 @@ async function getBookingCancellationPreview({ bookingId } = {}) {
   const booking = await repos.bookings.findById(bookingId);
   if (!booking) throw new Error(`Booking '${bookingId}' not found.`);
 
+  const { createHash } = require('crypto');
+  const settlementSvc = require('./dccCancellationSettlementService');
+
   let daysServed = 0;
+  let completedWashes = 0;
+  let pendingDccJobsCount = 0;
+  let routeStopsCount = 0;
+  let linkedAddons = [];
+  let nonDccConsumables = [];
+  let linkedDocs = [];
+  let confirmedPaid = 0;
+  let contractInfo = null;
+  let isDccPlan = Boolean(!booking.service_id && booking.package_id);
+
   try {
     const startStr = toYmdDate(booking.start_date) || getIstDateStr();
+    const endStr = toYmdDate(booking.end_date) || '2099-12-31';
+
+    if (booking.contract_id) {
+      const cRes = await db.query(
+        `SELECT id, contract_number, contract_type, status FROM public.contracts WHERE id = $1 LIMIT 1`,
+        [booking.contract_id]
+      );
+      contractInfo = cRes.rows[0] || null;
+      if (contractInfo && contractInfo.contract_type === 'dcc') isDccPlan = true;
+    }
+
+    if (booking.frequency === 'daily' || booking.frequency === 'alternate' || String(booking.resolved_category || booking.service_category || '').toLowerCase() === 'dcc') {
+      isDccPlan = true;
+    }
+
     if (booking.vehicle_id) {
       const res = await db.query(
         `SELECT COUNT(DISTINCT job_date)::int AS cnt
          FROM public.dcc_daily_jobs
          WHERE vehicle_id = $1
            AND job_date >= $2::date
+           AND job_date <= $3::date
+           AND (booking_id = $4 OR booking_id IS NULL)
            AND status IN ('completed', 'done', 'cleaned')`,
-        [booking.vehicle_id, startStr]
+        [booking.vehicle_id, startStr, endStr, booking.id]
       );
       daysServed = Number(res.rows[0]?.cnt || 0);
+      const pendRes = await db.query(
+        `SELECT COUNT(*)::int AS cnt FROM public.dcc_daily_jobs
+         WHERE vehicle_id = $1 AND job_date >= $2::date AND status = 'auto_generated'
+           AND actual_staff_id IS NULL AND photo_url IS NULL
+           AND (booking_id = $3 OR booking_id IS NULL)`,
+        [booking.vehicle_id, getIstDateStr(), booking.id]
+      ).catch(() => ({ rows: [{ cnt: 0 }] }));
+      pendingDccJobsCount = Number(pendRes.rows[0]?.cnt || 0);
+      const stopRes = await db.query(
+        `SELECT COUNT(*)::int AS cnt FROM public.route_stops
+         WHERE vehicle_id = $1 AND is_active = TRUE AND (booking_id = $2 OR booking_id IS NULL)`,
+        [booking.vehicle_id, booking.id]
+      ).catch(() => ({ rows: [{ cnt: 0 }] }));
+      routeStopsCount = Number(stopRes.rows[0]?.cnt || 0);
     } else if (booking.customer_id) {
       const res = await db.query(
         `SELECT COUNT(DISTINCT job_date)::int AS cnt
@@ -1250,8 +1296,54 @@ async function getBookingCancellationPreview({ bookingId } = {}) {
       );
       daysServed = Number(res.rows[0]?.cnt || 0);
     }
+
+    const washRes = await db.query(
+      `SELECT COUNT(*)::int AS cnt FROM public.service_jobs
+       WHERE booking_id = $1 AND deleted_at IS NULL AND status IN ('completed', 'verified')`,
+      [booking.id]
+    ).catch(() => ({ rows: [{ cnt: 0 }] }));
+    completedWashes = Number(washRes.rows[0]?.cnt || 0);
+
+    const addonRes = await db.query(
+      `SELECT ba.quantity, a.name AS addon_name FROM public.booking_addons ba
+       LEFT JOIN public.addons a ON a.id = ba.addon_id
+       WHERE ba.booking_id = $1`,
+      [booking.id]
+    ).catch(() => ({ rows: [] }));
+    linkedAddons = addonRes.rows;
+
+    const consRes = await db.query(
+      `SELECT bc.service_category, bc.total_qty, bc.consumed_qty, s.name AS service_name
+       FROM public.booking_consumables bc
+       LEFT JOIN public.services s ON s.id = bc.service_id
+       WHERE bc.booking_id = $1 AND COALESCE(bc.service_category, '') <> 'dcc'`,
+      [booking.id]
+    ).catch(() => ({ rows: [] }));
+    nonDccConsumables = consRes.rows;
+
+    const paidRes = await db.query(
+      `SELECT COALESCE(SUM(pa.allocated_amount), 0)::NUMERIC(12,2) AS confirmed_paid
+       FROM public.payment_allocations pa
+       JOIN public.payments p ON pa.payment_id = p.id
+       WHERE pa.booking_id = $1 AND pa.status = 'active' AND p.verification_status = 'confirmed'`,
+      [booking.id]
+    ).catch(() => ({ rows: [{ confirmed_paid: 0 }] }));
+    confirmedPaid = Math.max(0, Number(paidRes.rows[0]?.confirmed_paid || booking.paid_amount || 0));
+
+    const docsRes = await db.query(
+      `SELECT d.id, d.contract_id, d.booking_id, d.business_unit_id, d.city_id, d.customer_id,
+              d.document_number, d.doc_type, d.document_status, d.settlement_status, d.billing_trigger,
+              d.total_amount, d.allocated_amount, d.credited_amount, d.total_credited_issued,
+              d.external_credit_applied_amount, d.written_off_amount, d.outstanding_balance,
+              d.cgst_amount, d.sgst_amount, d.igst_amount, d.tax_policy_snapshot, d.supplier_gst_registration_id
+       FROM public.billing_documents d
+       WHERE d.booking_id = $1 AND d.document_status = 'issued'
+       ORDER BY d.id`,
+      [booking.id]
+    ).catch(() => ({ rows: [] }));
+    linkedDocs = docsRes.rows;
   } catch (err) {
-    console.warn('getBookingCancellationPreview daysServed lookup failed:', err.message);
+    console.warn('getBookingCancellationPreview lookup failed:', err.message);
   }
 
   const calc = computeProRataSettlement({
@@ -1262,13 +1354,158 @@ async function getBookingCancellationPreview({ bookingId } = {}) {
     daysServed
   });
 
+  const isBundled = linkedAddons.length > 0 || nonDccConsumables.length > 0;
+  const totalBill = Math.max(0, Number(booking.total_amount || 0));
+  const dueAmount = Math.max(0, Number((totalBill - confirmedPaid).toFixed(2)));
+  const pkgQuota = Number(booking.total_count || calc.totalDays || 26);
+
+  const suggestionInfo = settlementSvc.computeSuggestedCharge({
+    originalAmount: totalBill,
+    purchasedQty: pkgQuota > 1 ? pkgQuota : calc.totalDays,
+    usedQty: daysServed,
+    hasTax: linkedDocs.some((d) => Number(d.cgst_amount || 0) + Number(d.sgst_amount || 0) + Number(d.igst_amount || 0) > 0),
+    isBundled,
+    hasAddons: linkedAddons.length > 0,
+    hasPriorCredits: linkedDocs.some((d) => Number(d.total_credited_issued || 0) > 0),
+    hasWriteOff: linkedDocs.some((d) => Number(d.written_off_amount || 0) > 0),
+  });
+
+  const optionPerms = settlementSvc.evaluateBookingSettlementOptions({
+    booking,
+    confirmedPaid,
+    isBundled,
+    suggestedCharge: suggestionInfo.suggestedCharge,
+    actorScope,
+  });
+
+  const includedComponents = [
+    { kind: 'dcc_daily', label: 'Daily Car Cleaning', purchasedQty: pkgQuota > 1 ? pkgQuota : calc.totalDays, consumedQty: daysServed, remainingQty: Math.max(0, (pkgQuota > 1 ? pkgQuota : calc.totalDays) - daysServed) },
+    ...nonDccConsumables.map((c) => ({
+      kind: c.service_category || 'included_service',
+      label: c.service_name || 'Included Service',
+      purchasedQty: Number(c.total_qty || 0),
+      consumedQty: Number(c.consumed_qty || 0),
+      remainingQty: Math.max(0, Number(c.total_qty || 0) - Number(c.consumed_qty || 0)),
+    })),
+    ...linkedAddons.map((a) => ({
+      kind: 'addon',
+      label: a.addon_name || 'Add-on',
+      purchasedQty: Number(a.quantity || 1),
+      consumedQty: null,
+      remainingQty: null,
+    })),
+  ];
+
+  const previewVersion = createHash('sha256')
+    .update(JSON.stringify({
+      bookingId: String(booking.id),
+      status: String(booking.status),
+      totalBill,
+      confirmedPaid,
+      daysServed,
+      completedWashes,
+      docs: linkedDocs.map((d) => ({ id: d.id, status: d.document_status, out: Number(d.outstanding_balance || 0), alloc: Number(d.allocated_amount || 0) })),
+    }))
+    .digest('hex')
+    .slice(0, 24);
+
+  const syntheticDocument = linkedDocs.length > 0 ? null : {
+    id: `booking:${booking.id}`,
+    documentNumber: booking.package_name || booking.service_name || 'Legacy DCC Booking',
+    docType: 'legacy_booking',
+    documentStatus: booking.status === 'cancelled' ? 'cancelled' : 'issued',
+    cycleRole: 'current_cycle',
+    originalAmount: totalBill,
+    netBillable: totalBill,
+    alreadyPaid: confirmedPaid,
+    alreadyCredited: 0,
+    externalCreditApplied: 0,
+    writtenOff: 0,
+    outstandingBalance: dueAmount,
+    hasAllocatedPayment: confirmedPaid > 0,
+    suggestedCharge: suggestionInfo.suggestedCharge,
+    unitRate: suggestionInfo.unitRate,
+    suggestedChargeUnavailableReason: suggestionInfo.suggestedChargeUnavailableReason,
+    includedComponents,
+    isBundled,
+    hasAddons: linkedAddons.length > 0,
+    allowedDecisions: optionPerms.allowedDecisions,
+    restrictedDecisions: optionPerms.restrictedDecisions,
+  };
+
+  const docPreviews = [];
+  for (const d of linkedDocs) {
+    docPreviews.push(await settlementSvc.buildDocumentSettlementPreview(db, {
+      doc: { ...d, cycleRole: 'current_cycle', has_issued_adjustment: false, has_replacement_bill: false },
+      contract: { id: booking.contract_id || booking.id, start_date: booking.start_date, end_date: booking.end_date, cycle_number: 1 },
+      impact: {
+        dccPurchasedQty: pkgQuota > 1 ? pkgQuota : calc.totalDays,
+        dccConsumedQty: daysServed,
+        dccRemainingQty: Math.max(0, (pkgQuota > 1 ? pkgQuota : calc.totalDays) - daysServed),
+        nonDccAccounts: nonDccConsumables.map((c) => ({ entitlement_kind: c.service_category, service_name: c.service_name, purchased_qty: c.total_qty, consumed_qty: c.consumed_qty, remaining_qty: Math.max(0, Number(c.total_qty || 0) - Number(c.consumed_qty || 0)) })),
+        linkedAddons,
+        totalLinkedBookingPaid: confirmedPaid,
+      },
+      actorScope,
+      todayIst: getIstDateStr(),
+    }));
+  }
+
   return {
     success: true,
     bookingId: booking.id,
+    contractId: booking.contract_id || null,
+    contractStatus: contractInfo?.status || null,
+    contractType: contractInfo?.contract_type || null,
+    managedByContract: Boolean(contractInfo && contractInfo.contract_type === 'dcc' && contractInfo.status === 'active'),
     status: booking.status,
     paymentStatus: booking.payment_status,
-    isDcc: Boolean(!booking.service_id && booking.package_id),
-    ...calc
+    isDcc: isDccPlan,
+    paidAmount: confirmedPaid,
+    dueAmount,
+    ...calc,
+    previewVersion,
+    effectiveDate: getIstDateStr(),
+    alreadyCancelled: booking.status === 'cancelled',
+    customer: {
+      id: booking.customer_id,
+      name: booking.customer_name || null,
+      phone: booking.customer_phone || null,
+    },
+    vehicle: {
+      id: booking.vehicle_id,
+      registrationNo: booking.registration_no || null,
+    },
+    packageName: booking.package_name || booking.service_name || 'Daily Car Cleaning',
+    usage: {
+      usedQty: daysServed,
+      dccPurchasedQty: pkgQuota > 1 ? pkgQuota : calc.totalDays,
+      dccConsumedQty: daysServed,
+      dccRemainingQty: Math.max(0, (pkgQuota > 1 ? pkgQuota : calc.totalDays) - daysServed),
+      completedCleanings: daysServed,
+      completedServices: completedWashes,
+      isBundled,
+      hasAddons: linkedAddons.length > 0,
+      includedComponents,
+    },
+    operations: {
+      bookingCount: 1,
+      pendingJobsCount: pendingDccJobsCount,
+      routeStopsCount,
+      independentCoverage: false,
+      upcomingRenewalsCount: 0,
+      upcomingRenewals: [],
+    },
+    financialSummary: {
+      originalBill: totalBill,
+      alreadyPaid: confirmedPaid,
+      alreadyCredited: 0,
+      writtenOff: 0,
+      currentOutstanding: dueAmount,
+    },
+    currentCycleDocuments: docPreviews.length > 0 ? docPreviews : (syntheticDocument ? [syntheticDocument] : []),
+    upcomingRenewalDocuments: [],
+    documents: docPreviews,
   };
 }
 
@@ -1726,7 +1963,29 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
 
   const reason = String(opts.reason || opts.cancellationReason || 'Cancelled by admin').trim();
   const remarks = String(opts.remarks || opts.cancellationRemarks || '').trim();
-  const settlementMode = String(opts.settlementMode || 'keep').trim().toLowerCase();
+  const actorScope = opts.actorScope || null;
+  const previewVersion = opts.previewVersion || null;
+  const idempotencyKey = opts.idempotencyKey || null;
+  const settlementSvc = require('./dccCancellationSettlementService');
+
+  // Map unified decision -> legacy settlementMode when caller passes decision/settlements
+  const primarySel = Array.isArray(opts.settlements) && opts.settlements.length > 0 ? opts.settlements[0] : null;
+  const explicitDecision = opts.decision || primarySel?.decision || null;
+  let settlementMode = String(opts.settlementMode || 'keep').trim().toLowerCase();
+  let effectiveFinalCharge = opts.finalCharge !== undefined ? opts.finalCharge : primarySel?.finalCharge;
+  if (explicitDecision) {
+    if (explicitDecision === 'cancel_full') {
+      settlementMode = 'waive';
+      effectiveFinalCharge = 0;
+    } else if (explicitDecision === 'charge_used' || explicitDecision === 'custom_amount') {
+      settlementMode = 'prorata_pending';
+    } else if (explicitDecision === 'keep_bill' || explicitDecision === 'defer_review') {
+      settlementMode = 'keep';
+    } else {
+      throw Object.assign(new Error(`Invalid settlement decision '${explicitDecision}'.`), { statusCode: 400, code: 'INVALID_SETTLEMENT_DECISION' });
+    }
+  }
+
   const validModes = ['keep', 'waive', 'prorata_paid', 'prorata_pending', 'payment_denied'];
   if (!validModes.includes(settlementMode)) {
     throw new Error(`Invalid settlementMode '${settlementMode}'.`);
@@ -1766,31 +2025,108 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
     );
     const confirmedPaid = Math.max(0, Number(paidRes.rows[0]?.confirmed_paid || 0));
 
+    // Enforce Finance permission when reducing/waiving charges via unified decision API
+    if (explicitDecision && ['cancel_full', 'charge_used', 'custom_amount'].includes(explicitDecision) && actorScope) {
+      const permCheck = settlementSvc.evaluateBookingSettlementOptions({
+        booking: existing,
+        confirmedPaid,
+        isBundled: false,
+        suggestedCharge: 0,
+        actorScope,
+      });
+      if (!permCheck.canWaiveOrAdjust) {
+        throw Object.assign(
+          new Error('Finance permission is required to waive or adjust this booking bill.'),
+          { statusCode: 403, code: 'FINANCE_PERMISSION_DENIED' }
+        );
+      }
+    }
+
+    // Check optimistic concurrency previewVersion when supplied
+    if (previewVersion) {
+      const liveDocsRes = await client.query(
+        `SELECT id, document_status, outstanding_balance, allocated_amount FROM public.billing_documents WHERE booking_id = $1 AND document_status = 'issued' ORDER BY id`,
+        [bookingId]
+      ).catch(() => ({ rows: [] }));
+      const startStr = toYmdDate(existing.start_date) || istToday;
+      const endStr = toYmdDate(existing.end_date) || '2099-12-31';
+      const servedRes = existing.vehicle_id
+        ? await client.query(
+            `SELECT COUNT(DISTINCT job_date)::int AS cnt FROM public.dcc_daily_jobs
+             WHERE vehicle_id = $1 AND job_date >= $2::date AND job_date <= $3::date
+               AND (booking_id = $4 OR booking_id IS NULL) AND status IN ('completed','done','cleaned')`,
+            [existing.vehicle_id, startStr, endStr, bookingId]
+          ).catch(() => ({ rows: [{ cnt: 0 }] }))
+        : { rows: [{ cnt: 0 }] };
+      const washRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM public.service_jobs WHERE booking_id = $1 AND deleted_at IS NULL AND status IN ('completed','verified')`,
+        [bookingId]
+      ).catch(() => ({ rows: [{ cnt: 0 }] }));
+      const liveHash = require('crypto').createHash('sha256')
+        .update(JSON.stringify({
+          bookingId: String(existing.id),
+          status: String(existing.status),
+          totalBill: Math.max(0, Number(existing.total_amount || 0)),
+          confirmedPaid,
+          daysServed: Number(servedRes.rows[0]?.cnt || 0),
+          completedWashes: Number(washRes.rows[0]?.cnt || 0),
+          docs: liveDocsRes.rows.map((d) => ({ id: d.id, status: d.document_status, out: Number(d.outstanding_balance || 0), alloc: Number(d.allocated_amount || 0) })),
+        }))
+        .digest('hex')
+        .slice(0, 24);
+      if (String(liveHash) !== String(previewVersion)) {
+        throw Object.assign(
+          new Error('Booking usage or payment status changed since preview. Review the updated summary before confirming.'),
+          { statusCode: 409, code: 'CANCELLATION_PREVIEW_STALE' }
+        );
+      }
+    }
+
     const origAmount = Math.max(0, Number(existing.total_amount) || 0);
-    const hasSettledAmount = opts.settledAmount !== undefined && opts.settledAmount !== null && opts.settledAmount !== '';
-    const parsedSettled = hasSettledAmount ? Math.max(0, Number(opts.settledAmount)) : origAmount;
-    if (hasSettledAmount && !Number.isFinite(parsedSettled)) {
-      throw new Error('settledAmount must be a valid non-negative number.');
+    const rawSettledInput = effectiveFinalCharge !== undefined ? effectiveFinalCharge : opts.settledAmount;
+    const hasSettledAmount = rawSettledInput !== undefined && rawSettledInput !== null && rawSettledInput !== '';
+    const parsedSettled = hasSettledAmount ? Number(rawSettledInput) : origAmount;
+    if (hasSettledAmount && (!Number.isFinite(parsedSettled) || parsedSettled < 0)) {
+      throw Object.assign(new Error('Final charge must be a valid non-negative number.'), { statusCode: 400, code: 'INVALID_FINAL_CHARGE' });
+    }
+    if (explicitDecision === 'custom_amount' && parsedSettled > origAmount + 0.001) {
+      throw Object.assign(
+        new Error(`Final charge (₹${parsedSettled.toFixed(2)}) cannot exceed the original bill (₹${origAmount.toFixed(2)}).`),
+        { statusCode: 400, code: 'FINAL_CHARGE_EXCEEDS_BILL' }
+      );
     }
 
     let nextTotalAmount = origAmount;
     let settlementTag = '';
+    let deferredFinanceReview = explicitDecision === 'defer_review';
 
     if (settlementMode === 'waive') {
       // Waive remaining unpaid dues; never reduce total below already-confirmed payments
-      nextTotalAmount = confirmedPaid;
-      settlementTag = confirmedPaid > 0
-        ? `[Remaining Due Waived; Confirmed Paid: ₹${confirmedPaid}]`
-        : '[Waived / No Charge]';
+      if (explicitDecision === 'cancel_full' && confirmedPaid > 0) {
+        deferredFinanceReview = true;
+        nextTotalAmount = confirmedPaid;
+        settlementTag = `[Remaining Due Waived; Confirmed Paid: ₹${confirmedPaid} — Excess Finance Review Required]`;
+      } else {
+        nextTotalAmount = confirmedPaid;
+        settlementTag = confirmedPaid > 0
+          ? `[Remaining Due Waived; Confirmed Paid: ₹${confirmedPaid}]`
+          : '[Waived / No Charge]';
+      }
     } else if (settlementMode === 'prorata_paid') {
       if (parsedSettled < confirmedPaid - 0.001) {
-        throw new Error(`Settled amount (₹${parsedSettled}) cannot be less than already-confirmed payments (₹${confirmedPaid}). Reverse excess allocation first.`);
+        throw Object.assign(
+          new Error(`Final charge (₹${parsedSettled.toFixed(2)}) is less than already received payment (₹${confirmedPaid.toFixed(2)}). Send to Finance for allocation reversal / refund review — payments are never reversed automatically.`),
+          { statusCode: 409, code: 'ALLOCATION_RESOLUTION_REQUIRED' }
+        );
       }
       nextTotalAmount = parsedSettled;
       settlementTag = `[Settled Pro-Rata: ₹${parsedSettled}]`;
     } else if (settlementMode === 'prorata_pending') {
       if (parsedSettled < confirmedPaid - 0.001) {
-        throw new Error(`Settled amount (₹${parsedSettled}) cannot be less than already-confirmed payments (₹${confirmedPaid}).`);
+        throw Object.assign(
+          new Error(`Final charge (₹${parsedSettled.toFixed(2)}) is less than already received payment (₹${confirmedPaid.toFixed(2)}). Send to Finance for allocation reversal / refund review — payments are never reversed automatically.`),
+          { statusCode: 409, code: 'ALLOCATION_RESOLUTION_REQUIRED' }
+        );
       }
       nextTotalAmount = parsedSettled;
       settlementTag = `[Pro-Rata Pending: ₹${parsedSettled}]`;
@@ -1800,6 +2136,8 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
       }
       nextTotalAmount = parsedSettled;
       settlementTag = `[PAYMENT DENIED: ₹${parsedSettled} unpaid]`;
+    } else if (deferredFinanceReview) {
+      settlementTag = '[DEFERRED FINANCE REVIEW]';
     }
 
     const noteParts = [`[CANCELLED | ${reason}]`];
@@ -1936,9 +2274,14 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
       cancelledDccDailyJobs: dealloc.cancelledDccDailyJobs,
       removedRouteStops: dealloc.removedRouteStops,
       settlementMode,
+      decision: explicitDecision || null,
+      deferredFinanceReview,
       settledAmount: nextTotalAmount,
       paymentStatus: finalPaymentStatus,
-      message: 'Booking cancelled and settled cleanly.'
+      idempotencyKey: idempotencyKey || null,
+      message: deferredFinanceReview
+        ? 'Service stopped. Billing marked for Finance review.'
+        : 'Booking cancelled and settled cleanly.'
     };
   });
 }

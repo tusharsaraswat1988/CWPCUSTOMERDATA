@@ -75,7 +75,7 @@ export function Dialog({ open, onClose, title, subtitle, size = 'md', children, 
       </div>
       <div
         style={{ padding: 'var(--cwp-d-modal-body-py) var(--cwp-d-modal-body-px)' }}
-        className="max-h-[75dvh] sm:max-h-[78vh] overflow-y-auto overscroll-contain"
+        className="max-h-[65dvh] sm:max-h-[76vh] overflow-y-auto overscroll-contain"
       >
         {children}
       </div>

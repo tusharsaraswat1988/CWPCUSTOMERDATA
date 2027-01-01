@@ -1070,7 +1070,7 @@ export default function JobsPage() {
         ) : (
           <div className="space-y-3">
             {routeRows.map((job, idx) => {
-              if(job.isStopNotice)return <StoppedDccNoticeCard key={'stop-'+job.id} notice={job} isOnline={isOnline} onAcknowledged={refetch} />;
+              if (job.isStopNotice) return <div key={'stop-' + job.id}><StoppedDccNoticeCard notice={job} isOnline={isOnline} onAcknowledged={refetch} /></div>;
               const vehKey = String(job.vehicleId || job.id || idx);
               const queued = queueByVehicle.get(vehKey);
               const syncConflict = queued?.syncStatus === 'sync_conflict';

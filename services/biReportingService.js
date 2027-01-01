@@ -1242,7 +1242,22 @@ async function financialSummaryReport(client, { businessUnitId, args = {}, now =
       COALESCE(SUM(bd.outstanding_balance) FILTER (WHERE bd.due_date = $2::date), 0)::numeric AS due_today_amount
     FROM public.billing_documents bd
     WHERE bd.business_unit_id = $1
-      AND bd.doc_type IN ('tax_invoice', 'standard_service_bill')
+      AND bd.doc_type IN ('tax_invoice', 'standard_service_bill', 'bill_of_supply', 'debit_note')
+      AND bd.document_status = 'issued'
+      AND bd.outstanding_balance > 0
+      ${customerId ? 'AND bd.customer_id = $3::uuid' : ''}
+  `, customerId ? [businessUnitId, today, customerId] : [businessUnitId, today]);
+
+  const advOpenRes = await client.query(`
+    SELECT
+      COUNT(*)::int AS advance_doc_count,
+      COALESCE(SUM(bd.outstanding_balance), 0)::numeric AS advance_pending_total,
+      COALESCE(SUM(bd.outstanding_balance) FILTER (WHERE bd.due_date > $2::date), 0)::numeric AS advance_upcoming_total,
+      COALESCE(SUM(bd.outstanding_balance) FILTER (WHERE bd.due_date = $2::date), 0)::numeric AS advance_due_today_total,
+      COALESCE(SUM(bd.outstanding_balance) FILTER (WHERE bd.due_date < $2::date), 0)::numeric AS advance_overdue_total
+    FROM public.billing_documents bd
+    WHERE bd.business_unit_id = $1
+      AND bd.doc_type = 'advance_receipt'
       AND bd.document_status = 'issued'
       AND bd.outstanding_balance > 0
       ${customerId ? 'AND bd.customer_id = $3::uuid' : ''}
@@ -1253,6 +1268,7 @@ async function financialSummaryReport(client, { businessUnitId, args = {}, now =
   const cr = creditsRes.rows[0] || {};
   const rf = refundsRes.rows[0] || {};
   const dues = openDuesRes.rows[0] || {};
+  const advDues = advOpenRes.rows[0] || {};
 
   return buildReportEnvelope({
     reportType: 'financial_summary',
@@ -1278,10 +1294,16 @@ async function financialSummaryReport(client, { businessUnitId, args = {}, now =
       currentDueTodayBalance: roundMoney(dues.due_today_amount),
       openInvoiceCount: dues.open_invoice_count ?? 0,
       overdueInvoiceCount: dues.overdue_invoice_count ?? 0,
+      advanceRenewalPendingTotal: roundMoney(advDues.advance_pending_total),
+      advanceRenewalPendingCount: advDues.advance_doc_count ?? 0,
+      advanceRenewalUpcomingTotal: roundMoney(advDues.advance_upcoming_total),
+      advanceRenewalDueTodayTotal: roundMoney(advDues.advance_due_today_total),
+      advanceRenewalOverdueTotal: roundMoney(advDues.advance_overdue_total),
       definitions: {
         verifiedCollectedAmount: 'Sum of payments in v_payments_effective with verification_status = confirmed in the IST effective_payment_date window.',
         pendingVerificationAmount: 'Manually recorded payments awaiting independent verification — excluded from verifiedCollectedAmount.',
-        currentOpenInvoiceBalance: 'Point-in-time outstanding balance across issued invoices/bills (not restricted to the period issue window).'
+        currentOpenInvoiceBalance: 'Point-in-time outstanding balance across issued receivable invoices/bills (tax_invoice, standard_service_bill, bill_of_supply, debit_note).',
+        advanceRenewalPendingTotal: 'Issued non-GST advance renewal documents (advance_receipt) with open balance; reported separately from posted AR invoices.'
       }
     },
     breakdowns: {
@@ -1327,7 +1349,7 @@ async function outstandingPaymentsReport(client, { businessUnitId, args = {}, no
     FROM public.billing_documents bd
     JOIN public.customers c ON c.id = bd.customer_id
     WHERE bd.business_unit_id = $1
-      AND bd.doc_type IN ('tax_invoice', 'standard_service_bill')
+      AND bd.doc_type IN ('tax_invoice', 'standard_service_bill', 'bill_of_supply', 'debit_note')
       AND bd.document_status = 'issued'
       AND bd.outstanding_balance > 0
       ${filter === 'overdue' ? 'AND bd.due_date < $2::date' : ''}
@@ -1367,12 +1389,27 @@ async function outstandingPaymentsReport(client, { businessUnitId, args = {}, no
       COALESCE(SUM(bd.outstanding_balance) FILTER (WHERE bd.due_date > $2::date), 0)::numeric AS upcoming_total
     FROM public.billing_documents bd
     WHERE bd.business_unit_id = $1
-      AND bd.doc_type IN ('tax_invoice', 'standard_service_bill')
+      AND bd.doc_type IN ('tax_invoice', 'standard_service_bill', 'bill_of_supply', 'debit_note')
+      AND bd.document_status = 'issued'
+      AND bd.outstanding_balance > 0
+  `, [businessUnitId, today]);
+
+  const advanceTotalsRes = await client.query(`
+    SELECT
+      COUNT(*)::int AS advance_doc_count,
+      COALESCE(SUM(bd.outstanding_balance), 0)::numeric AS advance_pending_total,
+      COALESCE(SUM(bd.outstanding_balance) FILTER (WHERE bd.due_date > $2::date), 0)::numeric AS advance_upcoming_total,
+      COALESCE(SUM(bd.outstanding_balance) FILTER (WHERE bd.due_date = $2::date), 0)::numeric AS advance_due_today_total,
+      COALESCE(SUM(bd.outstanding_balance) FILTER (WHERE bd.due_date < $2::date), 0)::numeric AS advance_overdue_total
+    FROM public.billing_documents bd
+    WHERE bd.business_unit_id = $1
+      AND bd.doc_type = 'advance_receipt'
       AND bd.document_status = 'issued'
       AND bd.outstanding_balance > 0
   `, [businessUnitId, today]);
 
   const t = totalsRes.rows[0] || {};
+  const at = advanceTotalsRes.rows[0] || {};
   return buildReportEnvelope({
     reportType: 'outstanding_payments',
     reportingPeriod: { period: 'as_of', from: today, to: today, timezone: BUSINESS_TIMEZONE },
@@ -1383,6 +1420,11 @@ async function outstandingPaymentsReport(client, { businessUnitId, args = {}, no
       overdueInvoicesCount: t.overdue_count ?? 0,
       dueTodayTotal: roundMoney(t.due_today_total),
       upcomingTotal: roundMoney(t.upcoming_total),
+      advanceRenewalPendingTotal: roundMoney(at.advance_pending_total),
+      advanceRenewalPendingCount: at.advance_doc_count ?? 0,
+      advanceRenewalUpcomingTotal: roundMoney(at.advance_upcoming_total),
+      advanceRenewalDueTodayTotal: roundMoney(at.advance_due_today_total),
+      advanceRenewalOverdueTotal: roundMoney(at.advance_overdue_total),
       awaitingVerificationCount: unverifiedPayments.rows.length,
       awaitingVerificationAmount: roundMoney(unverifiedPayments.rows.reduce((s, r) => s + toFiniteNumber(r.amount), 0))
     },
@@ -1505,8 +1547,13 @@ async function customer360Report(client, { businessUnitId, args = {}, now = new 
   const refunds = await client.query(`SELECT id, refund_number, amount, status, refund_mode, reason, created_at FROM public.refund_requests WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid ORDER BY created_at DESC LIMIT 20`, [customerId, businessUnitId]);
   const exceptions = await client.query(`SELECT id, target_type, evidence_type, verification_status, geofence_result, gps_distance_meters, duplicate_of_evidence_id, server_received_at FROM public.service_evidence_records WHERE customer_id = $1::uuid AND business_unit_id = $2::uuid AND (geofence_result IN ('outside','out_of_range') OR duplicate_of_evidence_id IS NOT NULL OR verification_status IN ('flagged','rejected')) ORDER BY server_received_at DESC LIMIT 20`, [customerId, businessUnitId]);
 
+  const todayIst = istDate(now);
   const totalPaidVerified = roundMoney(payments.rows.filter((p) => p.verification_status === 'confirmed').reduce((s, p) => s + toFiniteNumber(p.amount), 0));
-  const totalOutstandingInvoices = roundMoney(invoices.rows.filter((i) => ['tax_invoice', 'standard_service_bill'].includes(i.doc_type) && i.document_status === 'issued').reduce((s, i) => s + toFiniteNumber(i.outstanding_balance), 0));
+  const totalOutstandingInvoices = roundMoney(invoices.rows.filter((i) => ['tax_invoice', 'standard_service_bill', 'bill_of_supply', 'debit_note'].includes(i.doc_type) && i.document_status === 'issued').reduce((s, i) => s + toFiniteNumber(i.outstanding_balance), 0));
+  const openAdvanceDocs = invoices.rows.filter((i) => i.doc_type === 'advance_receipt' && i.document_status === 'issued' && toFiniteNumber(i.outstanding_balance) > 0);
+  const advanceRenewalPendingTotal = roundMoney(openAdvanceDocs.reduce((s, i) => s + toFiniteNumber(i.outstanding_balance), 0));
+  const advanceRenewalUpcomingTotal = roundMoney(openAdvanceDocs.filter((i) => i.due_date && String(i.due_date).slice(0, 10) > todayIst).reduce((s, i) => s + toFiniteNumber(i.outstanding_balance), 0));
+  const advanceRenewalOverdueTotal = roundMoney(openAdvanceDocs.filter((i) => i.due_date && String(i.due_date).slice(0, 10) < todayIst).reduce((s, i) => s + toFiniteNumber(i.outstanding_balance), 0));
   const availableCredit = roundMoney(credits.rows.reduce((s, c) => s + toFiniteNumber(c.remaining_unapplied_credit), 0));
 
   return buildReportEnvelope({
@@ -1517,13 +1564,21 @@ async function customer360Report(client, { businessUnitId, args = {}, now = new 
       vehicleCount: vehicles.rows.length,
       solarSiteCount: solarSites.rows.length,
       activeContracts: contracts.rows.filter((c) => c.status === 'active').length,
+      upcomingRenewalContracts: contracts.rows.filter((c) => c.status === 'renewal_pending').length,
       activeEntitlements: entitlements.rows.filter((e) => e.status === 'active').length,
       totalPaidVerified,
       totalOutstandingInvoices,
+      advanceRenewalPendingTotal,
+      advanceRenewalPendingCount: openAdvanceDocs.length,
+      advanceRenewalUpcomingTotal,
+      advanceRenewalOverdueTotal,
       availableCredit,
       recentDccCycles: dccHistory.rows.length,
       recentServiceJobs: serviceHistory.rows.length,
-      recentExceptions: exceptions.rows.length
+      recentExceptions: exceptions.rows.length,
+      financialClassificationNote: openAdvanceDocs.length > 0
+        ? 'Open advance_receipt renewal documents are tracked separately from posted AR invoices (totalOutstandingInvoices) because settlement_status is not_applicable on advance_receipt documents.'
+        : null
     },
     breakdowns: {
       addresses: addresses.rows,

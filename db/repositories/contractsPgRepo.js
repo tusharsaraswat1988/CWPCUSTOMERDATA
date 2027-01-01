@@ -13,6 +13,7 @@
 const defaultDb = require('../index');
 const { withTransaction, createPersistenceUnavailableError } = require('./catalogueEntitlementsPgRepo');
 const cycleCalendar = require('../../services/cycleCalendarService');
+const dccLifecycleDomain = require('../../services/dccLifecycleDomainService');
 const { DCC_BOOKING } = require('../../services/dccCancellationImpactService');
 
 const ALLOWED_CONTRACT_TRANSITIONS = Object.freeze({
@@ -935,19 +936,29 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
              cust.customer_code AS customer_code,
              v.registration_no AS vehicle_registration_no,
              v.seater_type AS vehicle_seater_type,
+             v.car_make AS vehicle_make,
+             v.car_model AS vehicle_model,
              pkg.name AS package_name,
+             st.name AS assigned_staff_name,
              ea.id AS entitlement_account_id,
              ea.purchased_qty AS entitlement_purchased_qty,
              ea.consumed_qty AS entitlement_consumed_qty,
              ea.remaining_qty AS entitlement_remaining_qty,
              ea.expired_qty AS entitlement_expired_qty,
              ea.status AS entitlement_status,
+             wea.purchased_qty AS wash_entitlement_purchased_qty,
+             wea.consumed_qty AS wash_entitlement_consumed_qty,
+             wea.remaining_qty AS wash_entitlement_remaining_qty,
+             wea.status AS wash_entitlement_status,
              inv.id AS latest_invoice_id,
              inv.invoice_number AS latest_invoice_number,
+             inv.doc_type AS latest_invoice_doc_type,
+             inv.settlement_status AS latest_invoice_settlement_status,
              inv.total_amount AS latest_invoice_total,
              inv.outstanding_balance AS latest_invoice_outstanding,
              inv.allocated_amount AS latest_invoice_allocated,
              inv.due_date AS latest_invoice_due_date,
+             inv.issue_date AS latest_invoice_issue_date,
              inv.status AS latest_invoice_status,
              rr.id AS latest_renewal_run_id,
              rr.status AS latest_renewal_run_status,
@@ -957,15 +968,23 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
       LEFT JOIN public.customers cust ON cust.id = c.customer_id
       LEFT JOIN public.vehicles v ON v.id = c.asset_id
       LEFT JOIN public.packages pkg ON pkg.id = c.package_id
+      LEFT JOIN public.staff st ON st.id = c.assigned_staff_id
       LEFT JOIN LATERAL (
         SELECT id, purchased_qty, consumed_qty, remaining_qty, expired_qty, status
         FROM public.entitlement_accounts
         WHERE contract_id = c.id
-        ORDER BY cycle_number DESC, created_at DESC
+        ORDER BY CASE WHEN entitlement_kind = 'dcc_daily' THEN 0 ELSE 1 END, cycle_number DESC, created_at DESC
         LIMIT 1
       ) ea ON TRUE
       LEFT JOIN LATERAL (
-        SELECT id, document_number AS invoice_number, total_amount, outstanding_balance, allocated_amount, due_date, document_status AS status
+        SELECT purchased_qty, consumed_qty, remaining_qty, status
+        FROM public.entitlement_accounts
+        WHERE contract_id = c.id AND entitlement_kind = 'wash_credit'
+        ORDER BY cycle_number DESC, created_at DESC
+        LIMIT 1
+      ) wea ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT id, document_number AS invoice_number, doc_type, settlement_status, total_amount, outstanding_balance, allocated_amount, due_date, issue_date, document_status AS status
         FROM public.billing_documents
         WHERE contract_id = c.id AND document_status <> 'cancelled'
         ORDER BY created_at DESC
@@ -1017,6 +1036,169 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     };
   }
 
+  async function listDccLifecycleSeries({
+    businessUnitId = null,
+    businessUnitIds = null,
+    cityId = null,
+    cityIds = null,
+    search = null,
+    status = null,
+    autoRenew = null,
+    staffId = null,
+    renewalDateFrom = null,
+    renewalDateTo = null,
+    includeHistorical = true,
+    todayIst = cycleCalendar.toIstDateStr(),
+  } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+
+    const params = [];
+    const where = [`c.contract_type = 'dcc'`];
+    if (businessUnitId) {
+      params.push(businessUnitId);
+      where.push(`c.business_unit_id = $${params.length}`);
+    } else if (Array.isArray(businessUnitIds) && businessUnitIds.length > 0) {
+      params.push(businessUnitIds);
+      where.push(`c.business_unit_id = ANY($${params.length}::uuid[])`);
+    }
+    if (cityId) {
+      params.push(cityId);
+      where.push(`c.city_id = $${params.length}`);
+    } else if (Array.isArray(cityIds) && cityIds.length > 0) {
+      params.push(cityIds);
+      where.push(`(c.city_id IS NULL OR c.city_id = ANY($${params.length}::uuid[]))`);
+    }
+
+    const contractsRes = await runner.query(
+      `SELECT c.*,
+              cust.name AS customer_name,
+              cust.phone AS customer_phone,
+              cust.alt_phone AS customer_alt_phone,
+              cust.customer_code AS customer_code,
+              v.registration_no AS vehicle_registration_no,
+              v.car_make AS vehicle_make,
+              v.car_model AS vehicle_model,
+              v.seater_type AS vehicle_seater_type,
+              pkg.name AS package_name,
+              st.name AS assigned_staff_name
+       FROM public.contracts c
+       LEFT JOIN public.customers cust ON cust.id = c.customer_id
+       LEFT JOIN public.vehicles v ON v.id = c.asset_id
+       LEFT JOIN public.packages pkg ON pkg.id = c.package_id
+       LEFT JOIN public.staff st ON st.id = c.assigned_staff_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY c.cycle_number ASC, c.start_date ASC, c.created_at ASC
+       LIMIT 2000`,
+      params
+    );
+
+    const contractRows = contractsRes.rows;
+    if (contractRows.length === 0) {
+      return { series: [], summary: dccLifecycleDomain.buildSeriesGroups({ todayIst }).summary };
+    }
+    const ids = contractRows.map((c) => c.id);
+
+    const [entRes, docRes, runRes] = await Promise.all([
+      runner.query(
+        `SELECT * FROM public.entitlement_accounts
+         WHERE contract_id = ANY($1::uuid[])
+         ORDER BY CASE WHEN entitlement_kind = 'dcc_daily' THEN 0 WHEN entitlement_kind = 'wash_credit' THEN 1 ELSE 2 END,
+                  cycle_number ASC, created_at ASC`,
+        [ids]
+      ),
+      runner.query(
+        `SELECT id, contract_id, document_number, document_number AS invoice_number, doc_type,
+                document_status, document_status AS status, settlement_status,
+                total_amount, allocated_amount, credited_amount, written_off_amount,
+                outstanding_balance, issue_date, due_date, cycle_number,
+                billing_cycle_start, billing_cycle_end, created_at
+         FROM public.billing_documents
+         WHERE contract_id = ANY($1::uuid[])
+         ORDER BY cycle_number ASC NULLS LAST, created_at DESC`,
+        [ids]
+      ),
+      runner.query(
+        `SELECT r.*,
+                inv.document_number AS invoice_number,
+                inv.doc_type AS invoice_doc_type,
+                inv.settlement_status AS invoice_settlement_status,
+                inv.total_amount AS invoice_total_amount,
+                inv.outstanding_balance AS invoice_outstanding_balance,
+                inv.due_date AS invoice_due_date,
+                inv.document_status AS invoice_status,
+                ch.status AS child_contract_status
+         FROM public.contract_renewal_runs r
+         LEFT JOIN public.billing_documents inv ON inv.id = r.invoice_id
+         LEFT JOIN public.contracts ch ON ch.id = r.child_contract_id
+         WHERE r.parent_contract_id = ANY($1::uuid[]) OR r.child_contract_id = ANY($1::uuid[])
+         ORDER BY r.cycle_number DESC, r.created_at DESC`,
+        [ids]
+      ),
+    ]);
+
+    const built = dccLifecycleDomain.buildSeriesGroups({
+      contracts: contractRows,
+      entitlementAccounts: entRes.rows,
+      billingDocuments: docRes.rows,
+      renewalRuns: runRes.rows,
+      todayIst,
+    });
+
+    // Apply presentation filters AFTER grouping so summary counts remain series-accurate
+    const rawSearch = String(search || '').trim().toLowerCase();
+    const compactSearch = rawSearch.replace(/[\s-]+/g, '');
+    const digitsOnly = rawSearch.replace(/\D/g, '');
+    const normPhone = digitsOnly.length === 12 && digitsOnly.startsWith('91')
+      ? digitsOnly.slice(2)
+      : digitsOnly.length === 11 && digitsOnly.startsWith('0')
+        ? digitsOnly.slice(1)
+        : digitsOnly;
+    const isPhoneQuery = normPhone.length >= 3 && !/[a-z]/i.test(rawSearch);
+
+    const filtered = built.series.filter((s) => {
+      if (!includeHistorical && !status && ['expired', 'cancelled', 'terminated'].includes(s.displayStatus)) {
+        return false;
+      }
+      if (status && status !== 'all') {
+        if (status === 'upcoming' && !s.upcomingCycle) return false;
+        else if (status === 'due_today' && !s.flags.isActivationDueToday) return false;
+        else if (status === 'entitlement_error' && !s.flags.isEntitlementError) return false;
+        else if (status === 'renewal_failed' && !s.flags.isRenewalFailed) return false;
+        else if (status === 'ending' && !s.flags.isEnding) return false;
+        else if (!['upcoming', 'due_today', 'entitlement_error', 'renewal_failed', 'ending'].includes(status) && s.displayStatus !== status) return false;
+      }
+      if (autoRenew === 'enabled' && !s.autoRenew) return false;
+      if (autoRenew === 'disabled' && s.autoRenew) return false;
+      if (staffId && String(s.assignedStaffId || '') !== String(staffId)) return false;
+      if (renewalDateFrom && (!s.upcomingCycle || cycleCalendar.toIstDateStr(s.upcomingCycle.start_date) < renewalDateFrom)) return false;
+      if (renewalDateTo && (!s.upcomingCycle || cycleCalendar.toIstDateStr(s.upcomingCycle.start_date) > renewalDateTo)) return false;
+      if (rawSearch) {
+        const hay = [
+          s.customerName,
+          s.customerPhone,
+          s.customerAltPhone,
+          s.customerCode,
+          s.vehicleRegistrationNo,
+          s.vehicleMake,
+          s.vehicleModel,
+          s.packageName,
+          s.assignedStaffName,
+          ...s.cycles.map((cy) => cy.contract_number),
+          ...(s.currentCycle?.billingDocument ? [s.currentCycle.billingDocument.document_number] : []),
+          ...(s.upcomingCycle?.billingDocument ? [s.upcomingCycle.billingDocument.document_number] : []),
+        ].filter(Boolean).join(' ').toLowerCase();
+        const matchText = hay.includes(rawSearch)
+          || (compactSearch.length >= 2 && hay.replace(/[\s-]+/g, '').includes(compactSearch))
+          || (isPhoneQuery && [s.customerPhone, s.customerAltPhone].some((p) => String(p || '').replace(/\D/g, '').includes(normPhone)));
+        if (!matchText) return false;
+      }
+      return true;
+    });
+
+    return { series: filtered, summary: built.summary };
+  }
+
   return {
     checkReadiness,
     assertReady,
@@ -1034,6 +1216,7 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     reconcileContractEntitlements,
     listContracts,
     listContractsPaginated,
+    listDccLifecycleSeries,
   };
 }
 

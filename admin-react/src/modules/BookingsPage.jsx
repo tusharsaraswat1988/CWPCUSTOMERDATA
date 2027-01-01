@@ -41,6 +41,7 @@ import {
   DrillDownScopeBanner,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
+import DccCancellationModal from '../components/DccCancellationModal';
 import { EntitlementHistoryModal } from '../components/EntitlementHistoryModal';
 import { EntitlementAssignDialog } from '../components/EntitlementAssignDialog';
 import { JobBookingAssignmentDialog } from '../components/JobBookingAssignmentDialog';
@@ -228,6 +229,14 @@ export default function BookingsPage() {
   const [editError, setEditError] = useState(null);
   const [cancelBookingTarget, setCancelBookingTarget] = useState(null);
   const [cancelForm, setCancelForm] = useState({ reason: '', remarks: '', settlementMode: 'keep', settledAmount: '' });
+  const [bookingCancelStaleConflict, setBookingCancelStaleConflict] = useState('');
+  const isDccBookingCancel = Boolean(
+    cancelBookingTarget && (
+      getBookingCategory(cancelBookingTarget) === 'dcc'
+      || cancelBookingTarget.frequency === 'daily'
+      || cancelBookingTarget.frequency === 'alternate'
+    )
+  );
   const [scheduleJobTarget, setScheduleJobTarget] = useState(null);
   const [scheduleJobForm, setScheduleJobForm] = useState({
     scheduledDate: formatIstDate(),
@@ -662,15 +671,38 @@ export default function BookingsPage() {
   const cancelBookingMutation = useMutation({
     mutationFn: (body) =>
       restRequest(`/api/v1/bookings/${encodeURIComponent(body.bookingId || body.id)}/cancel-and-settle`, { method: 'POST', body }),
-    onSuccess: () => {
-      toast.success('Cancelled and settled.');
+    onSuccess: (res) => {
+      if (res?.deferredFinanceReview) {
+        toast.warning('Service stopped. Billing marked for Finance review.');
+      } else {
+        toast.success('Cancelled and settled.');
+      }
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['routes'] });
+      queryClient.invalidateQueries({ queryKey: ['finance'] });
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['v1-contracts'] });
+      queryClient.invalidateQueries({ queryKey: ['v1-dcc-lifecycle'] });
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
       queryClient.invalidateQueries({ queryKey: ['unified-calendar-events'] });
       setCancelBookingTarget(null);
+      setBookingCancelStaleConflict('');
       setSelectedBooking(null);
     },
-    onError: (err) => toast.error(err?.message || 'Failed to cancel booking'),
+    onError: (err, vars) => {
+      if (err?.code === 'CANCELLATION_PREVIEW_STALE') {
+        const msg = err?.message || 'Booking data changed since preview. Please review the updated summary.';
+        setBookingCancelStaleConflict(msg);
+        if (err?.details?.preview && (vars?.bookingId || vars?.id)) {
+          queryClient.setQueryData(['booking-cancel-preview', vars.bookingId || vars.id], err.details.preview);
+        } else {
+          cancelPreviewQuery.refetch();
+        }
+        toast.warning(msg);
+        return;
+      }
+      toast.error(err?.message || 'Failed to cancel booking');
+    },
   });
 
   const scheduleVisitV1Mutation = useMutation({
@@ -1910,9 +1942,63 @@ export default function BookingsPage() {
       <Dialog open={Boolean(routeTarget)} onClose={() => !routeAssignMutation.isPending && setRouteTarget(null)} title="Assign recurring DCC route" subtitle={routeTarget?.customer_name || ''} size="md" footer={<><Button variant="secondary" onClick={() => setRouteTarget(null)} disabled={routeAssignMutation.isPending}>Cancel</Button><Button disabled={!routeChoice || !routeTarget?.vehicle_id || routesQuery.isError || routesQuery.isFetching} loading={routeAssignMutation.isPending} onClick={() => routeAssignMutation.mutate({routeId: routeChoice, vehicleId: routeTarget.vehicle_id, bookingId: routeTarget.id})}>Assign route</Button></>}>
         <div className="space-y-3"><p className="text-sm text-slate-700">Vehicle: <strong>{routeTarget?.registration_no || 'Selected vehicle'}</strong></p><p className="text-xs text-slate-600">Choose the permanent cleaning route. The server checks the vehicle and route scope before saving.</p>{routesQuery.isError ? <Button variant="secondary" onClick={() => routesQuery.refetch()}>Retry loading routes</Button> : <Select label="Active route" value={routeChoice} onChange={(e) => setRouteChoice(e.target.value)} options={[{value: '', label: routesQuery.isFetching ? 'Loading routes...' : 'Select route'}, ...routes.map((r) => ({value: r.id, label: `${r.name || r.route_name || 'Route'}${r.staff_name ? ' - '+r.staff_name : ' - Unassigned staff'}`}))]} />}</div>
       </Dialog>
-      {/* Cancel & Settle Booking Modal */}
+      {/* Contract-Managed DCC Booking Redirect Dialog */}
       <Dialog
-        open={Boolean(cancelBookingTarget)}
+        open={Boolean(isDccBookingCancel && cancelPreviewQuery.data?.managedByContract)}
+        onClose={() => setCancelBookingTarget(null)}
+        size="sm"
+        title="Manage DCC Cancellation in Contracts"
+        subtitle={cancelBookingTarget?.customer_name || ''}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCancelBookingTarget(null)}>Close</Button>
+            <Link href={`/contracts?tab=lifecycle&search=${encodeURIComponent(cancelBookingTarget?.registration_no || cancelBookingTarget?.customer_name || '')}`}>
+              <Button variant="primary" icon="open_in_new" onClick={() => setCancelBookingTarget(null)}>
+                Open DCC Lifecycle
+              </Button>
+            </Link>
+          </>
+        }
+      >
+        <p className="text-xs text-slate-700 leading-relaxed">
+          This Daily Car Cleaning booking is managed by its active contract cycle. Open <strong>Contracts &amp; Entitlements → DCC Lifecycle</strong> to stop future cleanings, stop renewals, and settle the bill in one step.
+        </p>
+      </Dialog>
+
+      {/* Unified DCC Cancellation Modal for standalone legacy DCC bookings */}
+      <DccCancellationModal
+        open={Boolean(isDccBookingCancel && !cancelPreviewQuery.data?.managedByContract)}
+        onClose={() => {
+          setCancelBookingTarget(null);
+          setBookingCancelStaleConflict('');
+        }}
+        preview={cancelPreviewQuery.data}
+        loading={cancelPreviewQuery.isLoading || (cancelPreviewQuery.isFetching && !cancelPreviewQuery.data)}
+        error={cancelPreviewQuery.isError ? (cancelPreviewQuery.error?.message || 'Unable to verify cancellation summary.') : null}
+        staleConflict={bookingCancelStaleConflict}
+        submitting={cancelBookingMutation.isPending}
+        onRetryPreview={() => {
+          setBookingCancelStaleConflict('');
+          cancelPreviewQuery.refetch();
+        }}
+        onSubmit={(payload) => {
+          cancelBookingMutation.mutate({
+            bookingId: cancelBookingTarget.id,
+            reason: payload.reason,
+            remarks: '',
+            decision: payload.decision,
+            finalCharge: payload.finalCharge,
+            settlements: payload.settlements,
+            previewVersion: payload.previewVersion,
+            idempotencyKey: payload.idempotencyKey,
+            effectiveEndDate: payload.effectiveDate,
+          });
+        }}
+      />
+
+      {/* Cancel & Settle Non-DCC Booking Modal */}
+      <Dialog
+        open={Boolean(cancelBookingTarget && !isDccBookingCancel)}
         onClose={() => setCancelBookingTarget(null)}
         title={cancelBookingTarget && getBookingType(cancelBookingTarget) === 'package' ? 'Cancel service plan' : 'Cancel booking'}
         subtitle={cancelBookingTarget ? `${cancelBookingTarget.customer_name}` : ''}

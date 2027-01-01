@@ -1576,7 +1576,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         });
       }
     }
-    const preview = await bookingService.getBookingCancellationPreview({ bookingId });
+    const preview = await bookingService.getBookingCancellationPreview({ bookingId, actorScope: scope });
     return sendSuccess(res, preview);
   }
 
@@ -1584,7 +1584,8 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   if (method === 'POST' && cancelSettleMatch) {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
     const bookingId = decodeURIComponent(cancelSettleMatch[1]);
-    const body = await readJsonBody(req);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (!scope.isSuperadmin && repos && repos.bookings) {
       const targetBooking = await repos.bookings.findById(bookingId);
       if (targetBooking) {
@@ -1600,6 +1601,12 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       remarks: body.remarks || body.cancellationRemarks,
       settlementMode: body.settlementMode || 'keep',
       settledAmount: body.settledAmount,
+      decision: body.decision || null,
+      finalCharge: body.finalCharge,
+      settlements: Array.isArray(body.settlements) ? body.settlements : null,
+      previewVersion: body.previewVersion || null,
+      idempotencyKey,
+      actorScope: scope,
       effectiveEndDate: body.effectiveEndDate
     }, actorName);
     deps.invalidateLiveCustomersCache?.();

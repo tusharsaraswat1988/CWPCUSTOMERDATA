@@ -181,6 +181,76 @@ function createDccRenewalService({ db = defaultDb } = {}) {
   }
 
   /**
+   * Resolves the authoritative DCC entitlement credit quantity for a contract cycle.
+   *
+   * Stage-aware immutable snapshot precedence:
+   *   - stage === 'prepare' (Stage A):
+   *       1. Authoritative package_items row for category 'dcc'
+   *       2. Parent commercial_snapshot.entitlementQuantity (for migrated/legacy plans)
+   *       3. Legacy backward-compatibility fallback (26 cleans/month, explicitly tagged)
+   *   - stage === 'activate' (Stage B):
+   *       1. Immutable child.commercial_snapshot.entitlementQuantity (matches billed terms!)
+   *       2. Authoritative package_items row for category 'dcc' (only if child lacked snapshot)
+   *       3. Parent commercial_snapshot.entitlementQuantity
+   *       4. Legacy backward-compatibility fallback (26 cleans/month, explicitly tagged)
+   *
+   * Malformed quantities (<= 0, non-integer, > 366, NaN) FAIL CLOSED with
+   * INVALID_ENTITLEMENT_QUANTITY instead of silently issuing a fallback.
+   */
+  function validateEntitlementQty(rawVal, sourceLabel) {
+    if (rawVal === undefined || rawVal === null || rawVal === '') return null;
+    const num = Number(rawVal);
+    if (!Number.isFinite(num) || !Number.isInteger(num) || num <= 0 || num > 366) {
+      throw createRenewalError(
+        `Invalid DCC entitlement quantity '${rawVal}' from ${sourceLabel}; expected integer between 1 and 366`,
+        409,
+        'INVALID_ENTITLEMENT_QUANTITY',
+        { source: sourceLabel, rawValue: rawVal }
+      );
+    }
+    return num;
+  }
+
+  async function resolveDccEntitlementQty(client, {
+    packageId = null,
+    parent = null,
+    child = null,
+    stage = 'prepare',
+    returnMeta = false,
+  } = {}) {
+    const finish = (quantity, source) => (returnMeta ? { quantity, source } : quantity);
+
+    if (stage === 'activate') {
+      const childQty = validateEntitlementQty(child?.commercial_snapshot?.entitlementQuantity, 'child.commercial_snapshot');
+      if (childQty !== null) {
+        return finish(childQty, child?.commercial_snapshot?.entitlementQuantitySource || 'child_snapshot');
+      }
+    }
+
+    const pkgId = packageId || child?.package_id || parent?.package_id || null;
+    if (pkgId) {
+      const piRes = await client.query(
+        `SELECT pi.quantity
+         FROM public.package_items pi
+         JOIN public.services s ON s.id = pi.service_id
+         WHERE pi.package_id = $1 AND s.category = 'dcc'
+         ORDER BY pi.id ASC
+         LIMIT 1`,
+        [pkgId]
+      );
+      if (piRes.rows[0] && piRes.rows[0].quantity !== null && piRes.rows[0].quantity !== undefined) {
+        const pkgQty = validateEntitlementQty(piRes.rows[0].quantity, 'package_items.quantity');
+        if (pkgQty !== null) return finish(pkgQty, 'package_items');
+      }
+    }
+
+    const parentQty = validateEntitlementQty(parent?.commercial_snapshot?.entitlementQuantity, 'parent.commercial_snapshot');
+    if (parentQty !== null) return finish(parentQty, 'parent_snapshot');
+
+    return finish(26, 'legacy_default_26');
+  }
+
+  /**
    * Records a Stage A failure safely in its own transaction without mutating parent.
    */
   async function recordStageAFailure({
@@ -232,6 +302,64 @@ function createDccRenewalService({ db = defaultDb } = {}) {
         ]
       );
     });
+  }
+
+  /**
+   * Records a Stage B activation failure durably in contract_renewal_runs + contract_events.
+   */
+  async function recordStageBFailure({
+    childContractId,
+    failureCode,
+    failureMessage,
+    actor = 'system_scheduler',
+  }) {
+    return db.withTransaction(async (client) => {
+      const cRes = await client.query(
+        `SELECT id, parent_contract_id, cycle_number, start_date, end_date
+         FROM public.contracts WHERE id = $1 LIMIT 1`,
+        [childContractId]
+      );
+      const child = cRes.rows[0];
+      if (!child || !child.parent_contract_id) return;
+
+      await client.query(
+        `INSERT INTO public.contract_renewal_runs (
+           parent_contract_id, child_contract_id, cycle_number, scheduled_for_date,
+           billing_cycle_start, billing_cycle_end, status,
+           failure_code, failure_message, retry_count, last_attempt_at, idempotency_key
+         ) VALUES ($1, $2, $3, $4::date, $4::date, $5::date, 'failed', $6, $7, 1, CURRENT_TIMESTAMP, $8)
+         ON CONFLICT (parent_contract_id, cycle_number) DO UPDATE
+           SET child_contract_id = COALESCE(EXCLUDED.child_contract_id, public.contract_renewal_runs.child_contract_id),
+               status = 'failed',
+               failure_code = EXCLUDED.failure_code,
+               failure_message = EXCLUDED.failure_message,
+               retry_count = public.contract_renewal_runs.retry_count + 1,
+               last_attempt_at = CURRENT_TIMESTAMP,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE public.contract_renewal_runs.status <> 'activated'`,
+        [
+          child.parent_contract_id,
+          child.id,
+          child.cycle_number || 2,
+          cycleCalendar.toIstDateStr(child.start_date),
+          cycleCalendar.toIstDateStr(child.end_date),
+          String(failureCode || 'RENEWAL_STAGE_B_FAILED').slice(0, 80),
+          String(failureMessage || 'Stage B renewal activation failed'),
+          `dcc-renew-run:${child.parent_contract_id}:c${child.cycle_number || 2}`,
+        ]
+      );
+      await client.query(
+        `INSERT INTO public.contract_events (
+           contract_id, event_type, from_status, to_status, actor, reason, metadata
+         ) VALUES ($1, 'renewal_activation_failed', 'renewal_pending', 'renewal_pending', $2, $3, $4::jsonb)`,
+        [
+          child.id,
+          actor,
+          String(failureMessage || failureCode),
+          JSON.stringify({ parentContractId: child.parent_contract_id, cycleNumber: child.cycle_number, failureCode }),
+        ]
+      );
+    }).catch(() => {});
   }
 
   /**
@@ -315,11 +443,18 @@ function createDccRenewalService({ db = defaultDb } = {}) {
           docType,
         });
 
+        const resolvedEnt = await resolveDccEntitlementQty(client, {
+          packageId: priced.package.id,
+          parent,
+          stage: 'prepare',
+          returnMeta: true,
+        });
         const childIdemKey = `dcc-renew-child:${parent.id}:c${nextBounds.cycleNumber}`;
         const childNumber = `${parent.contract_number.replace(/-C\d+$/, '')}-C${nextBounds.cycleNumber}`;
         const childSnapshot = {
           ...priced.quote,
-          entitlementQuantity: 26,
+          entitlementQuantity: resolvedEnt.quantity,
+          entitlementQuantitySource: resolvedEnt.source,
           cycleNumber: nextBounds.cycleNumber,
           anniversaryDay: nextBounds.anniversaryDay,
           previousTotalAmount: parent.commercial_snapshot?.totalAmount ?? null,
@@ -560,17 +695,17 @@ function createDccRenewalService({ db = defaultDb } = {}) {
         };
       });
     } catch (err) {
-      if (preInfo && ['PACKAGE_RETIRED_REQUIRES_ADMIN', 'TAX_POLICY_INCOMPLETE'].includes(err.code)) {
+      if (preInfo && err.code !== 'CONTRACT_NOT_FOUND' && err.code !== 'INVALID_CONTRACT_TYPE') {
         await recordStageAFailure({
           parentContractId,
           cycleNumber: preInfo.nextBounds.cycleNumber,
           scheduledForDate: asOfIst,
           billingCycleStart: preInfo.nextBounds.startDate,
           billingCycleEnd: preInfo.nextBounds.endDate,
-          failureCode: err.code,
+          failureCode: err.code || 'RENEWAL_STAGE_A_FAILED',
           failureMessage: err.message,
           replacementPackageId,
-        });
+        }).catch(() => {});
       }
       throw err;
     }
@@ -623,6 +758,17 @@ function createDccRenewalService({ db = defaultDb } = {}) {
       const pre = preRes.rows[0];
       if (!pre) throw createRenewalError('Renewal child contract not found', 404, 'CONTRACT_NOT_FOUND');
 
+      // Advisory lock per parent prevents concurrent Stage B vs Stop-Renewal races
+      if (pre.parent_contract_id) {
+        const lockRes = await client.query(
+          `SELECT pg_try_advisory_xact_lock(hashtext('dcc_renewal'), hashtext($1)) AS locked`,
+          [String(pre.parent_contract_id)]
+        );
+        if (!lockRes.rows[0]?.locked) {
+          return { skipped: true, reason: 'LOCK_CONTENTION', childContractId: pre.id };
+        }
+      }
+
       // Lock parent & child in deterministic UUID order (Hierarchy 1)
       const lockIds = [pre.id, pre.parent_contract_id].filter(Boolean).sort();
       const lockedRes = await client.query(
@@ -642,14 +788,17 @@ function createDccRenewalService({ db = defaultDb } = {}) {
       if (child.status !== 'renewal_pending') {
         return { skipped: true, reason: `CHILD_STATUS_${child.status.toUpperCase()}`, childContractId: child.id };
       }
-      if (parent.status !== 'active' || !parent.auto_renew) {
+      // Allow catch-up recovery when parent is 'active' OR was prematurely 'expired' with auto_renew=true and unrenewed.
+      const parentCatchupEligible = parent.status === 'expired' && Boolean(parent.auto_renew) && !parent.renewed_to_contract_id;
+      if ((parent.status !== 'active' && !parentCatchupEligible) || !parent.auto_renew) {
         return { skipped: true, reason: 'PARENT_NOT_RENEWABLE', childContractId: child.id };
       }
       if (cycleCalendar.toIstDateStr(child.start_date) > asOfIst) {
         return { skipped: true, reason: 'NOT_YET_EFFECTIVE', childContractId: child.id };
       }
 
-      // Lock parent entitlement_accounts and expire any remaining unused credits
+      // Lock parent entitlement_accounts and expire remaining dcc_daily (or cycle-bounded) credits
+      const parentEndYmd = parent.end_date ? cycleCalendar.toIstDateStr(parent.end_date) : null;
       let expiredParentAccounts = [];
       if (parent) {
         const eaRes = await client.query(
@@ -659,6 +808,10 @@ function createDccRenewalService({ db = defaultDb } = {}) {
           [parent.id]
         );
         for (const acc of eaRes.rows) {
+          const accValidToYmd = acc.valid_to ? cycleCalendar.toIstDateStr(acc.valid_to) : null;
+          const expiresWithCycle = acc.entitlement_kind === 'dcc_daily'
+            || (parentEndYmd && accValidToYmd && accValidToYmd <= parentEndYmd);
+          if (!expiresWithCycle) continue;
           const rem = Number(acc.remaining_qty || 0);
           if (rem > 0) {
             const expRes = await entRepo.applyEntitlementEvent({
@@ -715,50 +868,91 @@ function createDccRenewalService({ db = defaultDb } = {}) {
 
       const startYmd = cycleCalendar.toIstDateStr(child.start_date);
       const endYmd = cycleCalendar.toIstDateStr(child.end_date);
-      const childAccRes = await client.query(
-        `INSERT INTO public.entitlement_accounts (
-           purchase_snapshot_id, contract_id, cycle_number, customer_id,
-           business_unit_id, city_id, vehicle_id, service_id, asset_id,
-           entitlement_kind, purchased_qty, remaining_qty, valid_from, valid_to, status
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'dcc_daily', 26, 26, $10::timestamptz, $11::timestamptz, 'active')
-         RETURNING *`,
-        [
-          child.purchase_snapshot_id,
-          child.id,
-          child.cycle_number,
-          child.customer_id,
-          child.business_unit_id || null,
-          child.city_id || null,
-          child.asset_type === 'vehicle' ? (child.asset_id || null) : null,
-          serviceId,
-          child.asset_id || null,
-          `${startYmd}T00:00:00+05:30`,
-          `${endYmd}T23:59:59+05:30`,
-        ]
-      );
-      const childAccount = childAccRes.rows[0];
+      const resolvedEnt = await resolveDccEntitlementQty(client, {
+        packageId: child.package_id,
+        parent,
+        child,
+        stage: 'activate',
+        returnMeta: true,
+      });
+      const resolvedEntQty = resolvedEnt.quantity;
 
-      await client.query(
-        `INSERT INTO public.entitlement_ledger (
-           entitlement_account_id, entry_type, event_type, quantity, balance_after,
-           reference_type, reference_id, sale_reference, idempotency_key, actor, reason
-         ) VALUES ($1, 'purchase', 'issue', 26, 26, 'contract', $2, $3, $4, $5, $6)`,
-        [
-          childAccount.id,
-          String(child.id),
-          `contract:${child.id}:c${child.cycle_number}`,
-          `dcc-renew-issue:${child.id}:c${child.cycle_number}`,
-          actor,
-          `DCC Cycle ${child.cycle_number} (26 cleans) entitlement issuance`,
-        ]
+      const existingChildAccRes = await client.query(
+        `SELECT * FROM public.entitlement_accounts
+         WHERE contract_id = $1 AND cycle_number = $2 AND entitlement_kind = 'dcc_daily'
+         LIMIT 1 FOR UPDATE`,
+        [child.id, child.cycle_number]
       );
+      let childAccount = existingChildAccRes.rows[0] || null;
+      if (!childAccount) {
+        const childAccRes = await client.query(
+          `INSERT INTO public.entitlement_accounts (
+             purchase_snapshot_id, contract_id, cycle_number, customer_id,
+             business_unit_id, city_id, vehicle_id, service_id, asset_id,
+             entitlement_kind, purchased_qty, remaining_qty, valid_from, valid_to, status
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'dcc_daily', $10, $10, $11::timestamptz, $12::timestamptz, 'active')
+           RETURNING *`,
+          [
+            child.purchase_snapshot_id,
+            child.id,
+            child.cycle_number,
+            child.customer_id,
+            child.business_unit_id || null,
+            child.city_id || null,
+            child.asset_type === 'vehicle' ? (child.asset_id || null) : null,
+            serviceId,
+            child.asset_id || null,
+            resolvedEntQty,
+            `${startYmd}T00:00:00+05:30`,
+            `${endYmd}T23:59:59+05:30`,
+          ]
+        );
+        childAccount = childAccRes.rows[0];
 
+        await client.query(
+          `INSERT INTO public.entitlement_ledger (
+             entitlement_account_id, entry_type, event_type, quantity, balance_after,
+             reference_type, reference_id, sale_reference, idempotency_key, actor, reason
+           ) VALUES ($1, 'purchase', 'issue', $2, $2, 'contract', $3, $4, $5, $6, $7)
+           ON CONFLICT (idempotency_key) DO NOTHING`,
+          [
+            childAccount.id,
+            resolvedEntQty,
+            String(child.id),
+            `contract:${child.id}:c${child.cycle_number}`,
+            `dcc-renew-issue:${child.id}:c${child.cycle_number}`,
+            actor,
+            `DCC Cycle ${child.cycle_number} (${resolvedEntQty} cleans) entitlement issuance`,
+          ]
+        );
+      }
+
+      // Preserve live staff assignment continuity from parent WITHOUT overriding
+      // intentional unassignment (NULL) or assigning inactive/deleted staff.
+      const candidateStaffId = parent ? parent.assigned_staff_id : child.assigned_staff_id;
+      let effectiveStaffId = null;
+      let staffAssignmentWarning = null;
+      if (candidateStaffId) {
+        const staffRes = await client.query(
+          `SELECT id, is_active, deleted_at FROM public.staff WHERE id = $1 LIMIT 1`,
+          [candidateStaffId]
+        );
+        const stRow = staffRes.rows[0];
+        if (stRow && stRow.is_active && !stRow.deleted_at) {
+          effectiveStaffId = stRow.id;
+        } else {
+          staffAssignmentWarning = stRow ? 'ASSIGNED_STAFF_INACTIVE' : 'ASSIGNED_STAFF_MISSING';
+        }
+      }
       const updChild = await client.query(
         `UPDATE public.contracts
-         SET status = 'active', updated_by = $2, updated_at = CURRENT_TIMESTAMP
+         SET status = 'active',
+             assigned_staff_id = $3,
+             updated_by = $2,
+             updated_at = CURRENT_TIMESTAMP
          WHERE id = $1
          RETURNING *`,
-        [child.id, actor]
+        [child.id, actor, effectiveStaffId]
       );
 
       // Preserve operational continuity on any linked bookings
@@ -800,8 +994,16 @@ function createDccRenewalService({ db = defaultDb } = {}) {
         [
           child.id,
           actor,
-          `DCC Cycle ${child.cycle_number} activated with 26 credits`,
-          JSON.stringify({ entitlementAccountId: childAccount.id, cycleNumber: child.cycle_number }),
+          `DCC Cycle ${child.cycle_number} activated with ${resolvedEntQty} credits`,
+          JSON.stringify({
+            entitlementAccountId: childAccount.id,
+            cycleNumber: child.cycle_number,
+            entitlementQuantity: resolvedEntQty,
+            entitlementQuantitySource: resolvedEnt.source,
+            catchupRecovery: parentCatchupEligible,
+            effectiveStaffId,
+            ...(staffAssignmentWarning ? { staffAssignmentWarning } : {}),
+          }),
         ]
       );
 
@@ -839,6 +1041,12 @@ function createDccRenewalService({ db = defaultDb } = {}) {
         if (res.skipped) skipped.push(res);
         else activated.push(res);
       } catch (err) {
+        await recordStageBFailure({
+          childContractId: row.id,
+          failureCode: err.code || 'RENEWAL_STAGE_B_FAILED',
+          failureMessage: err.message,
+          actor,
+        });
         failed.push({ childContractId: row.id, code: err.code || 'ERROR', message: err.message });
       }
     }
@@ -849,16 +1057,27 @@ function createDccRenewalService({ db = defaultDb } = {}) {
   /**
    * D-05: Expires elapsed active DCC contracts (end_date < asOfIst and not renewed).
    * No free grace service beyond cycle end.
+   * IMPORTANT: Never expires an active contract with auto_renew=TRUE that has an
+   * unactivated renewal_pending child — otherwise transient activation failures
+   * permanently strand the series in parent='expired' + child='renewal_pending'.
    */
   async function expireStoppedContracts({ asOfIst = cycleCalendar.toIstDateStr(), actor = 'system_scheduler' } = {}) {
     const elapsedRes = await db.query(
       `SELECT id
-       FROM public.contracts
-       WHERE contract_type = 'dcc'
-         AND status = 'active'
-         AND end_date < $1::date
-         AND renewed_to_contract_id IS NULL
-       ORDER BY end_date ASC, id ASC`,
+       FROM public.contracts c
+       WHERE c.contract_type = 'dcc'
+         AND c.status = 'active'
+         AND c.end_date < $1::date
+         AND c.renewed_to_contract_id IS NULL
+         AND NOT (
+           c.auto_renew = TRUE
+           AND EXISTS (
+             SELECT 1 FROM public.contracts ch
+             WHERE ch.parent_contract_id = c.id
+               AND ch.status = 'renewal_pending'
+           )
+         )
+       ORDER BY c.end_date ASC, c.id ASC`,
       [asOfIst]
     );
 
@@ -872,6 +1091,13 @@ function createDccRenewalService({ db = defaultDb } = {}) {
         const contract = cRes.rows[0];
         if (!contract || contract.status !== 'active' || contract.end_date_ymd >= asOfIst) {
           return;
+        }
+        if (contract.auto_renew) {
+          const pendingChild = await client.query(
+            `SELECT id FROM public.contracts WHERE parent_contract_id = $1 AND status = 'renewal_pending' LIMIT 1`,
+            [contract.id]
+          );
+          if (pendingChild.rows[0]) return;
         }
 
         const eaRes = await client.query(
@@ -980,80 +1206,137 @@ function createDccRenewalService({ db = defaultDb } = {}) {
         throw createRenewalError(`Cannot stop auto-renewal on contract in '${contract.status}' status`, 409, 'INVALID_CONTRACT_TRANSITION');
       }
 
-      // Check for unactivated Stage A child contract
+      // Check for unactivated Stage A child contract(s)
       const childRes = await client.query(
         `SELECT * FROM public.contracts
          WHERE parent_contract_id = $1 AND status = 'renewal_pending'
+         ORDER BY id
          FOR UPDATE`,
         [contract.id]
       );
       let cancelledChild = null;
       let cancelledInvoice = null;
+      const cancelledInvoices = [];
+      const billingEngine = require('./billingEngineService').createBillingEngineService({ db });
 
-      if (childRes.rows[0]) {
-        const child = childRes.rows[0];
-        const invRes = await client.query(
-          `SELECT id, document_number, document_number AS invoice_number, doc_type, document_status,
-                  document_status AS status, total_amount, allocated_amount, outstanding_balance
-           FROM public.billing_documents
-           WHERE contract_id = $1 AND document_status <> 'cancelled'
-           ORDER BY created_at DESC
-           FOR UPDATE`,
-          [child.id]
-        );
-        for (const inv of invRes.rows) {
-          const invNum = inv.document_number || inv.invoice_number;
-          if (Number(inv.allocated_amount || 0) > 0) {
-            // D-04: Block automatic cancellation if any amount is allocated
-            throw createRenewalError(
-              `Advance renewal invoice ${invNum} has allocated payments (${inv.allocated_amount}); Finance resolution required before stopping renewal.`,
-              409,
-              'ALLOCATED_ADVANCE_INVOICE_EXISTS',
-              { invoiceId: inv.id, invoiceNumber: invNum, allocatedAmount: Number(inv.allocated_amount) }
-            );
-          }
-          if (inv.doc_type === 'tax_invoice') {
-            const cn = await financePg.issueCreditNotePg({
-              parentInvoiceId: inv.id,
-              amount: Number(inv.outstanding_balance),
-              reason: `Auto-renewal stopped before cycle start: ${String(reason).trim()}`,
-              actor,
-              idempotencyKey: `dcc-stop-cn:${inv.id}`,
-            }, client).catch(async () => {
-              const updInv = await client.query(
-                `UPDATE public.billing_documents
-                 SET document_status = 'cancelled', cancelled_by = $2, cancelled_at = CURRENT_TIMESTAMP, cancellation_reason = $3
-                 WHERE id = $1 RETURNING *`,
-                [inv.id, actor, String(reason).trim()]
+      if (childRes.rows.length > 0) {
+        const stopReasonText = `Auto-renewal stopped before cycle start: ${String(reason).trim()}`;
+        for (const child of childRes.rows) {
+          const invRes = await client.query(
+            `SELECT d.id, d.document_number, d.document_number AS invoice_number, d.doc_type, d.document_status,
+                    d.document_status AS status, d.total_amount, d.allocated_amount,
+                    COALESCE(d.credited_amount, 0) AS credited_amount,
+                    COALESCE(d.total_credited_issued, 0) AS total_credited_issued,
+                    COALESCE(d.external_credit_applied_amount, 0) AS external_credit_applied_amount,
+                    COALESCE(d.written_off_amount, 0) AS written_off_amount,
+                    d.outstanding_balance,
+                    EXISTS (
+                      SELECT 1 FROM public.billing_documents a
+                      WHERE a.parent_document_id = d.id
+                        AND a.document_status = 'issued'
+                        AND a.doc_type IN ('credit_note', 'debit_note', 'commercial_adjustment_note')
+                    ) AS has_issued_adjustment
+             FROM public.billing_documents d
+             WHERE d.contract_id = $1 AND d.document_status = 'issued'
+             ORDER BY d.id
+             FOR UPDATE`,
+            [child.id]
+          );
+          for (const inv of invRes.rows) {
+            const invNum = inv.document_number || inv.invoice_number;
+            if (Number(inv.allocated_amount || 0) > 0) {
+              // D-04: Block automatic cancellation if any amount is allocated
+              throw createRenewalError(
+                `Advance renewal invoice ${invNum} has allocated payments (${inv.allocated_amount}); Finance resolution required before stopping renewal.`,
+                409,
+                'ALLOCATED_ADVANCE_INVOICE_EXISTS',
+                { invoiceId: inv.id, invoiceNumber: invNum, allocatedAmount: Number(inv.allocated_amount) }
               );
-              return updInv.rows[0];
+            }
+            if (
+              Number(inv.credited_amount || 0) > 0 ||
+              Number(inv.total_credited_issued || 0) > 0 ||
+              Number(inv.external_credit_applied_amount || 0) > 0 ||
+              Number(inv.written_off_amount || 0) > 0 ||
+              inv.has_issued_adjustment
+            ) {
+              throw createRenewalError(
+                `Advance renewal document ${invNum} already has credits, adjustments, or write-offs; Finance resolution required before stopping renewal.`,
+                409,
+                'FINANCE_RESOLUTION_REQUIRED',
+                { invoiceId: inv.id, invoiceNumber: invNum }
+              );
+            }
+            // Route through canonical billingEngineService.cancelDocument inside this transaction:
+            // writes exactly one compensating ledger credit with PR #12 source_document_type='invoice'
+            // mapping for advance_receipt/tax_invoice, truncates audit_ref safely, and zeroes outstanding.
+            const cancelled = await billingEngine.cancelDocument(client, {
+              documentId: inv.id,
+              reason: stopReasonText,
+              actor,
             });
-            cancelledInvoice = cn;
-          } else {
-            const updInv = await client.query(
-              `UPDATE public.billing_documents
-               SET document_status = 'cancelled', cancelled_by = $2, cancelled_at = CURRENT_TIMESTAMP, cancellation_reason = $3
-               WHERE id = $1 RETURNING *`,
-              [inv.id, actor, String(reason).trim()]
-            );
-            cancelledInvoice = updInv.rows[0];
+            const formatted = cancelled?.document
+              ? { ...cancelled.document, status: cancelled.document.document_status, invoice_number: cancelled.document.document_number }
+              : null;
+            if (formatted) {
+              cancelledInvoice = formatted;
+              cancelledInvoices.push(formatted);
+            }
           }
+
+          // Discard any unissued draft documents cleanly without ledger entries
+          await client.query(
+            `UPDATE public.billing_documents
+             SET document_status = 'void_draft',
+                 settlement_status = 'not_applicable',
+                 cancelled_amount = total_amount,
+                 outstanding_balance = 0,
+                 voided_by = $2,
+                 voided_at = CURRENT_TIMESTAMP,
+                 void_reason = $3,
+                 version = version + 1
+             WHERE contract_id = $1 AND document_status = 'draft'`,
+            [child.id, actor, stopReasonText]
+          );
+
+          const updChild = await client.query(
+            `UPDATE public.contracts
+             SET status = 'cancelled', auto_renew = FALSE, updated_by = $2, updated_at = CURRENT_TIMESTAMP
+             WHERE id = $1 RETURNING *`,
+            [child.id, actor]
+          );
+          cancelledChild = updChild.rows[0];
+
+          await client.query(
+            `UPDATE public.contract_renewal_runs
+             SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+             WHERE child_contract_id = $1`,
+            [child.id]
+          );
+
+          await client.query(
+            `INSERT INTO public.contract_events (
+               contract_id, event_type, from_status, to_status, actor, reason, metadata
+             ) VALUES ($1, 'cancelled', 'renewal_pending', 'cancelled', $2, $3, $4::jsonb)`,
+            [
+              child.id,
+              actor,
+              stopReasonText,
+              JSON.stringify({ parentContractId: contract.id, stopSource, cancelledInvoiceIds: cancelledInvoices.map((x) => x.id) }),
+            ]
+          );
         }
+      }
 
-        const updChild = await client.query(
-          `UPDATE public.contracts
-           SET status = 'cancelled', updated_by = $2, updated_at = CURRENT_TIMESTAMP
-           WHERE id = $1 RETURNING *`,
-          [child.id, actor]
-        );
-        cancelledChild = updChild.rows[0];
-
-        await client.query(
-          `UPDATE public.contract_renewal_runs
-           SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
-           WHERE child_contract_id = $1`,
-          [child.id]
-        );
+      // Idempotent replay: if auto-renewal is already stopped and no pending child remained, emit no duplicate event.
+      if (contract.auto_renew === false && childRes.rows.length === 0) {
+        return {
+          contract,
+          cancelledChildContract: null,
+          cancelledInvoice: null,
+          cancelledInvoices: [],
+          idempotentReplay: true,
+        };
       }
 
       const updParent = await client.query(
@@ -1085,6 +1368,7 @@ function createDccRenewalService({ db = defaultDb } = {}) {
             effectiveStopDate: updParent.rows[0].effective_stop_date,
             cancelledChildContractId: cancelledChild?.id || null,
             cancelledInvoiceId: cancelledInvoice?.id || null,
+            cancelledInvoiceIds: cancelledInvoices.map((x) => x.id),
           }),
         ]
       );
@@ -1093,6 +1377,8 @@ function createDccRenewalService({ db = defaultDb } = {}) {
         contract: updParent.rows[0],
         cancelledChildContract: cancelledChild,
         cancelledInvoice,
+        cancelledInvoices,
+        idempotentReplay: false,
       };
     });
   }
@@ -1211,8 +1497,18 @@ function createDccRenewalService({ db = defaultDb } = {}) {
     const rRes = await db.query(`SELECT * FROM public.contract_renewal_runs WHERE id = $1 LIMIT 1`, [runId]);
     const run = rRes.rows[0];
     if (!run) throw createRenewalError('Renewal run not found', 404, 'RENEWAL_RUN_NOT_FOUND');
-    if (!['failed', 'pending'].includes(run.status)) {
+    if (!['failed', 'pending', 'invoice_generated'].includes(run.status)) {
       throw createRenewalError(`Renewal run in status '${run.status}' cannot be retried`, 409, 'INVALID_RENEWAL_RUN_STATUS');
+    }
+
+    // If a child contract was already created and is waiting for activation, retry Stage B directly
+    // instead of attempting Stage A again (prevents duplicate side effects).
+    if (run.child_contract_id) {
+      const chRes = await db.query(`SELECT id, status FROM public.contracts WHERE id = $1 LIMIT 1`, [run.child_contract_id]);
+      const child = chRes.rows[0];
+      if (child && child.status === 'renewal_pending') {
+        return activateRenewalChild({ childContractId: child.id, asOfIst, actor });
+      }
     }
 
     return runStageAForContract({
@@ -1284,6 +1580,7 @@ function createDccRenewalService({ db = defaultDb } = {}) {
   }
 
   return {
+    resolveDccEntitlementQty,
     resolveRenewalPricing,
     runStageAForContract,
     generateDueRenewals,

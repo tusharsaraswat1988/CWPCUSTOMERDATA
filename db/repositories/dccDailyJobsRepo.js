@@ -143,6 +143,8 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
          AND ea2.entitlement_kind = 'dcc_daily'
          AND ea2.status = 'active'
          AND ea2.remaining_qty > 0
+         AND (ea2.valid_from AT TIME ZONE 'Asia/Kolkata')::date <= $1::date
+         AND (ea2.valid_to IS NULL OR (ea2.valid_to AT TIME ZONE 'Asia/Kolkata')::date >= $1::date)
        ORDER BY ea2.cycle_number DESC, ea2.created_at DESC
        LIMIT 1
      ) ea ON cnt.id IS NOT NULL

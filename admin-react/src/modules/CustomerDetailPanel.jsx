@@ -273,6 +273,10 @@ export function CustomerDetailPanel({
     () => contracts.filter((c) => String(c.status || '').toLowerCase() === 'active'),
     [contracts]
   );
+  const upcomingRenewalContracts = useMemo(
+    () => contracts.filter((c) => String(c.status || '').toLowerCase() === 'renewal_pending'),
+    [contracts]
+  );
 
   const allScheduledVisits = useMemo(() => {
     const sjRows = serviceJobs.map((j) => ({
@@ -1255,6 +1259,7 @@ export function CustomerDetailPanel({
                     ))}
                     {canViewContracts && contractData.error && <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Contracts could not be refreshed. Showing available customer data.</div>}
                     {canViewContracts && activeContracts.length > 0 && <section aria-label="Active service contracts" className="space-y-2"><h4 className="text-sm font-semibold text-slate-800">Active service contracts ({activeContracts.length})</h4>{activeContracts.map((contract) => <div key={contract.id} className="cwp-surface rounded-lg border border-slate-200 bg-white p-3 flex flex-wrap justify-between gap-3"><div className="space-y-1"><p className="font-semibold text-sm text-slate-900">{contract.package_name || contract.plan_name || contract.contract_type || 'Service contract'}</p><p className="text-xs text-slate-600">{[contract.contract_number && 'Contract: ' + contract.contract_number, contract.start_date && 'From: ' + fmtDate(contract.start_date), contract.end_date && 'Until: ' + fmtDate(contract.end_date)].filter(Boolean).join(' | ') || 'Contract dates not recorded'}</p></div><StatusBadge label="Active" tone="success" /></div>)}</section>}
+                    {canViewContracts && upcomingRenewalContracts.length > 0 && <section aria-label="Upcoming scheduled renewals" className="space-y-2"><h4 className="text-sm font-semibold text-slate-800">Upcoming scheduled renewals ({upcomingRenewalContracts.length})</h4>{upcomingRenewalContracts.map((contract) => <div key={contract.id} className="cwp-surface rounded-lg border border-blue-200 bg-blue-50/40 p-3 flex flex-wrap justify-between gap-3"><div className="space-y-1"><p className="font-semibold text-sm text-slate-900">{contract.package_name || contract.plan_name || contract.contract_type || 'Renewal'}</p><p className="text-xs text-slate-600">{[contract.contract_number && 'Contract: ' + contract.contract_number, contract.start_date && 'Starts: ' + fmtDate(contract.start_date), contract.end_date && 'Until: ' + fmtDate(contract.end_date)].filter(Boolean).join(' | ')}</p><p className="text-[11px] text-slate-500">Credits activate on {contract.start_date ? fmtDate(contract.start_date) : 'cycle start'} · Does not replace the current active cycle early.</p></div><StatusBadge label="Renewal scheduled" tone="info" /></div>)}</section>}
                   </div>
                 )}
               </div>

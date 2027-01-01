@@ -241,6 +241,12 @@ async function runDailyDccRenewalAndJobCycle(jobName = 'DCC daily cycle', deps =
       }
     };
     const todayIst = repos.routes.getTodayIstDate();
+    // Canonical order ensures missed Stage A runs recover and activate atomically
+    // in a SINGLE scheduler pass BEFORE expiring stopped contracts or generating jobs.
+    assertLockHeld('generateDueRenewals');
+    const stageA = await renewalSvc.generateDueRenewals({ asOfIst: todayIst, actor: 'system_scheduler' });
+    assertLockHeld('activateDueRenewalContracts');
+    const stageB = await renewalSvc.activateDueRenewalContracts({ asOfIst: todayIst, actor: 'system_scheduler' });
     assertLockHeld('expireEndedBookings');
     const expired = await repos.bookings.expireEndedBookings(todayIst);
     assertLockHeld('expireElapsedDccEntitlements');
@@ -248,19 +254,15 @@ async function runDailyDccRenewalAndJobCycle(jobName = 'DCC daily cycle', deps =
       asOfIst: todayIst,
       actor: 'system_scheduler',
     });
-    assertLockHeld('activateDueRenewalContracts');
-    const stageB = await renewalSvc.activateDueRenewalContracts({ asOfIst: todayIst, actor: 'system_scheduler' });
     assertLockHeld('expireStoppedContracts');
     const expiredContracts = await renewalSvc.expireStoppedContracts({ asOfIst: todayIst, actor: 'system_scheduler' });
-    assertLockHeld('generateDueRenewals');
-    const stageA = await renewalSvc.generateDueRenewals({ asOfIst: todayIst, actor: 'system_scheduler' });
     assertLockHeld('reconcileInactiveDccOperationalState');
     const reconciled = await bookingService.reconcileInactiveDccOperationalState();
     assertLockHeld('generateForDate');
     const generated = await repos.dccDailyJobs.generateForDate(todayIst);
     console.log(
       `[Scheduler] ${jobName} (expired=${expired.length}, entExpired=${entExpiry.expiredAccounts.length}, ` +
-      `stageB=${stageB.activated.length}, expContracts=${expiredContracts.expiredContracts.length}, ` +
+      `stageB=${stageB.activated.length}/${stageB.failed.length}fail, expContracts=${expiredContracts.expiredContracts.length}, ` +
       `stageA=${stageA.generated.length}/${stageA.failed.length}fail, reconciledStops=${reconciled.removedStops}, ` +
       `generated=${generated.length})`
     );
@@ -269,6 +271,7 @@ async function runDailyDccRenewalAndJobCycle(jobName = 'DCC daily cycle', deps =
       expiredCount: expired.length,
       entitlementsExpiredCount: entExpiry.expiredAccounts.length,
       renewalsActivatedCount: stageB.activated.length,
+      renewalsActivationFailedCount: stageB.failed.length,
       expiredContractsCount: expiredContracts.expiredContracts.length,
       renewalsGeneratedCount: stageA.generated.length,
       renewalsFailedCount: stageA.failed.length,
@@ -324,13 +327,22 @@ async function runAutoVerifyExpiredJobs(deps = {}) {
   return outcome.result;
 }
 
-function msUntilISTTime(hh, mm) {
-  const now = new Date();
-  const ist = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-  const target = new Date(ist);
-  target.setHours(hh, mm, 0, 0);
-  if (target <= ist) target.setDate(target.getDate() + 1);
-  return target - ist;
+function msUntilISTTime(hh, mm, nowDate = new Date()) {
+  // IST is permanently UTC+05:30 (330 minutes), zero DST — pure UTC arithmetic is locale-safe.
+  const IST_OFFSET_MS = 330 * 60 * 1000;
+  const nowUtcMs = nowDate instanceof Date ? nowDate.getTime() : Date.now();
+  const istNow = new Date(nowUtcMs + IST_OFFSET_MS);
+  const targetUtcMs = Date.UTC(
+    istNow.getUTCFullYear(),
+    istNow.getUTCMonth(),
+    istNow.getUTCDate(),
+    hh,
+    mm,
+    0,
+    0
+  ) - IST_OFFSET_MS;
+  const nextRunMs = targetUtcMs <= nowUtcMs ? targetUtcMs + 86400000 : targetUtcMs;
+  return nextRunMs - nowUtcMs;
 }
 
 function startSchedulers({ env = process.env, jobRunnerService = defaultJobRunnerService, deps = {} } = {}) {
@@ -423,6 +435,7 @@ module.exports = {
   runDailyDccRenewalAndJobCycle,
   runDccMissedSweep,
   runAutoVerifyExpiredJobs,
+  msUntilISTTime,
   withAdvisoryLock,
   getSchedulerConfig,
   getSchedulerState,

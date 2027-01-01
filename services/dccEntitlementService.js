@@ -981,6 +981,11 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
     actor,
     reason,
     todayIst = toIstDateStr(),
+    effectiveDate = null,
+    settlements = null,
+    previewVersion = null,
+    idempotencyKey = null,
+    actorScope = null,
     reconcileReservationMismatch = false,
     isSuperadmin = false,
     assertScope = null,
@@ -988,6 +993,10 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
     if (!actor || !String(actor).trim() || !reason || !String(reason).trim()) {
       throw createDccEntError('Mandatory actor and cancellation reason are required', 400, 'CANCELLATION_AUDIT_REQUIRED');
     }
+    const effDateIst = (effectiveDate && /^\d{4}-\d{2}-\d{2}$/.test(String(effectiveDate).trim()))
+      ? String(effectiveDate).trim()
+      : todayIst;
+    const cleanIdemKey = idempotencyKey ? String(idempotencyKey).trim().slice(0, 160) : null;
 
     const run = async (client) => {
       const pre = (await client.query(`SELECT asset_id FROM public.contracts WHERE id = $1`, [contractId])).rows[0];
@@ -1003,9 +1012,146 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
       if (contract.contract_type !== 'dcc' || ['terminated','renewed'].includes(contract.status)) {
         throw createDccEntError(`Cannot cancel DCC contract in '${contract.status}' status`, 409, 'INVALID_CONTRACT_TRANSITION');
       }
+
+      // Idempotency replay guard: repeating the exact same key returns previous result with zero duplicate mutations.
+      if (cleanIdemKey) {
+        const replayRes = await client.query(
+          `SELECT id, metadata FROM public.contract_events
+           WHERE contract_id = $1 AND metadata->>'idempotencyKey' = $2
+           ORDER BY id DESC LIMIT 1`,
+          [contractId, cleanIdemKey]
+        ).catch(() => ({ rows: [] }));
+        if (replayRes.rows[0]) {
+          const prevMeta = replayRes.rows[0].metadata || {};
+          return {
+            contract,
+            cancelledDailyJobsCount: Number(prevMeta.cancelledDailyJobsCount || 0),
+            relinkedDailyJobsCount: Number(prevMeta.relinkedDailyJobsCount || 0),
+            cancelledAccounts: [],
+            cancelledServiceJobs: Number(prevMeta.cancelledServiceJobs || 0),
+            cancelledBookingIds: prevMeta.cancelledBookingIds || [],
+            removedRouteStops: Number(prevMeta.removedRouteStops || 0),
+            cancelledDocuments: prevMeta.cancelledDocuments || [],
+            adjustedDocuments: prevMeta.adjustedDocuments || [],
+            replacementDocuments: prevMeta.replacementDocuments || [],
+            financeReview: prevMeta.financeReview || [],
+            settlementRecords: prevMeta.settlements || [],
+            pendingChildIds: prevMeta.pendingChildIds || [],
+            duplicateCoverageReview: Boolean(prevMeta.duplicateCoverageReview),
+            idempotentReplay: true,
+          };
+        }
+      }
+
       const alreadyCancelled = contract.status === 'cancelled';
       const { loadCancellationImpact } = require('./dccCancellationImpactService');
-      const impact = await loadCancellationImpact(client, contract, todayIst, {lock:true});
+      const settlementSvc = require('./dccCancellationSettlementService');
+      const impact = await loadCancellationImpact(client, contract, effDateIst, {lock:true});
+
+      // Optimistic concurrency check against previewVersion under locks.
+      if (previewVersion) {
+        const liveVersion = settlementSvc.computePreviewVersion(contract, impact);
+        if (String(previewVersion) !== String(liveVersion)) {
+          const freshPreview = await settlementSvc.enrichCancellationPreview(client, {
+            contract,
+            impact,
+            actorScope: actorScope || (isSuperadmin ? { role: 'superadmin', isSuperadmin: true } : null),
+            todayIst: effDateIst,
+          });
+          throw createDccEntError(
+            'Contract usage, payments, or billing status changed since preview. Review the updated summary before confirming.',
+            409,
+            'CANCELLATION_PREVIEW_STALE',
+            { preview: freshPreview, impact }
+          );
+        }
+      }
+
+      // Billing-only settlement mode for already-cancelled contracts when explicit settlements are supplied:
+      // NEVER repeat operational cancellation events, stop notices, or route changes.
+      const hasOperationalLeftovers = contract.auto_renew !== false || impact.pendingJobIds.length > 0 || impact.routeStops.length > 0 || impact.pendingChildIds.length > 0;
+      const canManageOps = !actorScope || Boolean(actorScope.isSuperadmin || isSuperadmin) || (() => {
+        try {
+          return require('./orgScopeService').evaluatePermission(actorScope, 'ops.contracts.manage').allowed;
+        } catch (_) {
+          return false;
+        }
+      })();
+      if (alreadyCancelled && hasOperationalLeftovers && !canManageOps) {
+        throw createDccEntError(
+          'This cancelled contract still has active route stops or pending cleanings. A contract manager must finish operational cleanup before billing settlement.',
+          409,
+          'OPERATIONAL_REPAIR_REQUIRED'
+        );
+      }
+      const billingOnlyMode = alreadyCancelled && Array.isArray(settlements) && !hasOperationalLeftovers;
+      if (billingOnlyMode) {
+        const effectiveScope = actorScope || (isSuperadmin ? { role: 'superadmin', isSuperadmin: true } : null);
+        const settlementOut = await settlementSvc.applyDocumentSettlements(client, {
+          contract,
+          impact,
+          settlements,
+          actor: String(actor).trim(),
+          actorScope: effectiveScope,
+          reason: String(reason).trim(),
+          effectiveDate: effDateIst,
+          idempotencyKey: cleanIdemKey,
+          db,
+        });
+        await client.query(
+          `INSERT INTO public.contract_events (
+             contract_id, event_type, from_status, to_status, actor, reason, metadata
+           ) VALUES ($1, $2, 'cancelled', 'cancelled', $3, $4, $5::jsonb)`,
+          [
+            contractId,
+            settlementOut.financeReview.length > 0 && settlementOut.cancelledDocuments.length === 0 && settlementOut.adjustedDocuments.length === 0 && settlementOut.replacementDocuments.length === 0
+              ? 'billing_settlement_deferred'
+              : 'billing_settled',
+            String(actor).trim(),
+            String(reason).trim(),
+            JSON.stringify({
+              mode: 'billing_only',
+              effectiveDate: effDateIst,
+              idempotencyKey: cleanIdemKey,
+              previewVersion: previewVersion || settlementSvc.computePreviewVersion(contract, impact),
+              cancelledDocuments: settlementOut.cancelledDocuments,
+              adjustedDocuments: settlementOut.adjustedDocuments,
+              replacementDocuments: settlementOut.replacementDocuments,
+              financeReview: settlementOut.financeReview,
+              settlements: settlementOut.settlementRecords,
+            }),
+          ]
+        );
+        await client.query(
+          `INSERT INTO public.audit_logs (entity_type, entity_id, action, changed_by, before_state, after_state)
+           VALUES ('contract', $1, 'DCC_BILLING_SETTLED', $2, $3::jsonb, $4::jsonb)`,
+          [
+            String(contractId),
+            String(actor).trim(),
+            JSON.stringify({ status: 'cancelled', documents: impact.documents.map((d) => ({ id: d.id, documentNumber: d.document_number, status: d.document_status, outstanding: Number(d.outstanding_balance || 0) })) }),
+            JSON.stringify({ reason: String(reason).trim(), effectiveDate: effDateIst, settlements: settlementOut.settlementRecords }),
+          ]
+        );
+        return {
+          contract,
+          cancelledDailyJobsCount: 0,
+          relinkedDailyJobsCount: 0,
+          cancelledAccounts: [],
+          cancelledServiceJobs: 0,
+          cancelledBookingIds: [],
+          removedRouteStops: 0,
+          cancelledDocuments: settlementOut.cancelledDocuments,
+          adjustedDocuments: settlementOut.adjustedDocuments,
+          replacementDocuments: settlementOut.replacementDocuments,
+          financeReview: settlementOut.financeReview,
+          settlementRecords: settlementOut.settlementRecords,
+          pendingChildIds: [],
+          duplicateCoverageReview: impact.independentCoverage,
+          billingOnly: true,
+          idempotentReplay: false,
+        };
+      }
+
       const jobsRes = { rows: impact.pendingJobIds.map(id => ({id})) };
       let cancelledDailyJobsCount = 0;
       let relinkedDailyJobsCount=0;
@@ -1102,7 +1248,7 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
         if (impact.independentCoverage) {
           await client.query('UPDATE public.route_stops SET booking_id=$2,updated_at=CURRENT_TIMESTAMP WHERE id=ANY($1::uuid[])',[stopIds,survivingBookingId]);
         } else {
-          await require('./dccStopNoticeService').captureStopNotices(client,{sourceType:'contract',sourceId:contractId,routeStopIds:stopIds,effectiveDate:todayIst,reasonType:'cancelled'});
+          await require('./dccStopNoticeService').captureStopNotices(client,{sourceType:'contract',sourceId:contractId,routeStopIds:stopIds,effectiveDate:effDateIst,reasonType:'cancelled'});
           const stopped=await client.query('UPDATE public.route_stops SET is_active=FALSE,updated_at=CURRENT_TIMESTAMP WHERE id=ANY($1::uuid[]) AND is_active=TRUE RETURNING id',[stopIds]);
           removedRouteStops=stopped.rowCount||0;
         }
@@ -1115,26 +1261,55 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
       const updContract = await client.query(
         `UPDATE public.contracts SET status='cancelled',auto_renew=FALSE,updated_by=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$1 RETURNING *`,[contractId,String(actor).trim()]
       );
-      const financeReview=[]; const cancelledDocuments=[];
-      const billingEngine = require('./billingEngineService').createBillingEngineService({db});
-      const handledFinanceCodes = new Set(['ALLOCATED_PAYMENTS_EXIST','CREDIT_ADJUSTMENTS_EXIST','WRITE_OFF_EXISTS','LINKED_ADJUSTMENTS_EXIST','DOCUMENT_ALREADY_CANCELLED','INVALID_DOCUMENT_STATE']);
-      for(const doc of impact.documents) {
-        if(doc.disposition!=='cancel_unused_advance') { financeReview.push({documentId:doc.id,documentNumber:doc.document_number,reason:'Finance review required: used service, payments, adjustments, or non-advance bill'});continue; }
-        try {
-          const cancelled=await billingEngine.cancelDocument(client,{documentId:doc.id,reason:`DCC cancellation: ${String(reason).trim()}`,actor});
-          cancelledDocuments.push({documentId:doc.id,documentNumber:doc.document_number});
-        } catch(err) {
-          if(!handledFinanceCodes.has(err.code)) throw err;
-          financeReview.push({documentId:doc.id,documentNumber:doc.document_number,reason:err.message,code:err.code});
+
+      let financeReview = [];
+      let cancelledDocuments = [];
+      let adjustedDocuments = [];
+      let replacementDocuments = [];
+      let settlementRecords = [];
+
+      if (Array.isArray(settlements)) {
+        const effectiveScope = actorScope || (isSuperadmin ? { role: 'superadmin', isSuperadmin: true } : null);
+        const settlementOut = await settlementSvc.applyDocumentSettlements(client, {
+          contract: updContract.rows[0],
+          impact,
+          settlements,
+          actor: String(actor).trim(),
+          actorScope: effectiveScope,
+          reason: String(reason).trim(),
+          effectiveDate: effDateIst,
+          idempotencyKey: cleanIdemKey,
+          db,
+        });
+        cancelledDocuments = settlementOut.cancelledDocuments;
+        adjustedDocuments = settlementOut.adjustedDocuments;
+        replacementDocuments = settlementOut.replacementDocuments;
+        financeReview = settlementOut.financeReview;
+        settlementRecords = settlementOut.settlementRecords;
+      } else {
+        // Legacy direct service callers without explicit settlements map:
+        // cancel unused unallocated advance receipts only; guard everything else.
+        const billingEngine = require('./billingEngineService').createBillingEngineService({db});
+        const handledFinanceCodes = new Set(['ALLOCATED_PAYMENTS_EXIST','CREDIT_ADJUSTMENTS_EXIST','WRITE_OFF_EXISTS','LINKED_ADJUSTMENTS_EXIST','DOCUMENT_ALREADY_CANCELLED','INVALID_DOCUMENT_STATE']);
+        for(const doc of impact.documents) {
+          if(doc.disposition!=='cancel_unused_advance') { financeReview.push({documentId:doc.id,documentNumber:doc.document_number,reason:'Finance review required: used service, payments, adjustments, or non-advance bill'});continue; }
+          try {
+            await billingEngine.cancelDocument(client,{documentId:doc.id,reason:`DCC cancellation: ${String(reason).trim()}`,actor});
+            cancelledDocuments.push({documentId:doc.id,documentNumber:doc.document_number});
+          } catch(err) {
+            if(!handledFinanceCodes.has(err.code)) throw err;
+            financeReview.push({documentId:doc.id,documentNumber:doc.document_number,reason:err.message,code:err.code});
+          }
         }
       }
 
-      if (!alreadyCancelled || contract.auto_renew || cancelledDailyJobsCount || relinkedDailyJobsCount || cancelledServiceJobs || cancelledAccounts.length || cancelledBookings.rowCount || removedRouteStops || impact.pendingChildIds.length || cancelledDocuments.length) await client.query(
+      if (!alreadyCancelled || contract.auto_renew || cancelledDailyJobsCount || relinkedDailyJobsCount || cancelledServiceJobs || cancelledAccounts.length || cancelledBookings.rowCount || removedRouteStops || impact.pendingChildIds.length || cancelledDocuments.length || adjustedDocuments.length || replacementDocuments.length || settlementRecords.length) await client.query(
         `INSERT INTO public.contract_events (
            contract_id, event_type, from_status, to_status, actor, reason, metadata
-         ) VALUES ($1, 'cancelled', $2, 'cancelled', $3, $4, $5::jsonb)`,
+         ) VALUES ($1, $2, $3, 'cancelled', $4, $5, $6::jsonb)`,
         [
           contractId,
+          alreadyCancelled ? 'billing_settled' : 'cancelled',
           contract.status,
           String(actor).trim(),
           String(reason).trim(),
@@ -1144,18 +1319,37 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
             nonMonetaryVoid: true,
             cancelledServiceJobs, cancelledBookingIds: cancelledBookings.rows.map(b=>b.id),
             removedRouteStops, pendingChildIds: impact.pendingChildIds,
-            cancelledDocuments, financeReview,
+            cancelledDocuments, adjustedDocuments, replacementDocuments, financeReview,
+            settlements: settlementRecords,
+            effectiveDate: effDateIst,
+            idempotencyKey: cleanIdemKey,
+            duplicateCoverageReview: impact.independentCoverage,
+            previewVersion: previewVersion || settlementSvc.computePreviewVersion(contract, impact),
           }),
         ]
       );
+
+      if (settlementRecords.length > 0) {
+        await client.query(
+          `INSERT INTO public.audit_logs (entity_type, entity_id, action, changed_by, before_state, after_state)
+           VALUES ('contract', $1, 'DCC_CANCELLATION_SETTLED', $2, $3::jsonb, $4::jsonb)`,
+          [
+            String(contractId),
+            String(actor).trim(),
+            JSON.stringify({ status: contract.status, documents: impact.documents.map((d) => ({ id: d.id, documentNumber: d.document_number, status: d.document_status, outstanding: Number(d.outstanding_balance || 0) })) }),
+            JSON.stringify({ reason: String(reason).trim(), effectiveDate: effDateIst, settlements: settlementRecords }),
+          ]
+        ).catch(() => null);
+      }
 
       return {
         contract: updContract.rows[0],
         cancelledDailyJobsCount, relinkedDailyJobsCount,
         cancelledAccounts,
         cancelledServiceJobs, cancelledBookingIds:cancelledBookings.rows.map(b=>b.id), removedRouteStops,
-        cancelledDocuments, financeReview, pendingChildIds:impact.pendingChildIds, duplicateCoverageReview:impact.independentCoverage,
-        idempotentReplay:alreadyCancelled,
+        cancelledDocuments, adjustedDocuments, replacementDocuments, financeReview, settlementRecords,
+        pendingChildIds:impact.pendingChildIds, duplicateCoverageReview:impact.independentCoverage,
+        idempotentReplay:alreadyCancelled && settlementRecords.length === 0,
       };
     };
 

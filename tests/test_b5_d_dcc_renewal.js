@@ -380,8 +380,11 @@ async function runTests() {
     )).rows[0];
     created.payIds.push(pay1.id);
 
-    // Allocate 500 to c2 child invoice
-    const allocReq = mockReq({ allocations: [{ invoiceId: createdInvs[0].id, contractId: createdChildren[0].id, amount: 500 }] });
+    // Allocate 500 to c2 child invoice (with required Idempotency-Key header)
+    const allocReq = mockReq(
+      { allocations: [{ invoiceId: createdInvs[0].id, contractId: createdChildren[0].id, amount: 500 }] },
+      { 'idempotency-key': `b5d-alloc-${RUN_TAG}-${pay1.id}` }
+    );
     const allocRes = mockRes();
     await handleFinanceRoute({
       method: 'POST',

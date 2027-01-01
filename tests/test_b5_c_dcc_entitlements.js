@@ -621,6 +621,11 @@ async function main() {
     // 7. Reversal accounting invariants, idempotency, re-completion & consumed>=qty guard
     await test('7. Admin override reversal restores consumed/remaining deterministically, blocks duplicate reversal, preserves original ledger & allows re-completion', async () => {
       const f = await createCustomerWithVehicle('c7');
+      const todayIst = dccEnt.toIstDateStr();
+      const [ty, tm] = todayIst.split('-').map(Number);
+      const lastDay = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
+      const cycleStart = `${ty}-${String(tm).padStart(2, '0')}-01`;
+      const cycleEnd = `${ty}-${String(tm).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
       const { contract } = await contractsPg.createContract({
         contractNumber: `B5C-CNT7-${suffix}`,
         contractType: 'dcc',
@@ -629,8 +634,8 @@ async function main() {
         businessUnitId: buId,
         cityId,
         serviceId: svcId,
-        startDate: '2026-12-01',
-        endDate: '2026-12-31',
+        startDate: cycleStart,
+        endDate: cycleEnd,
         actor: 'b5c_test',
       });
       createdIds.contract.push(contract.id);
@@ -651,10 +656,10 @@ async function main() {
         (err) => err.statusCode === 409
       );
 
-      // Complete
+      // Complete on active test-clock date (todayIst at 08:30 IST = 03:00 UTC)
       const p1 = await db.withTransaction((client) => dccEnt.punchDccJobWithEntitlement(client, {
-        jobDateIst: '2026-12-10',
-        completedAt: '2026-12-10T03:00:00.000Z',
+        jobDateIst: todayIst,
+        completedAt: `${todayIst}T03:00:00.000Z`,
         mutationId: crypto.randomUUID(),
         contractId: contract.id,
         vehicleId: f.vehicleId,
@@ -716,7 +721,7 @@ async function main() {
       assert.strictEqual(Number(reverseRow.balance_after), 26);
 
       // Re-complete via admin override -> creates NEW consume ledger entry + NEW completed_at
-      const newTs = '2026-12-10T06:30:00.000Z';
+      const newTs = `${todayIst}T06:30:00.000Z`;
       const ov2 = await db.withTransaction((client) => dccEnt.overrideDccJobStatusWithEntitlement(client, {
         jobId: p1.job.id,
         targetStatus: 'completed',
@@ -1075,7 +1080,7 @@ async function main() {
           method: 'POST',
           subPath: `/payments/${payId}/allocate`,
           query: new URLSearchParams(),
-          req: makeJsonReq({ allocations: [{ contractId: c2.id, invoiceId: invId, amount: 300 }] }),
+          req: makeJsonReq({ idempotencyKey: `b5c-alloc-conflict-${suffix}`, allocations: [{ contractId: c2.id, invoiceId: invId, amount: 300 }] }),
           res: makeMockRes(),
           authContext: { actor: { username: financeScope.username }, scope: financeScope },
         }),
@@ -1089,6 +1094,7 @@ async function main() {
         subPath: `/payments/${payId}/allocate`,
         query: new URLSearchParams(),
         req: makeJsonReq({
+          idempotencyKey: `b5c-alloc-valid-${suffix}`,
           allocations: [
             { invoiceId: invId, amount: 600 },
             { contractId: c2.id, amount: 200 },

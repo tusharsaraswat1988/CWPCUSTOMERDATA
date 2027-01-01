@@ -80,6 +80,42 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
   const dccSvc = deps.dccContractService || defaultDccContractService;
   const solarSvc = deps.solarAmcService || defaultSolarAmcService;
 
+  // GET /api/v1/contracts/admin/dcc-lifecycle (Series-grouped operational read model)
+  if (method === 'GET' && subPath === '/admin/dcc-lifecycle') {
+    orgScopeService.assertPermission(scope, 'ops.contracts.read');
+    if (!usePg) {
+      return sendSuccess(res, { series: [], summary: { totalSeries: 0, activeSeries: 0, upcomingRenewals: 0, renewalsDueToday: 0, renewalFailures: 0, endingContracts: 0, entitlementExceptions: 0, expiredSeries: 0, cancelledSeries: 0 } });
+    }
+    const requestedBuId = query && query.get('businessUnitId');
+    if (requestedBuId) orgScopeService.assertBusinessUnitAccess(scope, requestedBuId);
+    const cityId = query && query.get('cityId');
+    if (cityId) orgScopeService.assertCityAccess(scope, cityId, requestedBuId || null);
+    const scopedBuIds = !scope.isSuperadmin && scope.businessUnitIds?.size > 0
+      ? Array.from(scope.businessUnitIds)
+      : null;
+    const scopedCityIds = !scope.isSuperadmin && scope.cityIds?.size > 0
+      ? Array.from(scope.cityIds)
+      : null;
+    const includeHistoricalRaw = query && query.get('includeHistorical');
+    const includeHistorical = includeHistoricalRaw === null || includeHistoricalRaw === ''
+      ? true
+      : includeHistoricalRaw === 'true' || includeHistoricalRaw === '1';
+    const result = await contractsPg.listDccLifecycleSeries({
+      businessUnitId: requestedBuId || (scopedBuIds && scopedBuIds.length === 1 ? scopedBuIds[0] : null),
+      businessUnitIds: !requestedBuId && scopedBuIds && scopedBuIds.length > 1 ? scopedBuIds : null,
+      cityId: cityId || null,
+      cityIds: !cityId && scopedCityIds ? scopedCityIds : null,
+      search: (query && query.get('search')) || null,
+      status: (query && query.get('status')) || null,
+      autoRenew: (query && query.get('autoRenew')) || null,
+      staffId: (query && query.get('staffId')) || null,
+      renewalDateFrom: (query && query.get('renewalDateFrom')) || null,
+      renewalDateTo: (query && query.get('renewalDateTo')) || null,
+      includeHistorical,
+    });
+    return sendSuccess(res, result);
+  }
+
   // GET /api/v1/contracts/admin/renewals/runs
   if (method === 'GET' && subPath === '/admin/renewals/runs') {
     orgScopeService.assertPermission(scope, 'ops.contracts.read');
@@ -152,11 +188,17 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
              v.registration_no AS vehicle_registration_no,
              pkg.name AS package_name,
              inv.document_number AS invoice_number,
+             inv.doc_type AS invoice_doc_type,
+             inv.settlement_status AS invoice_settlement_status,
+             inv.due_date AS invoice_due_date,
+             inv.allocated_amount AS invoice_allocated_amount,
              inv.total_amount AS invoice_total_amount,
              inv.outstanding_balance AS invoice_outstanding_balance,
-             inv.document_status AS invoice_status
+             inv.document_status AS invoice_status,
+             ch.status AS child_contract_status
       FROM public.contract_renewal_runs r
       JOIN public.contracts c ON c.id = r.parent_contract_id
+      LEFT JOIN public.contracts ch ON ch.id = r.child_contract_id
       LEFT JOIN public.customers cust ON cust.id = c.customer_id
       LEFT JOIN public.vehicles v ON v.id = c.asset_id
       LEFT JOIN public.packages pkg ON pkg.id = COALESCE(r.replacement_package_id, c.package_id)
@@ -1121,41 +1163,117 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res,{notices});
   }
 
-  // Read-only impact preview: cancellation is scoped to the exact DCC contract + asset.
+  // Read-only impact & billing settlement preview: cancellation is scoped to the exact DCC contract + asset.
+  // Finance-only roles may read preview for already-cancelled contracts to settle remaining bills.
   const cancelPreviewMatch = subPath.match(/^\/([^/]+)\/cancel-preview$/);
   if (method === 'GET' && cancelPreviewMatch) {
-    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    const canManageContracts = orgScopeService.evaluatePermission(scope, 'ops.contracts.manage').allowed;
+    const canViewFinance = orgScopeService.evaluatePermission(scope, 'finance.ar.view').allowed;
+    if (!canManageContracts && !canViewFinance) {
+      orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    }
     if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
     const contractId = decodeURIComponent(cancelPreviewMatch[1]);
     const { contract } = await contractsPg.getContractById(contractId, { assertScope: (c) => assertPgContractScope(c, scope) });
     if (!contract || contract.contract_type !== 'dcc') return sendError(res, 'DCC contract required', 400, 'INVALID_CONTRACT_TYPE');
+    if (!canManageContracts && contract.status !== 'cancelled') {
+      return sendError(res, 'Forbidden: Contract management permission required to preview cancellation of an active contract.', 403, 'ROLE_PERMISSION_DENIED');
+    }
     const { loadCancellationImpact } = require('../../services/dccCancellationImpactService');
+    const { enrichCancellationPreview } = require('../../services/dccCancellationSettlementService');
     const { toIstDateStr } = require('../../services/dccEntitlementService');
-    const impact = await loadCancellationImpact(db, contract, toIstDateStr());
-    return sendSuccess(res, { impact });
+    const effectiveDate = (query && query.get('effectiveDate') && /^\d{4}-\d{2}-\d{2}$/.test(query.get('effectiveDate')))
+      ? query.get('effectiveDate')
+      : toIstDateStr();
+    const impact = await loadCancellationImpact(db, contract, effectiveDate);
+    const preview = await enrichCancellationPreview(db, { contract, impact, actorScope: scope, todayIst: effectiveDate });
+    return sendSuccess(res, { impact, preview });
+  }
+
+  // POST /api/v1/contracts/:id/settle-billing (already-cancelled DCC contract billing-only settlement)
+  // STRICT: finance.ar.view (read-only) NEVER grants write/settlement authority.
+  const settleBillingMatch = subPath.match(/^\/([^/]+)\/settle-billing$/);
+  if (method === 'POST' && settleBillingMatch) {
+    const canManageContracts = orgScopeService.evaluatePermission(scope, 'ops.contracts.manage').allowed;
+    const canSettleFinance = orgScopeService.evaluatePermission(scope, 'finance.invoice.cancel').allowed
+      || orgScopeService.evaluatePermission(scope, 'finance.bill.standard.issue').allowed
+      || orgScopeService.evaluatePermission(scope, 'finance.invoice.statutory.issue').allowed;
+    if (!canManageContracts && !canSettleFinance) {
+      return sendError(
+        res,
+        'Forbidden: Finance write permission (invoice cancel or billing issue) is required to settle bills. Read-only Finance access cannot modify settlements.',
+        403,
+        'FINANCE_WRITE_PERMISSION_DENIED'
+      );
+    }
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const contractId = decodeURIComponent(settleBillingMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    const { contract: existingContract } = await contractsPg.getContractById(contractId, {
+      assertScope: (c) => assertPgContractScope(c, scope)
+    });
+    if (!existingContract || existingContract.contract_type !== 'dcc') {
+      return sendError(res, 'DCC contract required', 400, 'INVALID_CONTRACT_TYPE');
+    }
+    if (existingContract.status !== 'cancelled') {
+      return sendError(res, 'Billing-only settlement is only available for already cancelled contracts. Use cancel endpoint for active contracts.', 409, 'CONTRACT_NOT_CANCELLED');
+    }
+    const dccEntSvc = createDccEntitlementService({ db });
+    const result = await dccEntSvc.cancelDccContractAndEntitlements({
+      contractId,
+      actor: actorName,
+      reason: body.reason !== undefined ? body.reason : 'Billing settlement reviewed',
+      effectiveDate: body.effectiveDate || null,
+      settlements: Array.isArray(body.settlements) ? body.settlements : [],
+      previewVersion: body.previewVersion || null,
+      idempotencyKey,
+      actorScope: scope,
+      reconcileReservationMismatch: Boolean(body.reconcileReservationMismatch),
+      isSuperadmin: Boolean(scope && scope.isSuperadmin),
+      assertScope: (c) => assertPgContractScope(c, scope)
+    });
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, result);
   }
 
   // POST /api/v1/contracts/:id/cancel
+  // STRICT: finance.ar.view (read-only) NEVER grants cancellation or settlement write authority.
   const cancelMatch = subPath.match(/^\/([^/]+)\/cancel$/);
   if (method === 'POST' && cancelMatch) {
-    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    const canManageContracts = orgScopeService.evaluatePermission(scope, 'ops.contracts.manage').allowed;
+    const canSettleFinance = orgScopeService.evaluatePermission(scope, 'finance.invoice.cancel').allowed
+      || orgScopeService.evaluatePermission(scope, 'finance.bill.standard.issue').allowed
+      || orgScopeService.evaluatePermission(scope, 'finance.invoice.statutory.issue').allowed;
+    if (!canManageContracts && !canSettleFinance) {
+      orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    }
     const contractId = decodeURIComponent(cancelMatch[1]);
-    const body = await readJsonBody(req);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
       const { contract: existingContract } = await contractsPg.getContractById(contractId, {
         assertScope: (c) => assertPgContractScope(c, scope)
       });
+      if (!canManageContracts && existingContract?.status !== 'cancelled') {
+        orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+      }
       if (existingContract && existingContract.contract_type === 'dcc') {
         const dccEntSvc = createDccEntitlementService({ db });
         const result = await dccEntSvc.cancelDccContractAndEntitlements({
           contractId,
           actor: actorName,
           reason: body.reason !== undefined ? body.reason : 'Cancelled by admin',
+          effectiveDate: body.effectiveDate || null,
+          settlements: Array.isArray(body.settlements) ? body.settlements : null,
+          previewVersion: body.previewVersion || null,
+          idempotencyKey,
+          actorScope: scope,
           reconcileReservationMismatch: Boolean(body.reconcileReservationMismatch),
           isSuperadmin: Boolean(scope && scope.isSuperadmin),
           assertScope: (c) => assertPgContractScope(c, scope)
         });
+        deps.invalidateLiveCustomersCache?.();
         return sendSuccess(res, result);
       }
       const result = await contractsPg.transitionContractStatus({
