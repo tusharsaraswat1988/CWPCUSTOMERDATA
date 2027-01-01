@@ -349,8 +349,13 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
     },
     {
       key: 'status',
-      label: 'Pool Status',
-      render: (r) => <StatusBadge label={formatBusinessStatus(r.status)} tone={creditTone(r.status)} />,
+      label: 'Status',
+      render: (r) => {
+        const rem = Number(r.remaining_unapplied_credit || 0);
+        const raw = r.status ? String(r.status).trim() : '';
+        const derived = raw || (rem <= 0 ? 'exhausted' : 'active');
+        return <StatusBadge label={formatBusinessStatus(derived, rem <= 0 ? 'Fully Used' : 'Available')} tone={creditTone(derived)} />;
+      },
     },
     {
       key: 'actions',
@@ -413,16 +418,18 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
     },
     {
       key: 'source_type',
-      label: 'Refund Source',
+      label: 'Refund From',
       render: (r) => (
         <div>
           <StatusBadge
-            label={r.source_type === 'customer_credit' ? 'Excess Credit Pool' : 'Unallocated Payment'}
+            label={r.source_type === 'customer_credit' ? 'Extra Credit' : 'Advance Payment'}
             tone={r.source_type === 'customer_credit' ? 'info' : 'neutral'}
           />
-          <p className="mt-0.5 text-[11px] text-slate-500">
-            {r.credit_balance_id ? `Pool ${r.credit_balance_id.slice(0, 8)}` : r.payment_id ? `Pay ${r.payment_id.slice(0, 8)}` : 'Legacy'}
-          </p>
+          {r.source_document_number || r.receipt_number ? (
+            <p className="mt-0.5 text-[11px] font-mono text-slate-500">
+              {r.source_document_number || r.receipt_number}
+            </p>
+          ) : null}
         </div>
       ),
     },
@@ -514,19 +521,19 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
       )}
 
       <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
-        <strong>Two-Class Credit Accounting:</strong> Credit Notes or Commercial Adjustments that only reduce an unpaid bill create <em>zero</em> customer credit pools. A Customer Credit Pool appears below only when an adjustment exceeds the bill&apos;s unpaid receivable (for example, adjusting an already-paid bill). Refunds strictly separate <strong>Excess Credit Pools</strong> from <strong>Unallocated Payments</strong>.
+        <strong>How Customer Credits work:</strong> Credits appear below only when an adjustment or cancellation leaves extra money for the customer (for example, adjusting an already-paid bill). Normal bill discounts simply reduce the unpaid bill directly.
       </div>
 
       <Card
-        title="Customer Credit Pools (Excess-Generating Credits Only)"
-        subtitle="1:1 source attribution, remaining balance conservation, and policy-controlled application or refund"
+        title="Extra Customer Credits"
+        subtitle="Unused credit balances that can be adjusted against another bill or refunded."
       >
         <DataTable
           columns={creditColumns}
           rows={credits}
           loading={creditsQuery.isLoading}
-          emptyTitle="No customer credit pools"
-          emptyDescription="Zero-excess Credit Notes settle directly against the parent bill without creating synthetic ₹0 pools."
+          emptyTitle="No extra customer credits"
+          emptyDescription="When an adjustment creates extra balance above a bill's due amount, it will appear here."
         />
       </Card>
 

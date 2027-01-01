@@ -18,21 +18,21 @@ import {
 } from '../../components/ui';
 import { CustomerSearchSelector } from '../../components/CustomerSearchSelector';
 import { extractIstDate, formatCurrency, formatIstDateTime, restRequest } from '../../lib/apiClient';
-import { formatBusinessStatus } from '../../lib/businessLanguage';
+import { formatBusinessStatus, formatDocTypeLabel, getDocTypeMeta } from '../../lib/businessLanguage';
 import { formatIstDateDisplay } from '../../lib/dateTime';
 import { useAuth } from '../../lib/authContext';
 
 const DOC_TYPE_OPTIONS = [
   { value: 'all', label: 'All Document Types' },
-  { value: 'standard_service_bill', label: 'Standard Service Bill' },
-  { value: 'commercial_adjustment_note', label: 'Commercial Adjustment Note' },
-  { value: 'tax_invoice', label: 'GST Tax Invoice' },
-  { value: 'bill_of_supply', label: 'Bill of Supply' },
-  { value: 'credit_note', label: 'Credit Note' },
-  { value: 'debit_note', label: 'Debit Note' },
-  { value: 'payment_receipt', label: 'Payment Receipt' },
-  { value: 'gst_receipt_voucher', label: 'GST Receipt Voucher' },
-  { value: 'gst_refund_voucher', label: 'GST Refund Voucher' },
+  { value: 'standard_service_bill', label: formatDocTypeLabel('standard_service_bill') },
+  { value: 'commercial_adjustment_note', label: formatDocTypeLabel('commercial_adjustment_note') },
+  { value: 'tax_invoice', label: formatDocTypeLabel('tax_invoice') },
+  { value: 'bill_of_supply', label: formatDocTypeLabel('bill_of_supply') },
+  { value: 'credit_note', label: formatDocTypeLabel('credit_note') },
+  { value: 'debit_note', label: formatDocTypeLabel('debit_note') },
+  { value: 'payment_receipt', label: formatDocTypeLabel('payment_receipt') },
+  { value: 'gst_receipt_voucher', label: formatDocTypeLabel('gst_receipt_voucher') },
+  { value: 'gst_refund_voucher', label: formatDocTypeLabel('gst_refund_voucher') },
 ];
 
 function docTone(status) {
@@ -526,11 +526,11 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
               render: (d) => (
                 <div>
                   <div className="font-mono text-xs font-bold text-slate-900">
-                    {d.document_number || <span className="italic text-amber-700">DRAFT v{d.version}</span>}
+                    {d.document_number || <span className="italic text-amber-700 font-sans font-semibold">Draft (Not Issued)</span>}
                   </div>
-                  <div className="text-[11px] text-slate-500 capitalize">
-                    {String(d.doc_type || '').replace(/_/g, ' ')}
-                    {d.adjustment_direction ? ` (${d.adjustment_direction})` : ''}
+                  <div className="text-[11px] text-slate-500">
+                    {formatDocTypeLabel(d.doc_type)}
+                    {d.adjustment_direction ? ` (${d.adjustment_direction === 'credit' ? 'Reduced' : 'Added'})` : ''}
                   </div>
                 </div>
               ),
@@ -578,11 +578,11 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
             },
             {
               key: 'status',
-              label: 'Lifecycle & Settlement',
+              label: 'Status',
               render: (d) => (
                 <div className="flex flex-wrap items-center gap-1">
                   <StatusBadge label={formatBusinessStatus(d.document_status)} tone={docTone(d.document_status)} />
-                  {d.settlement_status !== 'not_applicable' ? (
+                  {d.document_status !== 'draft' && d.settlement_status !== 'not_applicable' && String(d.derived_status || d.settlement_status).toLowerCase() !== String(d.document_status).toLowerCase() ? (
                     <StatusBadge label={formatBusinessStatus(d.derived_status || d.settlement_status)} tone={docTone(d.derived_status || d.settlement_status)} dot />
                   ) : null}
                 </div>
@@ -611,8 +611,8 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
       <Dialog
         open={editorOpen}
         onClose={() => setEditorOpen(false)}
-        title={editingDoc ? `Edit Draft Bill (v${editingDoc.version})` : 'Create Billing Document'}
-        subtitle="All totals, two-level discounts, and tax rules are calculated and validated on the server."
+        title={editingDoc ? 'Edit Draft Bill' : 'Create Bill / Invoice'}
+        subtitle="Totals, discounts, and GST (if applicable) are calculated automatically."
         size="xl"
         footer={
           <div className="flex flex-wrap items-center justify-between w-full gap-2">
@@ -694,9 +694,9 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
                 setPreviewResult(null);
               }}
               options={[
-                { value: 'standard_service_bill', label: 'Standard Service Bill (Non-GST)' },
-                { value: 'tax_invoice', label: 'GST Tax Invoice (Requires GST Policy)' },
-                { value: 'bill_of_supply', label: 'Bill of Supply (Exempt / Composition)' },
+                { value: 'standard_service_bill', label: formatDocTypeLabel('standard_service_bill') },
+                { value: 'tax_invoice', label: `${formatDocTypeLabel('tax_invoice')} (Needs Company GSTIN)` },
+                { value: 'bill_of_supply', label: formatDocTypeLabel('bill_of_supply') },
               ]}
             />
             <Select
@@ -724,6 +724,15 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
               ]}
             />
           </div>
+
+          {(() => {
+            const meta = getDocTypeMeta(form.docType);
+            return meta.description ? (
+              <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-900">
+                <strong>{meta.label}:</strong> {meta.description}
+              </div>
+            ) : null;
+          })()}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             <DatePicker
@@ -885,7 +894,7 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
             />
             <Textarea
               label="Internal Admin-Only Notes (Never Printed or Shown to Customer)"
-              placeholder="Internal staff/billing remarks — strictly excluded from PDFs & customer APIs..."
+              placeholder="Internal team notes — hidden from customer PDF & print..."
               value={form.internalNotes}
               onChange={(e) => setForm((f) => ({ ...f, internalNotes: e.target.value }))}
             />
@@ -923,14 +932,38 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
       <Drawer
         open={Boolean(selectedDocId)}
         onClose={() => setSelectedDocId(null)}
-        title={activeDoc ? (activeDoc.document_number || `Draft Document (v${activeDoc.version})`) : 'Document Details'}
-        subtitle={activeDoc ? `${String(activeDoc.doc_type || '').replace(/_/g, ' ').toUpperCase()} · ${formatCurrency(activeDoc.total_amount)}` : ''}
-        widthClass="max-w-4xl"
+        title={activeDoc ? (activeDoc.document_number || 'Draft Bill (Not Issued)') : 'Bill Details'}
+        subtitle={
+          activeDoc
+            ? `${formatDocTypeLabel(activeDoc.doc_type)} · ${activeDoc.customer_name || 'Customer'} · ${formatCurrency(activeDoc.total_amount)}`
+            : ''
+        }
+        widthClass="max-w-3xl"
       >
         {detailQuery.isLoading ? (
           <div className="text-xs text-slate-500 py-8 text-center">Loading document details...</div>
         ) : activeDoc ? (
           <div className="space-y-4 text-xs">
+            {/* Customer & Date Context */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 rounded-xl border border-slate-200 bg-white p-3">
+              <div>
+                <div className="text-[11px] text-slate-500">Customer</div>
+                <div className="font-semibold text-slate-900">{activeDoc.customer_name || 'Customer'}</div>
+                {activeDoc.customer_phone ? <div className="text-[11px] text-slate-500">{activeDoc.customer_phone}</div> : null}
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500">Business Unit</div>
+                <div className="font-medium text-slate-900">{activeDoc.business_unit_name || activeDoc.business_unit_code || '—'}</div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500">Issue Date</div>
+                <div className="font-medium text-slate-900">{activeDoc.issue_date ? formatIstDateDisplay(activeDoc.issue_date, { compact: true }) : '—'}</div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500">Due Date</div>
+                <div className="font-medium text-slate-900">{activeDoc.due_date ? formatIstDateDisplay(activeDoc.due_date, { compact: true }) : '—'}</div>
+              </div>
+            </div>
             {/* Render / Action Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -1001,82 +1034,84 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
             </div>
 
             {/* Draft & Lifecycle Actions */}
-            <div className="flex flex-wrap items-center gap-2">
-              {activeDoc.document_status === 'draft' && canEditDraft ? (
-                <>
-                  <Button size="sm" variant="tonal" icon="edit" onClick={() => openEditDraftModal(detail)}>
-                    Edit Draft
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    loading={issueExistingMutation.isPending}
-                    onClick={() => issueExistingMutation.mutate(activeDoc)}
-                  >
-                    Issue Draft Now
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    loading={voidDraftMutation.isPending}
-                    onClick={() => voidDraftMutation.mutate(activeDoc)}
-                  >
-                    Discard Draft
-                  </Button>
-                </>
-              ) : null}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {activeDoc.document_status === 'draft' && canEditDraft ? (
+                  <>
+                    <Button size="sm" variant="tonal" icon="edit" onClick={() => openEditDraftModal(detail)}>
+                      Edit Draft
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={issueExistingMutation.isPending}
+                      onClick={() => issueExistingMutation.mutate(activeDoc)}
+                    >
+                      Issue Draft Now
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      loading={voidDraftMutation.isPending}
+                      onClick={() => voidDraftMutation.mutate(activeDoc)}
+                    >
+                      Discard Draft
+                    </Button>
+                  </>
+                ) : null}
 
-              {activeDoc.document_status === 'issued' && activeDoc.doc_type === 'standard_service_bill' && canIssueStandard ? (
-                <>
-                  <Button
-                    size="sm"
-                    variant="tonal"
-                    onClick={() => setAdjDialog({ open: true, kind: 'commercial_adjustment_note', direction: 'credit', reason: '', itemName: 'Commercial Credit Adjustment', unitPrice: '' })}
-                  >
-                    Commercial Credit Adj
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => setAdjDialog({ open: true, kind: 'commercial_adjustment_note', direction: 'debit', reason: '', itemName: 'Commercial Debit Adjustment', unitPrice: '' })}
-                  >
-                    Commercial Debit Adj
-                  </Button>
-                </>
-              ) : null}
+                {activeDoc.document_status === 'issued' && activeDoc.doc_type === 'standard_service_bill' && canIssueStandard ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="tonal"
+                      onClick={() => setAdjDialog({ open: true, kind: 'commercial_adjustment_note', direction: 'credit', reason: '', itemName: 'Bill Reduction Adjustment', unitPrice: '' })}
+                    >
+                      Reduce Bill Amount
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setAdjDialog({ open: true, kind: 'commercial_adjustment_note', direction: 'debit', reason: '', itemName: 'Extra Charge Adjustment', unitPrice: '' })}
+                    >
+                      Add Extra Charge
+                    </Button>
+                  </>
+                ) : null}
 
-              {activeDoc.document_status === 'issued' && ['tax_invoice', 'bill_of_supply'].includes(activeDoc.doc_type) && canIssueStatutory ? (
-                <>
+                {activeDoc.document_status === 'issued' && ['tax_invoice', 'bill_of_supply'].includes(activeDoc.doc_type) && canIssueStatutory ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="tonal"
+                      onClick={() => setAdjDialog({ open: true, kind: 'credit_note', direction: 'credit', reason: '', itemName: 'Credit Note Adjustment', unitPrice: '' })}
+                    >
+                      Issue GST Credit Note
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setAdjDialog({ open: true, kind: 'debit_note', direction: 'debit', reason: '', itemName: 'Debit Note Adjustment', unitPrice: '' })}
+                    >
+                      Issue GST Debit Note
+                    </Button>
+                  </>
+                ) : null}
+
+                {activeDoc.document_status === 'issued' && Number(activeDoc.outstanding_balance || 0) > 0 ? (
                   <Button
                     size="sm"
-                    variant="tonal"
-                    onClick={() => setAdjDialog({ open: true, kind: 'credit_note', direction: 'credit', reason: '', itemName: 'Credit Note Adjustment', unitPrice: '' })}
+                    variant="ghost"
+                    onClick={() => setWriteOffDialog({ open: true, amount: String(activeDoc.outstanding_balance), reason: '' })}
                   >
-                    Issue Credit Note
+                    Write Off Balance
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => setAdjDialog({ open: true, kind: 'debit_note', direction: 'debit', reason: '', itemName: 'Debit Note Adjustment', unitPrice: '' })}
-                  >
-                    Issue Debit Note
-                  </Button>
-                </>
-              ) : null}
+                ) : null}
+              </div>
 
               {activeDoc.document_status === 'issued' && canCancelDoc ? (
                 <Button size="sm" variant="danger" onClick={() => setCancelDialog({ open: true, reason: '' })}>
-                  Cancel Document
-                </Button>
-              ) : null}
-
-              {activeDoc.document_status === 'issued' && Number(activeDoc.outstanding_balance || 0) > 0 ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setWriteOffDialog({ open: true, amount: String(activeDoc.outstanding_balance), reason: '' })}
-                >
-                  Write-Off (Owner Policy Gated)
+                  Cancel Bill
                 </Button>
               ) : null}
             </div>
@@ -1088,19 +1123,19 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
                 <div className="text-sm font-bold text-slate-900">{formatCurrency(activeDoc.total_amount)}</div>
               </div>
               <div className="rounded-xl border border-slate-200 p-2.5">
-                <div className="text-slate-500">Allocated Paid</div>
+                <div className="text-slate-500">Paid So Far</div>
                 <div className="text-sm font-bold text-emerald-700">{formatCurrency(activeDoc.allocated_amount)}</div>
               </div>
               <div className="rounded-xl border border-slate-200 p-2.5">
-                <div className="text-slate-500">Direct Credit</div>
+                <div className="text-slate-500">Bill Reduction</div>
                 <div className="text-sm font-bold text-sky-700">{formatCurrency(activeDoc.credited_amount)}</div>
               </div>
               <div className="rounded-xl border border-slate-200 p-2.5">
-                <div className="text-slate-500">Carry-Fwd Credit</div>
+                <div className="text-slate-500">Credit Applied</div>
                 <div className="text-sm font-bold text-indigo-700">{formatCurrency(activeDoc.external_credit_applied_amount)}</div>
               </div>
               <div className="rounded-xl border border-slate-200 p-2.5">
-                <div className="text-slate-500">Outstanding</div>
+                <div className="text-slate-500">Balance Due</div>
                 <div className="text-sm font-bold text-rose-700">{formatCurrency(activeDoc.outstanding_balance)}</div>
               </div>
             </div>
@@ -1110,10 +1145,10 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
               <Card title="Customer-Visible Notes" padding="p-3">
                 <p className="text-slate-700 whitespace-pre-wrap">{activeDoc.customer_notes || 'No customer-visible notes.'}</p>
               </Card>
-              <Card title="Internal Admin-Only Notes (Confidential)" padding="p-3">
+              <Card title="Internal Team Notes (Private)" padding="p-3">
                 <div className="rounded-lg bg-amber-50 border border-amber-200 p-2 text-amber-950">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-amber-800 mb-1">
-                    Excluded from PDF, Print &amp; Customer APIs
+                    Hidden from customer copy &amp; print
                   </div>
                   <p className="whitespace-pre-wrap">{activeDoc.internal_notes || 'No internal remarks.'}</p>
                 </div>
@@ -1184,30 +1219,30 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
                 )}
               </Card>
 
-              <Card title={`Credit Pools & Events (${(detail?.creditEvents || []).length})`} padding="p-3">
+              <Card title={`Credits & History (${(detail?.creditEvents || []).length})`} padding="p-3">
                 {(detail?.creditPools || []).length > 0 ? (
                   <div className="mb-2 space-y-1">
                     {detail.creditPools.map((p) => (
                       <div key={p.id} className="rounded-lg bg-sky-50 border border-sky-200 p-2">
                         <div className="font-semibold text-sky-900">
-                          Excess Pool: {formatCurrency(p.excess_credit_generated)} · Remaining: {formatCurrency(p.remaining_unapplied_credit)}
+                          Extra Credit: {formatCurrency(p.excess_credit_generated)} · Remaining: {formatCurrency(p.remaining_unapplied_credit)}
                         </div>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <p className="text-[11px] text-slate-500 mb-2">No excess credit pools linked to this document.</p>
+                  <p className="text-[11px] text-slate-500 mb-2">No extra customer credits linked to this bill.</p>
                 )}
                 {(detail?.creditEvents || []).length === 0 ? (
-                  <p className="text-slate-500">No credit events recorded.</p>
+                  <p className="text-slate-500">No credit activity recorded.</p>
                 ) : (
                   <div className="space-y-1">
                     {detail.creditEvents.map((ev) => (
                       <div key={ev.id} className="flex items-center justify-between border-b border-slate-100 pb-1">
                         <div>
-                          <span className="font-semibold">{ev.event_type}</span>
+                          <span className="font-semibold">{formatBusinessStatus(ev.event_type)}</span>
                           <span className="ml-1.5 text-[11px] text-slate-500">
-                            {ev.credit_balance_id ? `Pool ${String(ev.credit_balance_id).slice(0, 8)}` : 'Doc-level (No Pool)'}
+                            {ev.credit_balance_id ? 'Extra Credit' : 'Bill Adjustment'}
                           </span>
                         </div>
                         <span className="font-semibold">{formatCurrency(ev.amount)}</span>

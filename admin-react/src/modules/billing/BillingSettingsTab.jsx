@@ -12,17 +12,18 @@ import {
   useToast,
 } from '../../components/ui';
 import { formatIstDateTime, restRequest } from '../../lib/apiClient';
+import { formatBusinessStatus, formatDocTypeLabel } from '../../lib/businessLanguage';
 import { useAuth } from '../../lib/authContext';
 
 const SERIES_DOC_TYPES = [
-  { value: 'standard_service_bill', label: 'Standard Service Bill (BU-scoped)' },
-  { value: 'commercial_adjustment_note', label: 'Commercial Adjustment Note (BU-scoped)' },
-  { value: 'tax_invoice', label: 'GST Tax Invoice (Statutory — Superadmin)' },
-  { value: 'bill_of_supply', label: 'Bill of Supply (Statutory — Superadmin)' },
-  { value: 'credit_note', label: 'GST Credit Note (Statutory — Superadmin)' },
-  { value: 'debit_note', label: 'GST Debit Note (Statutory — Superadmin)' },
-  { value: 'gst_receipt_voucher', label: 'GST Receipt Voucher (Statutory — Superadmin)' },
-  { value: 'gst_refund_voucher', label: 'GST Refund Voucher (Statutory — Superadmin)' },
+  { value: 'standard_service_bill', label: 'Service Bill (Non-GST) — Per Business Unit' },
+  { value: 'commercial_adjustment_note', label: 'Bill Adjustment Note (Non-GST) — Per Business Unit' },
+  { value: 'tax_invoice', label: 'GST Tax Invoice — Per Company GSTIN' },
+  { value: 'bill_of_supply', label: 'Bill of Supply (GST-Exempt) — Per Company GSTIN' },
+  { value: 'credit_note', label: 'GST Credit Note — Per Company GSTIN' },
+  { value: 'debit_note', label: 'GST Debit Note — Per Company GSTIN' },
+  { value: 'gst_receipt_voucher', label: 'GST Advance Receipt — Per Company GSTIN' },
+  { value: 'gst_refund_voucher', label: 'GST Refund Voucher — Per Company GSTIN' },
 ];
 
 const STATUTORY_TYPES = new Set([
@@ -401,14 +402,23 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
     {
       key: 'doc_type',
       label: 'Document Type',
-      render: (r) => (
-        <div>
-          <p className="font-medium text-slate-900">{r.doc_type}</p>
-          <p className="text-[11px] text-slate-500">{r.scope_type} · {r.scope_id?.slice(0, 8)}</p>
-        </div>
-      ),
+      render: (r) => {
+        const buMatch = businessUnits.find((b) => String(b.id) === String(r.scope_id));
+        const supMatch = suppliers.find((s) => String(s.id) === String(r.scope_id));
+        const scopeLabel = buMatch?.name || supMatch?.legal_entity_name || (r.scope_type === 'supplier_gst_registration' ? 'Company GSTIN' : 'Business Unit');
+        return (
+          <div>
+            <p className="font-medium text-slate-900">{formatDocTypeLabel(r.doc_type)}</p>
+            <p className="text-[11px] text-slate-500">{scopeLabel}</p>
+          </div>
+        );
+      },
     },
-    { key: 'financial_year', label: 'FY' },
+    {
+      key: 'financial_year',
+      label: 'FY',
+      render: (r) => <span className="whitespace-nowrap font-medium text-slate-700">{r.financial_year}</span>,
+    },
     {
       key: 'prefix',
       label: 'Prefix & Range',
@@ -416,7 +426,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
         <div className="text-xs">
           <span className="font-mono font-semibold text-slate-900">{r.prefix}</span>
           <span className="ml-1 text-slate-500">
-            (Start: {r.starting_serial}, Last: {r.last_issued_seq}{r.max_serial ? `, Max: ${r.max_serial}` : ''})
+            (Start: {r.starting_serial}, Last: {r.last_issued_seq ?? 'None'}{r.max_serial ? `, Max: ${r.max_serial}` : ''})
           </span>
         </div>
       ),
@@ -424,7 +434,10 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
     {
       key: 'status',
       label: 'Status',
-      render: (r) => <StatusBadge label={r.status === 'superseded' && !r.activated_at && String(r.superseded_reason || '').startsWith('Draft discarded: ') ? 'Discarded' : r.status} tone={seriesTone(r.status)} />,
+      render: (r) => {
+        const discarded = r.status === 'superseded' && !r.activated_at && String(r.superseded_reason || '').startsWith('Draft discarded: ');
+        return <StatusBadge label={discarded ? 'Discarded' : formatBusinessStatus(r.status)} tone={seriesTone(r.status)} />;
+      },
     },
     {
       key: 'activated_at',
@@ -576,11 +589,64 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
               value={brandingForm.brandTagline}
               onChange={(e) => setBrandingForm((p) => ({ ...p, brandTagline: e.target.value }))}
             />
-            <Input
-              label="Logo Asset URL (HTTPS)"
-              value={brandingForm.logoAssetUrl}
-              onChange={(e) => setBrandingForm((p) => ({ ...p, logoAssetUrl: e.target.value }))}
-            />
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700">Company Logo (shown on Bills &amp; Receipts)</label>
+              <div className="flex items-center gap-3">
+                <div className="h-12 w-12 shrink-0 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden">
+                  {brandingForm.logoAssetUrl ? (
+                    <img src={brandingForm.logoAssetUrl} alt="Company logo preview" className="h-full w-full object-contain" />
+                  ) : (
+                    <span className="text-[10px] text-slate-400">No logo</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        if (file.size > 512 * 1024) {
+                          toast.error('Please upload a logo smaller than 512 KB.');
+                          return;
+                        }
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === 'string') {
+                            setBrandingForm((p) => ({ ...p, logoAssetUrl: reader.result }));
+                          }
+                        };
+                        reader.readAsDataURL(file);
+                        e.target.value = '';
+                      }}
+                    />
+                    {brandingForm.logoAssetUrl ? 'Change Logo' : 'Upload Logo'}
+                  </label>
+                  {brandingForm.logoAssetUrl ? (
+                    <>
+                      <a
+                        href={brandingForm.logoAssetUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50"
+                      >
+                        View
+                      </a>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setBrandingForm((p) => ({ ...p, logoAssetUrl: '' }))}
+                      >
+                        Remove
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500">PNG, JPG, WebP, or SVG (max 512 KB). Click Save Branding after uploading.</p>
+            </div>
             <Input
               label="Support Contact Info"
               value={brandingForm.contactInfo}
@@ -600,7 +666,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
           />
 
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
-            <p className="text-xs font-semibold text-slate-700">Seller Bank / UPI Payment Instructions Snapshot</p>
+            <p className="text-xs font-semibold text-slate-700">Bank &amp; UPI Details (Printed on Customer Bills)</p>
             <div className="grid gap-2 md:grid-cols-3">
               <Input label="Bank Name" value={brandingForm.bankName} onChange={(e) => setBrandingForm((p) => ({ ...p, bankName: e.target.value }))} />
               <Input label="Account Name" value={brandingForm.accountName} onChange={(e) => setBrandingForm((p) => ({ ...p, accountName: e.target.value }))} />
@@ -613,10 +679,10 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
         </div>
       </Card>
 
-      {/* Supplier GST Registrations & Owner D-12 Fail-Closed Summary */}
+      {/* Our Company GST Registrations */}
       <Card
-        title="GST Registrations"
-        subtitle="Add your business GSTIN details to enable statutory GST Tax Invoices and Bills of Supply."
+        title="Our Company GST Registrations (CWP)"
+        subtitle="Add CWP's own branch/state GSTIN here so you can issue official GST Tax Invoices. (Customer GSTINs are saved on each customer's profile, not here.)"
         actions={
           <Button
             size="sm"
@@ -624,7 +690,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
             disabled={!canManageGst}
             onClick={() => setSupDialog((p) => ({ ...p, open: true }))}
           >
-            Add Supplier GSTIN
+            Add Company GSTIN
           </Button>
         }
       >
@@ -632,8 +698,8 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
           columns={supplierColumns}
           rows={suppliers}
           loading={suppliersQuery.isLoading}
-          emptyTitle="No GST registration added yet"
-          emptyDescription="Add a Business Unit GSTIN once tax invoicing is ready to be enabled."
+          emptyTitle="No company GST registration added yet"
+          emptyDescription="Add our company GSTIN when you are ready to issue official GST Tax Invoices."
         />
       </Card>
 
@@ -658,7 +724,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
       >
         <div className="space-y-3 text-xs">
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-amber-900">
-            <strong>8-Step Lock Notice:</strong> Once activated, prefix, financial year, starting serial, and scope become immutable. You must supersede the series or roll over to a new FY to change numbering.
+            <strong>Permanent Numbering Rule:</strong> Once activated, the prefix, financial year, starting number, and scope cannot be edited in place. Start a replacement series or new financial year to change numbering later.
           </div>
 
           <Select
@@ -713,7 +779,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
               onChange={(e) => setSeriesForm((p) => ({ ...p, startingSerial: e.target.value }))}
             />
             <Input
-              label="6. Zero Padding (0–8) & Optional Max"
+              label="6. Zero Padding (0–8)"
               type="number"
               min="0"
               max="8"
@@ -723,7 +789,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
           </div>
 
           <Input
-            label="Optional Max Serial Limit"
+            label="7. Optional Max Serial Limit"
             type="number"
             min="1"
             placeholder="Leave blank for unlimited"
@@ -732,7 +798,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
           />
 
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-            <p className="font-semibold text-slate-700">7. Live Generated Number Preview:</p>
+            <p className="font-semibold text-slate-700">Live Generated Number Preview:</p>
             <p className="mt-1 font-mono text-sm text-slate-900">First: <strong>{previewFirst}</strong> · Next: <strong>{previewNext}</strong></p>
             {rule46TooLong && (
               <p className="mt-1 text-red-700 font-medium">Statutory Rule 46 violation: {previewFirst.length} characters exceeds the 16-character ceiling.</p>
@@ -838,7 +904,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
         subtitle="Percentage discount thresholds above which bills require explicit finance approval before issuance & payment."
         actions={
           <StatusBadge
-            label={discPolicyQuery.data?.policies?.[0]?.is_configured ? 'Configured' : 'Unconfigured (Fail-Closed)'}
+            label={discPolicyQuery.data?.policies?.[0]?.is_configured ? 'Saved & Active' : 'Default Preview (Not Saved Yet)'}
             tone={discPolicyQuery.data?.policies?.[0]?.is_configured ? 'success' : 'warning'}
           />
         }
@@ -882,11 +948,11 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
         )}
       </Card>
 
-      {/* Add Supplier GSTIN Dialog */}
+      {/* Add Our Company GSTIN Dialog */}
       <Dialog
         open={supDialog.open}
         onClose={() => setSupDialog((p) => ({ ...p, open: false }))}
-        title="Add Supplier GST Registration"
+        title="Add Our Company GSTIN (CWP)"
         size="md"
         footer={
           <>
@@ -896,12 +962,15 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
               disabled={!supDialog.legalEntityName.trim() || supDialog.gstin.trim().length !== 15}
               onClick={() => createSupplierMutation.mutate()}
             >
-              Save Supplier GSTIN
+              Save Company GSTIN
             </Button>
           </>
         }
       >
         <div className="space-y-3">
+          <div className="rounded-lg border border-blue-200 bg-blue-50 p-2.5 text-xs text-blue-900">
+            In GST terms, CWP is the service supplier. Enter <strong>our own company/branch GSTIN</strong> here — customer GSTINs belong on each customer&apos;s profile.
+          </div>
           <Input
             label="Legal Entity Name *"
             value={supDialog.legalEntityName}
@@ -909,7 +978,8 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
           />
           <div className="grid gap-3 md:grid-cols-2">
             <Input
-              label="Supplier GSTIN (15 chars) *"
+              label="Company GSTIN (15 characters) *"
+              placeholder="e.g. 09ABCDE1234F1Z5"
               maxLength={15}
               value={supDialog.gstin}
               onChange={(e) => setSupDialog((p) => ({ ...p, gstin: e.target.value.toUpperCase() }))}

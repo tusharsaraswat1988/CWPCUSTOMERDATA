@@ -240,3 +240,81 @@ export function sanitizeBusinessError(err, fallback = 'Changes could not be save
   }
   return sanitizeBusinessText(raw) || fallback;
 }
+
+/**
+ * Canonical Billing & Finance document type registry.
+ * Shared across Bills, Create Bill, Billing Settings, Credits & Refunds, and Payment Matching.
+ */
+export const BILLING_DOC_TYPE_META = Object.freeze({
+  standard_service_bill: {
+    label: 'Service Bill (Non-GST)',
+    shortLabel: 'Service Bill',
+    category: 'Non-GST',
+    description: 'Regular service bill without GST tax.',
+  },
+  commercial_adjustment_note: {
+    label: 'Bill Adjustment Note (Non-GST)',
+    shortLabel: 'Adjustment Note',
+    category: 'Non-GST',
+    description: 'Adjusts an issued regular service bill amount up or down.',
+  },
+  tax_invoice: {
+    label: 'GST Tax Invoice',
+    shortLabel: 'GST Tax Invoice',
+    category: 'GST',
+    description: 'Official tax invoice with GST breakdown (requires our company GSTIN).',
+  },
+  bill_of_supply: {
+    label: 'Bill of Supply (GST-Exempt)',
+    shortLabel: 'Bill of Supply',
+    category: 'GST',
+    description: 'Official bill for GST-exempt or composition sales (requires our company GSTIN).',
+  },
+  credit_note: {
+    label: 'GST Credit Note',
+    shortLabel: 'GST Credit Note',
+    category: 'GST',
+    description: 'Reduces the amount on an issued GST Tax Invoice.',
+  },
+  debit_note: {
+    label: 'GST Debit Note',
+    shortLabel: 'GST Debit Note',
+    category: 'GST',
+    description: 'Adds charges to an issued GST Tax Invoice.',
+  },
+  payment_receipt: {
+    label: 'Payment Receipt',
+    shortLabel: 'Payment Receipt',
+    category: 'Receipt',
+    description: 'Proof of confirmed payment received from the customer.',
+  },
+  gst_receipt_voucher: {
+    label: 'GST Advance Receipt',
+    shortLabel: 'GST Advance Receipt',
+    category: 'GST',
+    description: 'Official receipt for a GST advance payment.',
+  },
+  gst_refund_voucher: {
+    label: 'GST Refund Voucher',
+    shortLabel: 'GST Refund Voucher',
+    category: 'GST',
+    description: 'Official voucher for a refunded GST advance payment.',
+  },
+});
+
+export function getDocTypeMeta(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  if (BILLING_DOC_TYPE_META[key]) return { code: key, ...BILLING_DOC_TYPE_META[key] };
+  return {
+    code: key,
+    label: formatBusinessStatus(raw, 'Document'),
+    shortLabel: formatBusinessStatus(raw, 'Document'),
+    category: 'Other',
+    description: '',
+  };
+}
+
+export function formatDocTypeLabel(raw, { short = false } = {}) {
+  const meta = getDocTypeMeta(raw);
+  return short ? meta.shortLabel : meta.label;
+}

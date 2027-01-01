@@ -340,18 +340,35 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       const params = [];
       if (businessUnitId) {
         params.push(businessUnitId);
-        conds.push(`business_unit_id = $${params.length}`);
+        conds.push(`fle.business_unit_id = $${params.length}`);
       } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
         params.push(Array.from(scope.businessUnitIds));
-        conds.push(`business_unit_id = ANY($${params.length}::uuid[])`);
+        conds.push(`fle.business_unit_id = ANY($${params.length}::uuid[])`);
       }
       const customerId = query && query.get('customerId');
       if (customerId) {
         params.push(customerId);
-        conds.push(`customer_id = $${params.length}`);
+        conds.push(`fle.customer_id = $${params.length}`);
       }
-      const r = await db.query(`SELECT * FROM public.financial_ledger_entries WHERE ${conds.join(' AND ')} ORDER BY recorded_at DESC LIMIT 250`, params);
-      return sendSuccess(res, { entries: r.rows });
+      const r = await db.query(
+        `SELECT fle.*,
+                cust.name AS customer_name,
+                pay.receipt_number AS payment_receipt_number,
+                bd.document_number AS bill_document_number
+         FROM public.financial_ledger_entries fle
+         LEFT JOIN public.customers cust ON cust.id = fle.customer_id
+         LEFT JOIN public.payments pay ON fle.source_document_type = 'payment' AND pay.id = fle.source_document_id
+         LEFT JOIN public.billing_documents bd ON fle.source_document_type IN ('invoice', 'billing_document', 'credit_note', 'debit_note', 'commercial_adjustment_note') AND bd.id = fle.source_document_id
+         WHERE ${conds.join(' AND ')}
+         ORDER BY fle.recorded_at DESC
+         LIMIT 250`,
+        params
+      );
+      const entries = r.rows.map((row) => ({
+        ...row,
+        source_ref_label: row.payment_receipt_number || row.bill_document_number || row.transaction_ref || null,
+      }));
+      return sendSuccess(res, { entries });
     }
     const entries = ledger.listEntries({
       scope,
@@ -1065,11 +1082,20 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
                 p_cust.handed_over_at,
                 p_cust.handed_over_by,
                 p_cust.linked_advance_id,
+                p_cust.booking_id,
+                p_cust.requested_allocations,
                 st.name AS collected_by_staff_name,
-                st.staff_code AS collected_by_staff_code
+                st.staff_code AS collected_by_staff_code,
+                bk.status AS booking_status,
+                bk.start_date AS booking_start_date,
+                bk.end_date AS booking_end_date,
+                bk.total_amount AS booking_total_amount,
+                bk.due_amount AS booking_due_amount,
+                bk.asset_type AS booking_asset_type
          FROM public.v_payments_effective vpe
          LEFT JOIN public.payments p_cust ON p_cust.id = vpe.id
          LEFT JOIN public.staff st ON st.id = p_cust.collected_by_staff_id
+         LEFT JOIN public.bookings bk ON bk.id = p_cust.booking_id
          WHERE ${conds.join(' AND ')}
          ORDER BY vpe.effective_payment_date DESC, vpe.recorded_at DESC
          LIMIT $${params.length - 1} OFFSET $${params.length}`,
@@ -1105,9 +1131,16 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       const customerId = query && query.get('customerId');
       if (customerId) { params.push(customerId); conds.push(`p.customer_id = $${params.length}`); }
       const r = await db.query(
-        `SELECT p.*, cust.name AS customer_name
+        `SELECT p.*, cust.name AS customer_name, cust.phone AS customer_phone,
+                bk.status AS booking_status,
+                bk.start_date AS booking_start_date,
+                bk.end_date AS booking_end_date,
+                bk.total_amount AS booking_total_amount,
+                bk.due_amount AS booking_due_amount,
+                bk.asset_type AS booking_asset_type
          FROM public.payments p
          LEFT JOIN public.customers cust ON cust.id = p.customer_id
+         LEFT JOIN public.bookings bk ON bk.id = p.booking_id
          WHERE ${conds.join(' AND ')}
          ORDER BY p.recorded_at DESC
          LIMIT 250`,
@@ -1912,19 +1945,49 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         bConds.push(`(b.city_id IS NULL OR b.city_id = ANY($${bParams.length}::uuid[]))`);
       }
 
-      const [invAgg, bAgg] = await Promise.all([
+      const [invAgg, bAgg, invRowsRes, bRowsRes] = await Promise.all([
         db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding FROM public.billing_documents WHERE ${invConds.join(' AND ')}`, invParams),
-        db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0)))),0)::numeric AS due_total FROM public.bookings b WHERE ${bConds.join(' AND ')}`, bParams)
+        db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0)))),0)::numeric AS due_total FROM public.bookings b WHERE ${bConds.join(' AND ')}`, bParams),
+        db.query(
+          `SELECT bd.id, bd.document_number AS invoice_number, bd.doc_type, bd.customer_id,
+                  cust.name AS customer_name, cust.phone AS customer_phone,
+                  bd.total_amount, bd.outstanding_balance AS due_amount,
+                  bd.due_date, bd.issue_date, 'invoice' AS item_kind
+           FROM public.billing_documents bd
+           LEFT JOIN public.customers cust ON cust.id = bd.customer_id
+           WHERE ${invConds.map((c) => c.replace(/\b(doc_type|document_status|outstanding_balance|business_unit_id|city_id)\b/g, 'bd.$1')).join(' AND ')}
+           ORDER BY bd.due_date ASC NULLS LAST, bd.outstanding_balance DESC
+           LIMIT 50`,
+          invParams
+        ),
+        db.query(
+          `SELECT b.id, b.customer_id,
+                  cust.name AS customer_name, cust.phone AS customer_phone,
+                  b.start_date, b.end_date, b.total_amount,
+                  GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))) AS due_amount,
+                  'booking' AS item_kind
+           FROM public.bookings b
+           LEFT JOIN public.customers cust ON cust.id = b.customer_id
+           WHERE ${bConds.join(' AND ')}
+           ORDER BY b.end_date ASC NULLS LAST, due_amount DESC
+           LIMIT 50`,
+          bParams
+        ),
       ]);
       const invOut = Number(invAgg.rows[0]?.outstanding || 0);
       const bookDue = Number(bAgg.rows[0]?.due_total || 0);
+      const receivablesList = [
+        ...invRowsRes.rows.map((row) => ({ ...row, kind: 'invoice' })),
+        ...bRowsRes.rows.map((row) => ({ ...row, kind: 'booking', booking_id: row.id })),
+      ].sort((a, b) => Number(b.due_amount || 0) - Number(a.due_amount || 0)).slice(0, 80);
       return sendSuccess(res, {
         persistenceMode: 'postgresql',
         invoiceOutstandingCount: invAgg.rows[0]?.cnt || 0,
         invoiceOutstandingTotal: invOut,
         bookingDueCount: bAgg.rows[0]?.cnt || 0,
         bookingDueTotal: bookDue,
-        totalOutstanding: Math.round(((invOut + bookDue) + Number.EPSILON) * 100) / 100
+        totalOutstanding: Math.round(((invOut + bookDue) + Number.EPSILON) * 100) / 100,
+        receivables: receivablesList,
       });
     }
     const resData = receivables.getReceivablesSummary({

@@ -9,7 +9,7 @@ import {
   extractIstDate,
 } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
-import { formatBusinessStatus } from '../lib/businessLanguage';
+import { formatBusinessStatus, formatDocTypeLabel } from '../lib/businessLanguage';
 import { useAuth } from '../lib/authContext';
 import {
   Button,
@@ -176,6 +176,8 @@ export default function FinancePage() {
   const [verifyStaffFilter, setVerifyStaffFilter] = useState('all');
   const [handoverTarget, setHandoverTarget] = useState(null);
   const [reviewTarget, setReviewTarget] = useState(null);
+  const [rejectTarget, setRejectTarget] = useState(null);
+  const [rejectReason, setRejectReason] = useState('');
   const [leaveUnallocated, setLeaveUnallocated] = useState(false);
   const [reviewError, setReviewError] = useState('');
   const [handoverAccountId, setHandoverAccountId] = useState('');
@@ -184,6 +186,7 @@ export default function FinancePage() {
   const [allocBookingId, setAllocBookingId] = useState('');
   const [allocInvoiceId, setAllocInvoiceId] = useState('');
   const [allocAmount, setAllocAmount] = useState('');
+  const [allocManualMode, setAllocManualMode] = useState(false);
   const [downloadingReceiptId, setDownloadingReceiptId] = useState(null);
 
   const handleDownloadReceipt = async (receiptDoc) => {
@@ -583,6 +586,8 @@ export default function FinancePage() {
       setVerifyNote('');
       setHandoverTarget(null);
       setReviewTarget(null);
+      setRejectTarget(null);
+      setRejectReason('');
       setReviewError('');
       setHandoverAccountId('');
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
@@ -609,12 +614,10 @@ export default function FinancePage() {
     },
   });
 
-  function rejectPayment(paymentId) {
-    if (!verifyNote.trim()) {
-      toast.error('Enter a verification note explaining the rejection.');
-      return;
-    }
-    verifyMutation.mutate({ paymentId, decision: 'reject', note: verifyNote.trim() });
+  function rejectPayment(payment) {
+    if (!payment || typeof payment !== 'object') return;
+    setRejectReason(verifyNote.trim() || '');
+    setRejectTarget(payment);
   }
 
   const convertToAdvanceMutation = useMutation({
@@ -916,7 +919,7 @@ export default function FinancePage() {
       render: (p) => (
         <div>
           <div className="font-medium text-slate-900">{p.customer_name || p.customerName || p.customer_id || '—'}</div>
-          <div className="text-[11px] text-slate-500">{p.payment_mode || p.paymentMode || 'manual'} {p.reference_number ? `· ${p.reference_number}` : ''}</div>
+          <div className="text-[11px] text-slate-500">{String(p.payment_mode || p.paymentMode || 'manual').replace(/_/g, ' ').toUpperCase()} {p.reference_number ? `· ${p.reference_number}` : ''}</div>
         </div>
       ),
     },
@@ -968,15 +971,21 @@ export default function FinancePage() {
     },
     {
       key: 'allocation',
-      label: 'Unallocated',
-      render: (p) =>
-        isPaymentConfirmed(p) ? (
-          <span className="text-xs font-medium text-slate-700">
-            {formatCurrency(p.unallocated_credit_amount ?? p.unallocated_amount ?? p.unallocatedAmount ?? 0)}
-          </span>
-        ) : (
-          <span className="text-xs text-amber-700 font-medium">Blocked (unverified)</span>
-        ),
+      label: 'Advance Balance',
+      render: (p) => {
+        const vs = String(p.verification_status || p.status || '').toLowerCase();
+        if (isPaymentConfirmed(p)) {
+          return (
+            <span className="text-xs font-medium text-slate-700 tabular-nums">
+              {formatCurrency(p.unallocated_credit_amount ?? p.unallocated_amount ?? p.unallocatedAmount ?? 0)}
+            </span>
+          );
+        }
+        if (vs === 'reversed' || vs === 'rejected') {
+          return <span className="text-xs text-slate-500 font-medium">Not applicable</span>;
+        }
+        return <span className="text-xs text-amber-700 font-medium">Pending verification</span>;
+      },
     },
     {
       key: 'actions',
@@ -984,7 +993,7 @@ export default function FinancePage() {
       render: (p) => {
         const unalloc = Number(p.unallocated_credit_amount ?? p.unallocated_amount ?? p.unallocatedAmount ?? 0);
         return (
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-[140px]">
             {isPaymentConfirmed(p) && unalloc > 0 && canAllocatePayment ? (
               <Button
                 size="sm"
@@ -996,11 +1005,11 @@ export default function FinancePage() {
                   setSelectedPaymentId(p.id);
                 }}
               >
-                Allocate
+                Adjust to Bill
               </Button>
             ) : null}
             <Button size="sm" variant="secondary" onClick={() => setSelectedPaymentId(p.id)}>
-              Inspect
+              View
             </Button>
           </div>
         );
@@ -1105,9 +1114,6 @@ export default function FinancePage() {
         <div className="flex flex-wrap items-center gap-2">
           <PersistenceStatusPill persistenceMode={persistenceMode} />
           <StatusBadge label="Manual Payments Only" tone="info" dot />
-          <Link href="/settings?section=billing" className="text-xs font-medium text-slate-600 hover:text-slate-900 underline">
-            Billing &amp; Accounts Settings
-          </Link>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Select
@@ -1115,7 +1121,7 @@ export default function FinancePage() {
             value={businessUnitId}
             onChange={(e) => setBusinessUnitId(e.target.value)}
             options={[
-              { value: 'all', label: 'All Authorized BUs' },
+              { value: 'all', label: 'All Business Units' },
               ...businessUnits.map((bu) => ({ value: bu.id, label: bu.name || bu.code || bu.id })),
             ]}
           />
@@ -1137,30 +1143,30 @@ export default function FinancePage() {
         </div>
       </div>
 
-      {/* KPI Strip — Confirmed strictly separated from Pending Verification */}
+      {/* KPI Strip — Confirmed strictly separated from Pending Approvals */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KpiCard
           label="Confirmed Collections"
           value={formatCurrency(kpis.confirmed_collections ?? kpis.confirmedTotal ?? summary.confirmedTotal)}
-          hint="Verified payments only"
+          hint="Verified payments received"
           icon="verified"
           tone="success"
         />
         <KpiCard
-          label="Pending Verification"
+          label="Pending Approvals"
           value={formatCurrency(kpis.pending_verification_amount ?? kpis.pendingTotal ?? summary.pendingTotal)}
-          hint={`${pendingQueue.length} item(s) — NOT applied to receivables`}
+          hint={`${pendingQueue.length} waiting · not yet in dues`}
           icon="pending_actions"
           tone={pendingQueue.length > 0 ? 'warning' : 'neutral'}
         />
         <KpiCard
-          label="Unallocated Confirmed"
+          label="Customer Advance Balance"
           value={formatCurrency(kpis.unallocated_credit_amount ?? kpis.unallocatedConfirmed ?? summary.unallocatedConfirmed)}
-          hint="Available for booking allocation"
+          hint="Verified, not yet linked to a bill"
           icon="account_balance_wallet"
         />
         <KpiCard
-          label="Outstanding Receivables"
+          label="Total Pending Dues"
           value={
             (kpis.total_receivables_amount ?? kpis.active_dues_amount ?? kpis.outstandingReceivables) !== undefined
               ? formatCurrency(kpis.total_receivables_amount ?? kpis.active_dues_amount ?? kpis.outstandingReceivables)
@@ -1168,8 +1174,8 @@ export default function FinancePage() {
           }
           hint={
             kpis.invoice_open_amount !== undefined || kpis.open_booking_dues_amount !== undefined
-              ? `Bills/Inv ${formatCurrency(kpis.invoice_open_amount || 0)} (${kpis.invoice_open_count || 0}) · Bookings ${formatCurrency(kpis.open_booking_dues_amount || 0)} (${kpis.open_booking_dues_count || 0})`
-              : 'Reduced only by confirmed payments'
+              ? `Bills ${formatCurrency(kpis.invoice_open_amount || 0)} · Bookings ${formatCurrency(kpis.open_booking_dues_amount || 0)}`
+              : 'Reduced only by verified payments'
           }
           icon="receipt_long"
           tone={Number(kpis.total_receivables_amount ?? kpis.active_dues_amount ?? 0) > 0 ? 'danger' : 'neutral'}
@@ -1182,9 +1188,9 @@ export default function FinancePage() {
         tabs={[
           { id: 'documents', label: 'Bills' },
           { id: 'ledger', label: 'Payments', badge: payments.length },
-          { id: 'verification', label: 'Verify Queue', badge: pendingQueue.length || null },
+          { id: 'verification', label: 'Pending Approvals', badge: pendingQueue.length || null },
           { id: 'credits', label: 'Credits & Refunds' },
-          { id: 'audit', label: 'Reconciliation' },        ]}
+          { id: 'audit', label: 'Payment Matching' },        ]}
       />
 
       {activeTab === 'ledger' ? (
@@ -1304,7 +1310,7 @@ export default function FinancePage() {
           ) : null}
           <div className="mb-3">
             <Input
-              label="Verification Note (applied on direct confirm/reject)"
+              label="Default Verification Note (pre-fills Review & Reject popups)"
               placeholder="e.g. Verified in bank statement / Cash handed over..."
               value={verifyNote}
               onChange={(e) => setVerifyNote(e.target.value)}
@@ -1348,7 +1354,7 @@ export default function FinancePage() {
                           size="sm"
                           variant="ghost"
                           disabled={verifyMutation.isPending}
-                          onClick={() => rejectPayment(p.id)}
+                          onClick={() => rejectPayment(p)}
                         >
                           Reject
                         </Button>
@@ -1366,13 +1372,13 @@ export default function FinancePage() {
                           setLeaveUnallocated(false);
                         }}
                       >
-                        Confirm
+                        Review &amp; Confirm
                       </Button>
                       <Button
                         size="sm"
                         variant="danger"
                         disabled={verifyMutation.isPending}
-                        onClick={() => rejectPayment(p.id)}
+                        onClick={() => rejectPayment(p)}
                       >
                         Reject
                       </Button>
@@ -1622,12 +1628,12 @@ export default function FinancePage() {
 
       {activeTab === 'audit' ? (
         <div className="space-y-4">
-          <Card title="Cross-Ledger Reconciliation" subtitle="Verify bookings, confirmed payments, invoices, and ledger totals">
+          <Card title="Payment & Bill Matching Summary" subtitle="Compare bookings, confirmed payments, bills, and ledger totals">
             {reconcileQuery.isLoading ? (
               <div className="h-20 rounded-xl bg-slate-100 animate-pulse" />
             ) : reconcileQuery.isError ? (
               <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
-                Failed to load reconciliation summary: {reconcileQuery.error?.message}
+                Failed to load matching summary: {reconcileQuery.error?.message}
               </div>
             ) : (
               <div className="space-y-3">
@@ -1635,21 +1641,27 @@ export default function FinancePage() {
                   Number(staffCustodyQuery.data?.totalHeldCount || 0) > 0) ? (
                   <div role="status" className="rounded-xl border border-amber-300 bg-amber-50/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
                     <div>
-                      <strong>Items needing reconciliation review:</strong>{' '}
+                      <strong>Items needing review:</strong>{' '}
                       {Math.abs(Number(reconcileQuery.data?.bookingBalanceVariance || 0)) > 0.01
-                        ? `Booking balance variance ${formatCurrency(reconcileQuery.data?.bookingBalanceVariance || 0)}. `
+                        ? `Booking total vs (Paid + Due) difference is ${formatCurrency(reconcileQuery.data?.bookingBalanceVariance || 0)}. Check bookings with recent edits, discounts, or cancellations. `
                         : ''}
                       {Number(staffCustodyQuery.data?.totalHeldCount || 0) > 0
-                        ? `${staffCustodyQuery.data?.totalHeldCount} staff handover payment(s) (${formatCurrency(staffCustodyQuery.data?.totalHeldAmount || 0)}) pending confirmation.`
+                        ? `${staffCustodyQuery.data?.totalHeldCount} staff handover payment(s) (${formatCurrency(staffCustodyQuery.data?.totalHeldAmount || 0)}) waiting for approval.`
                         : ''}
                     </div>
-                    <Button size="xs" variant="secondary" onClick={() => setActiveTab('verification')}>
-                      Open Verification Queue
-                    </Button>
+                    {Number(staffCustodyQuery.data?.totalHeldCount || 0) > 0 ? (
+                      <Button size="xs" variant="secondary" onClick={() => setActiveTab('verification')}>
+                        Open Pending Approvals
+                      </Button>
+                    ) : (
+                      <Button size="xs" variant="secondary" onClick={() => setActiveTab('ledger')}>
+                        Check Payments
+                      </Button>
+                    )}
                   </div>
                 ) : (
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs text-emerald-900">
-                    No open booking balance variance detected in selected scope.
+                    All booking totals match Paid + Due in the selected scope.
                   </div>
                 )}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
@@ -1659,77 +1671,141 @@ export default function FinancePage() {
                     <div className="text-[11px] text-slate-500">Paid {formatCurrency(reconcileQuery.data?.bookings?.paid_amount || 0)} · Due {formatCurrency(reconcileQuery.data?.bookings?.due_amount || 0)}</div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                    <div className="text-slate-500">Booking Balance Variance</div>
-                    <div className={`text-base font-bold mt-0.5 ${Number(reconcileQuery.data?.bookingBalanceVariance || 0) === 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    <div className="text-slate-500">Booking Difference</div>
+                    <div className={`text-base font-bold mt-0.5 ${Math.abs(Number(reconcileQuery.data?.bookingBalanceVariance || 0)) < 0.01 ? 'text-emerald-700' : 'text-rose-700'}`}>
                       {formatCurrency(reconcileQuery.data?.bookingBalanceVariance || 0)}
                     </div>
-                    <div className="text-[11px] text-slate-500">Bookings total minus paid &amp; due</div>
+                    <div className="text-[11px] text-slate-500">Should be ₹0.00 normally</div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                     <div className="text-slate-500">Confirmed Payments ({reconcileQuery.data?.confirmedPayments?.count ?? 0})</div>
                     <div className="text-base font-bold text-slate-900 mt-0.5">{formatCurrency(reconcileQuery.data?.confirmedPayments?.total_amount || 0)}</div>
-                    <div className="text-[11px] text-slate-500">Verified receipts</div>
+                    <div className="text-[11px] text-slate-500">Verified collections</div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                    <div className="text-slate-500">Invoices &amp; Ledger</div>
-                    <div className="text-base font-bold text-slate-900 mt-0.5">{reconcileQuery.data?.invoices?.count ?? 0} inv / {reconcileQuery.data?.ledgerEntriesCount ?? 0} entries</div>
-                    <div className="text-[11px] text-slate-500">Financial ledger</div>
+                    <div className="text-slate-500">Bills &amp; History</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">{reconcileQuery.data?.invoices?.count ?? 0} bills / {reconcileQuery.data?.ledgerEntriesCount ?? 0} entries</div>
+                    <div className="text-[11px] text-slate-500">Complete transaction log</div>
                   </div>
                 </div>
               </div>
             )}
           </Card>
-          <Card title="Financial Subledger Entries" subtitle="Immutable debit and credit ledger entries">
-            <DataTable
-              columns={[
-                { key: 'time', label: 'Recorded (IST)', render: (e) => <span className="text-xs font-mono">{formatIstDateTime(e.recorded_at || e.created_at)}</span> },
-                { key: 'type', label: 'Entry Type', render: (e) => <StatusBadge label={String(e.entry_type || e.entryType || 'entry').replace(/_/g, ' ')} tone="info" /> },
-                { key: 'dir', label: 'Direction', render: (e) => <span className="text-xs font-semibold uppercase">{e.direction || e.dc || '—'}</span> },
-                { key: 'amt', label: 'Amount', render: (e) => <span className="text-xs font-semibold">{formatCurrency(e.amount)}</span> },
-                { key: 'ref', label: 'Reference', render: (e) => <span className="text-xs font-mono text-slate-600">{e.reference_id || e.invoice_id || e.payment_id || '—'}</span> },
-              ]}
-              rows={Array.isArray(ledgerEntriesQuery.data?.entries) ? ledgerEntriesQuery.data.entries.slice(0, 50) : []}
-              loading={ledgerEntriesQuery.isLoading}
-              error={ledgerEntriesQuery.isError ? ledgerEntriesQuery.error : null}
-              onRetry={() => ledgerEntriesQuery.refetch()}
-              emptyTitle="No financial ledger entries recorded yet."
-              keyField="id"
-            />
-          </Card>
 
-          <Card title="Outstanding Receivables" subtitle="Open invoice and booking balances">
+          <Card title="Open Pending Dues (Bills & Bookings)" subtitle="Top pending amounts across issued bills and unbilled bookings">
             <DataTable
               columns={[
-                { key: 'cust', label: 'Customer', render: (r) => <span className="text-xs font-semibold text-slate-900">{r.customer_name || r.customerName || r.customer_id || '—'}</span> },
-                { key: 'doc', label: 'Booking / Invoice', render: (r) => <span className="text-xs font-mono">{r.invoice_number || r.booking_id || r.id || '—'}</span> },
-                { key: 'total', label: 'Total', render: (r) => <span className="text-xs">{formatCurrency(r.total_amount ?? r.amount ?? 0)}</span> },
-                { key: 'due', label: 'Due Amount', render: (r) => <span className="text-xs font-bold text-rose-700">{formatCurrency(r.due_amount ?? r.outstanding_amount ?? 0)}</span> },
+                {
+                  key: 'cust',
+                  label: 'Customer',
+                  render: (r) => (
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900">{r.customer_name || r.customerName || 'Customer'}</div>
+                      {r.customer_phone ? <div className="text-[11px] text-slate-500">{r.customer_phone}</div> : null}
+                    </div>
+                  ),
+                },
+                {
+                  key: 'doc',
+                  label: 'Bill / Booking',
+                  render: (r) => {
+                    if (r.item_kind === 'invoice' || r.kind === 'invoice' || r.invoice_number) {
+                      return (
+                        <div>
+                          <div className="text-xs font-mono font-semibold text-slate-900">{r.invoice_number || 'Bill'}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {formatDocTypeLabel(r.doc_type, { short: true })}
+                            {r.due_date ? ` · Due ${formatIstDateDisplay(r.due_date, { compact: true })}` : ''}
+                          </div>
+                        </div>
+                      );
+                    }
+                    const range = r.start_date
+                      ? `${formatIstDateDisplay(r.start_date, { compact: true })}${r.end_date ? ` – ${formatIstDateDisplay(r.end_date, { compact: true })}` : ''}`
+                      : 'Unbilled Booking';
+                    return (
+                      <div>
+                        <div className="text-xs font-semibold text-slate-900">Booking</div>
+                        <div className="text-[11px] text-slate-500">{range}</div>
+                      </div>
+                    );
+                  },
+                },
+                { key: 'total', label: 'Total', render: (r) => <span className="text-xs tabular-nums">{formatCurrency(r.total_amount ?? r.amount ?? 0)}</span> },
+                { key: 'due', label: 'Due Amount', render: (r) => <span className="text-xs font-bold text-rose-700 tabular-nums">{formatCurrency(r.due_amount ?? r.outstanding_amount ?? 0)}</span> },
               ]}
               rows={Array.isArray(receivablesQuery.data?.receivables) ? receivablesQuery.data.receivables.slice(0, 50) : []}
               loading={receivablesQuery.isLoading}
               error={receivablesQuery.isError ? receivablesQuery.error : null}
               onRetry={() => receivablesQuery.refetch()}
-              emptyTitle="No outstanding receivables."
+              emptyTitle="All bills and bookings are settled — no pending dues."
               keyField="id"
             />
           </Card>
 
-          <Card title="Payment Audit Logs" subtitle="History of payment recordings, verifications, and allocations">
+          <Card title="Payment & Bill History" subtitle="Every debit and credit recorded (cannot be edited or deleted)">
+            <DataTable
+              columns={[
+                { key: 'time', label: 'Recorded (IST)', render: (e) => <span className="text-xs font-mono whitespace-nowrap">{formatIstDateTime(e.recorded_at || e.created_at)}</span> },
+                { key: 'type', label: 'Type', render: (e) => <StatusBadge label={formatBusinessStatus(e.entry_type || e.entryType || 'entry')} tone="info" /> },
+                { key: 'dir', label: 'In / Out', render: (e) => <span className="text-xs font-semibold uppercase">{String(e.direction || e.dc || '').toLowerCase() === 'credit' ? 'Credit (+)' : String(e.direction || e.dc || '').toLowerCase() === 'debit' ? 'Debit (−)' : '—'}</span> },
+                { key: 'amt', label: 'Amount', render: (e) => <span className="text-xs font-semibold tabular-nums">{formatCurrency(e.amount)}</span> },
+                {
+                  key: 'ref',
+                  label: 'Customer & Reference',
+                  render: (e) => (
+                    <div>
+                      <div className="text-xs font-medium text-slate-900">{e.customer_name || 'Customer'}</div>
+                      <div className="text-[11px] font-mono text-slate-500">
+                        {(() => {
+                          const raw = e.payment_receipt_number || e.bill_document_number || e.source_ref_label || '';
+                          if (!raw || /^(?:BILL|CANC|CCF|PAY|PAY-VER)-[0-9a-f]{8}-\d+/i.test(raw)) {
+                            return formatBusinessStatus(e.source_document_type || 'transaction');
+                          }
+                          return raw;
+                        })()}
+                      </div>
+                    </div>
+                  ),
+                },
+              ]}
+              rows={Array.isArray(ledgerEntriesQuery.data?.entries) ? ledgerEntriesQuery.data.entries.slice(0, 50) : []}
+              loading={ledgerEntriesQuery.isLoading}
+              error={ledgerEntriesQuery.isError ? ledgerEntriesQuery.error : null}
+              onRetry={() => ledgerEntriesQuery.refetch()}
+              emptyTitle="No payment or bill history recorded yet."
+              keyField="id"
+            />
+          </Card>
+
+          <Card title="Payment Activity History" subtitle="Who recorded, verified, adjusted, or reversed each payment">
             {auditQuery.isError ? (
               <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
-                Failed to load audit logs: {auditQuery.error?.message}
+                Failed to load activity history: {auditQuery.error?.message}
               </div>
             ) : (
               <DataTable
                 columns={[
-                  { key: 'time', label: 'Time (IST)', render: (l) => <span className="text-xs font-mono">{formatIstDateTime(l.created_at || l.createdAt)}</span> },
-                  { key: 'action', label: 'Event', render: (l) => <StatusBadge label={String(l.action || l.event_type || 'event').replace(/_/g, ' ')} tone="info" /> },
-                  { key: 'actor', label: 'Actor', render: (l) => <span className="text-xs font-medium">{l.changed_by || l.actor || l.performed_by || '—'}</span> },
-                  { key: 'entity', label: 'Customer / Reference', render: (l) => <span className="text-xs font-mono">{l.entity_id || l.entityId || '—'}</span> },
+                  { key: 'time', label: 'Time (IST)', render: (l) => <span className="text-xs font-mono whitespace-nowrap">{formatIstDateTime(l.created_at || l.createdAt)}</span> },
+                  { key: 'action', label: 'Action', render: (l) => <StatusBadge label={formatBusinessStatus(String(l.action || l.event_type || 'event').toLowerCase())} tone="info" /> },
+                  { key: 'actor', label: 'Done By', render: (l) => <span className="text-xs font-medium">{l.changed_by || l.actor || l.performed_by || 'System'}</span> },
+                  {
+                    key: 'entity',
+                    label: 'Customer & Receipt',
+                    render: (l) => (
+                      <div>
+                        <div className="text-xs font-medium text-slate-900">{l.customer_name || 'Payment'}</div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {l.receipt_number || String(l.entity_id || l.entityId || '—').slice(0, 8)}
+                          {l.payment_amount !== undefined ? ` · ${formatCurrency(l.payment_amount)}` : ''}
+                        </div>
+                      </div>
+                    ),
+                  },
                 ]}
                 rows={auditQuery.data?.logs || []}
                 loading={auditQuery.isLoading}
-                emptyTitle="No payment audit events recorded."
+                emptyTitle="No payment activity recorded yet."
                 keyField="id"
               />
             )}
@@ -1742,7 +1818,11 @@ export default function FinancePage() {
         open={Boolean(selectedPaymentId)}
         onClose={() => setSelectedPaymentId(null)}
         title={activePayment ? `Payment ${activePayment.receipt_number || activePayment.id}` : 'Payment Details'}
-        subtitle={activePayment ? formatCurrency(activePayment.amount) : ''}
+        subtitle={
+          activePayment
+            ? `${activePayment.customer_name || 'Customer'} · ${formatCurrency(activePayment.amount)} · ${String(activePayment.payment_mode || 'payment').toUpperCase()}${activePayment.effective_payment_date || activePayment.payment_date ? ` · ${formatIstDateDisplay(activePayment.effective_payment_date || activePayment.payment_date, { compact: true })}` : ''}`
+            : ''
+        }
       >
         {detailQuery.isLoading ? (
           <div className="text-xs text-slate-500">Loading payment details...</div>
@@ -1786,9 +1866,9 @@ export default function FinancePage() {
 
             {canReversePayment && String(activePayment.verification_status || '').toLowerCase() === 'confirmed' ? (
               <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200 space-y-2.5">
-                <h4 className="text-xs font-semibold uppercase text-rose-800">Payment Reversal / Account or Date Correction</h4>
+                <h4 className="text-xs font-semibold uppercase text-rose-800">Reverse Payment or Fix Account / Date</h4>
                 <p className="text-[11px] text-rose-700">
-                  Append-only payment events preserve history. Reversal is blocked if active allocations remain unreversed.
+                  Full change history is always kept for audit. If this payment is already linked to a bill or booking, unlink it first before reversing.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <Select
@@ -1852,28 +1932,35 @@ export default function FinancePage() {
             {canAllocatePayment && isPaymentConfirmed(activePayment) ? (
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-xs font-semibold uppercase text-slate-600">Allocate Confirmed Payment</h4>
+                  <h4 className="text-xs font-semibold uppercase text-slate-600">Adjust Against a Bill or Booking</h4>
                   <span className="text-[11px] font-semibold text-emerald-700 tabular-nums">
                     Available: {formatCurrency(activePayment.unallocated_credit_amount ?? activePayment.unallocated_amount ?? activePayment.unallocatedAmount ?? 0)}
                   </span>
                 </div>
                 {activePaymentDueItems.length > 0 ? (
                   <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-2.5">
-                    <p className="text-[11px] font-semibold text-amber-900">Pending dues for this customer (1-click fill)</p>
+                    <p className="text-[11px] font-semibold text-amber-900">Select an open bill or booking for {activePayment.customer_name || 'this customer'}</p>
                     {activePaymentDueItems.map((item) => {
                       const avail = Number(activePayment.unallocated_credit_amount ?? activePayment.unallocated_amount ?? activePayment.unallocatedAmount ?? 0);
                       const fillAmt = avail > 0 ? Math.min(avail, item.dueAmount) : item.dueAmount;
+                      const isSelected = (item.kind === 'invoice' && allocInvoiceId === item.id) || (item.kind === 'booking' && allocBookingId === item.id);
                       return (
-                        <div key={`${item.kind}-${item.id}`} className="flex items-center justify-between gap-2 text-[11px] bg-white border border-amber-200 rounded-md px-2 py-1.5">
+                        <div
+                          key={`${item.kind}-${item.id}`}
+                          className={`flex items-center justify-between gap-2 text-[11px] rounded-md px-2.5 py-2 border transition ${
+                            isSelected ? 'bg-blue-50 border-blue-400' : 'bg-white border-amber-200'
+                          }`}
+                        >
                           <div className="min-w-0">
                             <span className="font-semibold text-slate-900">{item.label}</span>
-                            {item.dueDate ? <span className="text-slate-500"> · Due {formatIstDateDisplay(item.dueDate, { compact: true })}</span> : null}
+                            <span className="ml-1.5 text-[10px] uppercase text-slate-500">({item.kind === 'invoice' ? 'Bill' : 'Booking'})</span>
+                            {item.dueDate ? <div className="text-slate-500">Date: {formatIstDateDisplay(item.dueDate, { compact: true })}</div> : null}
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             <span className="font-bold text-slate-900 tabular-nums">{formatCurrency(item.dueAmount)}</span>
                             <Button
                               size="xs"
-                              variant="secondary"
+                              variant={isSelected ? 'primary' : 'secondary'}
                               onClick={() => {
                                 if (item.kind === 'invoice') {
                                   setAllocInvoiceId(item.id);
@@ -1885,7 +1972,7 @@ export default function FinancePage() {
                                 setAllocAmount(String(fillAmt));
                               }}
                             >
-                              Fill
+                              {isSelected ? 'Selected' : 'Select'}
                             </Button>
                           </div>
                         </div>
@@ -1894,58 +1981,80 @@ export default function FinancePage() {
                   </div>
                 ) : activePaymentDuesQuery.isLoading ? (
                   <p className="text-[11px] text-slate-500">Checking pending dues for this customer...</p>
-                ) : null}
-                <div className="grid grid-cols-3 gap-2">
+                ) : (
+                  <p className="text-[11px] text-slate-600 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+                    No open bills or bookings found for this customer. You can keep this amount in Customer Advance Balance or refund it.
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-end">
                   <Input
-                    label="Invoice ID"
-                    placeholder="Invoice UUID"
-                    value={allocInvoiceId}
-                    onChange={(e) => setAllocInvoiceId(e.target.value)}
-                  />
-                  <Input
-                    label="Booking ID (Optional)"
-                    placeholder="Booking UUID"
-                    value={allocBookingId}
-                    onChange={(e) => setAllocBookingId(e.target.value)}
-                  />
-                  <Input
-                    label="Amount (INR)"
+                    label="Amount to Adjust (₹)"
                     type="number"
                     min="1"
                     value={allocAmount}
                     onChange={(e) => setAllocAmount(e.target.value)}
                   />
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={allocateMutation.isPending || (!allocBookingId.trim() && !allocInvoiceId.trim()) || !allocAmount}
+                    onClick={() => allocateMutation.mutate({
+                      payment: activePayment,
+                      bookingId: allocBookingId.trim() || null,
+                      invoiceId: allocInvoiceId.trim() || null,
+                      amount: allocAmount,
+                    })}
+                  >
+                    Adjust to Bill
+                  </Button>
                 </div>
-                <Button
-                  size="sm"
-                  disabled={allocateMutation.isPending || (!allocBookingId.trim() && !allocInvoiceId.trim()) || !allocAmount}
-                  onClick={() => allocateMutation.mutate({
-                    payment: activePayment,
-                    bookingId: allocBookingId.trim() || null,
-                    invoiceId: allocInvoiceId.trim() || null,
-                    amount: allocAmount,
-                  })}
-                >
-                  Allocate
-                </Button>
+
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    className="text-[11px] text-slate-500 hover:text-slate-800 underline"
+                    onClick={() => setAllocManualMode((v) => !v)}
+                  >
+                    {allocManualMode ? 'Hide manual ID entry' : 'Need to enter a bill/booking ID manually?'}
+                  </button>
+                  {allocManualMode ? (
+                    <div className="grid grid-cols-2 gap-2 mt-2">
+                      <Input
+                        label="Invoice / Bill ID"
+                        placeholder="Paste ID"
+                        value={allocInvoiceId}
+                        onChange={(e) => { setAllocInvoiceId(e.target.value); if (e.target.value) setAllocBookingId(''); }}
+                      />
+                      <Input
+                        label="Booking ID"
+                        placeholder="Paste ID"
+                        value={allocBookingId}
+                        onChange={(e) => { setAllocBookingId(e.target.value); if (e.target.value) setAllocInvoiceId(''); }}
+                      />
+                    </div>
+                  ) : null}
+                </div>
               </div>
             ) : !isPaymentConfirmed(activePayment) ? (
               <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                This payment is not confirmed. Allocation and refund actions are strictly rejected until verification is confirmed.
+                Verify this payment first before linking it to a bill or requesting a refund.
               </div>
             ) : null}
 
             <div>
-              <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">Allocations ({activeAllocations.length})</h4>
+              <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">Linked Bills &amp; Bookings ({activeAllocations.length})</h4>
               {activeAllocations.length === 0 ? (
-                <div className="text-xs text-slate-500">No allocations yet.</div>
+                <div className="text-xs text-slate-500">Not linked to any bill or booking yet.</div>
               ) : (
                 <div className="space-y-2">
                   {activeAllocations.map((a) => (
                     <div key={a.id} className="p-2.5 rounded-xl border border-slate-200 text-xs space-y-1.5">
                       <div className="flex justify-between">
-                        <span className="font-mono">{a.booking_id || a.bookingId}</span>
-                        <span className="font-semibold">{formatCurrency(a.allocated_amount ?? a.amount)}</span>
+                        <span className="font-medium text-slate-800">
+                          {a.invoice_number || a.document_number || (a.booking_id ? `Booking (${String(a.booking_id).slice(0, 8)}…)` : 'Bill Adjustment')}
+                        </span>
+                        <span className="font-semibold tabular-nums">{formatCurrency(a.allocated_amount ?? a.amount)}</span>
                       </div>
                       {a.status === 'reversed' || a.is_reversed ? (
                         <StatusBadge label="Reversed" tone="danger" />
@@ -1980,7 +2089,7 @@ export default function FinancePage() {
                 <div className="space-y-1.5">
                   {activeEvents.map((ev, idx) => (
                     <div key={ev.id || idx} className="text-xs p-2 rounded-lg bg-slate-50 border border-slate-100 flex justify-between">
-                      <span>{ev.event_type || ev.action || 'update'}</span>
+                      <span>{formatBusinessStatus(ev.event_type || ev.action || 'update')}</span>
                       <span className="text-slate-500">{formatIstDateTime(ev.created_at || ev.createdAt)}</span>
                     </div>
                   ))}
@@ -2311,7 +2420,11 @@ export default function FinancePage() {
         open={Boolean(reviewTarget)}
         onClose={() => setReviewTarget(null)}
         title={`Review Payment — ${reviewTarget?.receipt_number || ''}`}
-        subtitle={reviewTarget ? `${formatCurrency(reviewTarget.amount)} · Pending verification` : ''}
+        subtitle={
+          reviewTarget
+            ? `${reviewTarget.customer_name || 'Customer'}${reviewTarget.customer_phone ? ` (${reviewTarget.customer_phone})` : ''} · ${formatCurrency(reviewTarget.amount)} · ${String(reviewTarget.payment_mode || '').toUpperCase()}`
+            : ''
+        }
         size="sm"
         footer={
           <>
@@ -2320,31 +2433,157 @@ export default function FinancePage() {
               variant="primary"
               loading={verifyMutation.isPending}
               onClick={() => verifyMutation.mutate({
-                paymentId: reviewTarget.id, decision: 'confirm', note: verifyNote,
+                paymentId: reviewTarget.id,
+                decision: 'confirm',
+                note: verifyNote,
                 ...(leaveUnallocated ? { allocations: [] } : {}),
               })}
-            >Confirm Payment</Button>
+            >
+              Confirm Payment
+            </Button>
           </>
         }
       >
-        <div className="space-y-3 text-sm">
-          <p>Confirmation posts the payment and applies the requested allocation when available.</p>
-          {Array.isArray(reviewTarget?.requested_allocations) && reviewTarget.requested_allocations.length > 0 ? (
-            <div className="space-y-1">
-              <p className="font-semibold">Requested allocations</p>
-              {reviewTarget.requested_allocations.map((a, i) => (
-                <div key={i} className="break-all">
-                  {a.invoiceId || a.invoice_id ? 'Invoice' : 'Booking'} {a.invoiceId || a.invoice_id || a.bookingId || a.booking_id} · {formatCurrency(a.amount)}
+        {reviewTarget ? (() => {
+          const reqAllocs = Array.isArray(reviewTarget.requested_allocations) ? reviewTarget.requested_allocations : [];
+          const hasExplicitAllocs = reqAllocs.length > 0;
+          const hasLinkedBooking = Boolean(reviewTarget.booking_id);
+          const isLinkedBookingCancelled = String(reviewTarget.booking_status || '').toLowerCase() === 'cancelled';
+          const bookingRange = reviewTarget.booking_start_date
+            ? `${formatIstDateDisplay(reviewTarget.booking_start_date, { compact: true })}${reviewTarget.booking_end_date ? ` – ${formatIstDateDisplay(reviewTarget.booking_end_date, { compact: true })}` : ''}`
+            : '';
+
+          return (
+            <div className="space-y-3 text-sm">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Customer</span>
+                  <span className="font-semibold text-slate-900">{reviewTarget.customer_name || 'Customer'}</span>
                 </div>
-              ))}
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Amount &amp; Mode</span>
+                  <span className="font-semibold text-slate-900 tabular-nums">
+                    {formatCurrency(reviewTarget.amount)} · {String(reviewTarget.payment_mode || 'payment').toUpperCase()}
+                  </span>
+                </div>
+                {reviewTarget.payment_date ? (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Payment Date</span>
+                    <span className="font-medium text-slate-800">{formatIstDateDisplay(reviewTarget.payment_date, { compact: true })}</span>
+                  </div>
+                ) : null}
+              </div>
+
+              {hasExplicitAllocs ? (
+                <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-950">
+                  <p className="font-semibold">Will adjust against:</p>
+                  {reqAllocs.map((a, i) => (
+                    <div key={i} className="flex justify-between gap-2">
+                      <span>{a.invoiceId || a.invoice_id ? 'Bill / Invoice' : 'Booking'} ({String(a.invoiceId || a.invoice_id || a.bookingId || a.booking_id).slice(0, 8)}…)</span>
+                      <span className="font-semibold tabular-nums">{formatCurrency(a.amount)}</span>
+                    </div>
+                  ))}
+                  <label className="mt-2 flex items-start gap-2 pt-2 border-t border-blue-200 cursor-pointer">
+                    <input type="checkbox" checked={leaveUnallocated} onChange={(e) => setLeaveUnallocated(e.target.checked)} className="mt-0.5" />
+                    <span>Do not adjust against this bill yet — keep the full {formatCurrency(reviewTarget.amount)} in Customer Advance Balance instead.</span>
+                  </label>
+                </div>
+              ) : hasLinkedBooking && isLinkedBookingCancelled ? (
+                <div className="space-y-1.5 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-950">
+                  <p className="font-semibold">Linked booking is Cancelled{bookingRange ? ` (${bookingRange})` : ''}</p>
+                  <p>
+                    Confirming will <strong>not</strong> apply this payment to the cancelled booking. The full <strong>{formatCurrency(reviewTarget.amount)}</strong> will be saved in <strong>Customer Advance Balance</strong> so you can adjust it against another bill/booking (e.g., an earlier period&apos;s due) or issue a refund from the <strong>Payments</strong> tab.
+                  </p>
+                </div>
+              ) : hasLinkedBooking ? (
+                <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
+                  <p className="font-semibold">Linked to active booking{bookingRange ? ` (${bookingRange})` : ''}</p>
+                  <p>
+                    Confirming will automatically reduce the pending due on this booking{reviewTarget.booking_due_amount !== undefined && reviewTarget.booking_due_amount !== null ? ` (current due: ${formatCurrency(reviewTarget.booking_due_amount)})` : ''}.
+                  </p>
+                  <label className="mt-1 flex items-start gap-2 pt-2 border-t border-emerald-200 cursor-pointer">
+                    <input type="checkbox" checked={leaveUnallocated} onChange={(e) => setLeaveUnallocated(e.target.checked)} className="mt-0.5" />
+                    <span>Do not adjust this booking yet — keep the full {formatCurrency(reviewTarget.amount)} in Customer Advance Balance instead.</span>
+                  </label>
+                </div>
+              ) : (
+                <div className="space-y-1.5 rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-950">
+                  <p className="font-semibold">Not linked to a specific bill or booking yet</p>
+                  <p>
+                    Confirming will record <strong>{formatCurrency(reviewTarget.amount)}</strong> in <strong>Customer Advance Balance</strong> for <strong>{reviewTarget.customer_name || 'this customer'}</strong>. Existing pending dues will not change yet — right after confirming, open this payment in the <strong>Payments</strong> tab and click <strong>Adjust to Bill</strong> to link it to the exact bill or booking.
+                  </p>
+                </div>
+              )}
+
+              <Input
+                label="Verification Note (optional)"
+                placeholder="e.g. Verified in bank statement / UPI ref matched..."
+                value={verifyNote}
+                onChange={(e) => setVerifyNote(e.target.value)}
+              />
+
+              {reviewError ? (
+                <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800">
+                  {reviewError}
+                </p>
+              ) : null}
             </div>
-          ) : <p>No specific allocation was requested.</p>}
-          <label className="flex items-start gap-2">
-            <input type="checkbox" checked={leaveUnallocated} onChange={e => setLeaveUnallocated(e.target.checked)} />
-            Leave the full payment as unallocated customer credit
-          </label>
-          {reviewError ? <p role="alert" className="text-red-600 dark:text-red-400">{reviewError} Review the allocation or leave the payment unallocated and retry.</p> : null}
-        </div>
+          );
+        })() : null}
+      </Dialog>
+
+      {/* Reject Payment Confirmation Dialog (with clear impact explanation) */}
+      <Dialog
+        open={Boolean(rejectTarget)}
+        onClose={() => { setRejectTarget(null); setRejectReason(''); }}
+        title={`Reject Payment — ${rejectTarget?.receipt_number || ''}`}
+        subtitle={
+          rejectTarget
+            ? `${rejectTarget.customer_name || 'Customer'} · ${formatCurrency(rejectTarget.amount)} · ${String(rejectTarget.payment_mode || '').toUpperCase()}`
+            : ''
+        }
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => { setRejectTarget(null); setRejectReason(''); }}>
+              Cancel (Keep Pending)
+            </Button>
+            <Button
+              variant="danger"
+              loading={verifyMutation.isPending}
+              disabled={!rejectReason.trim()}
+              onClick={() =>
+                verifyMutation.mutate({
+                  paymentId: rejectTarget.id,
+                  decision: 'reject',
+                  note: rejectReason.trim(),
+                })
+              }
+            >
+              Confirm Rejection
+            </Button>
+          </>
+        }
+      >
+        {rejectTarget ? (
+          <div className="space-y-3 text-xs">
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-rose-950 space-y-1.5">
+              <p className="font-semibold text-sm">What happens if you reject this payment?</p>
+              <ul className="list-disc pl-4 space-y-1">
+                <li><strong>{formatCurrency(rejectTarget.amount)}</strong> will <strong>NOT</strong> be added to Confirmed Collections.</li>
+                <li>No payment receipt will be generated or sent to <strong>{rejectTarget.customer_name || 'the customer'}</strong>.</li>
+                <li>Pending dues on any bill or booking will remain <strong>unpaid / unchanged</strong>.</li>
+                <li>This action is saved permanently in audit history (you would need to record a new payment if the money actually arrived).</li>
+              </ul>
+            </div>
+            <Textarea
+              label="Reason for Rejection *"
+              placeholder="e.g. Payment did not reflect in bank statement, duplicate entry, wrong amount..."
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+            />
+          </div>
+        ) : null}
       </Dialog>
 
       {/* Confirm Staff Handover Dialog */}

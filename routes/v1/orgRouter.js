@@ -323,9 +323,40 @@ async function handleOrgRoute({ method, subPath, query, req, res, authContext, d
     }
 
     const auditRepo = deps.auditLogsRepo || require('../../db/repositories').auditLogs;
-    const logs = (auditRepo && typeof auditRepo.queryLogs === 'function')
+    const rawLogs = (auditRepo && typeof auditRepo.queryLogs === 'function')
       ? await auditRepo.queryLogs({ entityType, entityId, limit })
       : [];
+    let logs = rawLogs;
+    if (entityType === 'payment' && Array.isArray(rawLogs) && rawLogs.length > 0) {
+      const dbMod = deps.db || require('../../db/index');
+      if (dbMod && typeof dbMod.query === 'function') {
+        const payIds = Array.from(new Set(
+          rawLogs
+            .map((l) => String(l.entity_id || l.entityId || '').trim())
+            .filter((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+        ));
+        if (payIds.length > 0) {
+          try {
+            const pRes = await dbMod.query(
+              `SELECT p.id, p.receipt_number, p.amount, cust.name AS customer_name
+               FROM public.payments p
+               LEFT JOIN public.customers cust ON cust.id = p.customer_id
+               WHERE p.id = ANY($1::uuid[])`,
+              [payIds]
+            );
+            const map = new Map(pRes.rows.map((r) => [String(r.id), r]));
+            logs = rawLogs.map((l) => {
+              const info = map.get(String(l.entity_id || l.entityId || '').trim());
+              return info
+                ? { ...l, customer_name: info.customer_name || null, receipt_number: info.receipt_number || null, payment_amount: info.amount }
+                : l;
+            });
+          } catch {
+            // Keep raw logs if enrichment lookup is unavailable
+          }
+        }
+      }
+    }
     return sendSuccess(res, { logs });
   }
 
