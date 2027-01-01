@@ -55,6 +55,35 @@ function formatSuccessSummary(baseMsg, res) {
   return `${baseMsg}${docPart}${payPart}`;
 }
 
+function getStaffChips(st) {
+  const chips = [];
+  if (st.workloadCount > 0) {
+    chips.push({ label: `${st.workloadCount} job${st.workloadCount === 1 ? '' : 's'}`, tone: 'neutral', title: `${st.workloadCount} scheduled job(s) on this date` });
+  }
+  if (st.dccAssigned) {
+    chips.push({
+      label: 'DCC route',
+      tone: 'warning',
+      title: st.dccRoutes?.length ? `Active DCC route: ${st.dccRoutes.join(', ')}` : 'Assigned to active DCC route',
+    });
+  }
+  if ((st.warnings || []).some((w) => /attendance|check-in/i.test(w))) {
+    chips.push({ label: 'No check-in', tone: 'warning', title: 'Same-day attendance check-in not yet recorded' });
+  }
+  return chips;
+}
+
+function isRecurringDccBooking(b) {
+  const f = String(b?.frequency || '').toLowerCase();
+  return f === 'daily' || f === 'alternate';
+}
+
+function isDccEntitlement(e) {
+  const cat = String(e?.service_category || '').toLowerCase();
+  const mode = String(e?.cadence_mode || '').toLowerCase();
+  return cat === 'dcc' || cat === 'daily_car_cleaning' || mode === 'dcc_recurring';
+}
+
 /**
  * Unified Context-Aware Booking, Package Purchase, Entitlement Scheduling & Staff Assignment Dialog
  *
@@ -157,6 +186,8 @@ export function JobBookingAssignmentDialog({
   );
   const [staffId, setStaffId] = useState(initialStaffId || '');
   const [notes, setNotes] = useState('');
+  const [showNotes, setShowNotes] = useState(Boolean(initialNotes));
+  const [showUnavailableStaff, setShowUnavailableStaff] = useState(false);
   const [reason, setReason] = useState('');
 
   // Checkout state
@@ -236,6 +267,8 @@ export function JobBookingAssignmentDialog({
     setScheduledTime(initialTime || (initialJob?.scheduled_time ? String(initialJob.scheduled_time).slice(0, 5) : ''));
     setStaffId(initialStaffId || '');
     setNotes(initialNotes || '');
+    setShowNotes(Boolean(initialNotes));
+    setShowUnavailableStaff(false);
     setReason('');
     setCommercialMode(
       mode === 'schedule_entitlement'
@@ -313,10 +346,39 @@ export function JobBookingAssignmentDialog({
       .then((res) => {
         if (ctrl.signal.aborted) return;
         setContext(res);
-        // Never silently pick primary address when multiple active addresses exist
-        if (!isJobMode && !locationId && Array.isArray(res?.locations)) {
-          const active = res.locations.filter((l) => l.is_active !== false);
-          if (active.length === 1) setLocationId(active[0].id);
+        if (!isJobMode) {
+          const activeLocs = (res?.locations || []).filter((l) => l.is_active !== false);
+          if (!locationId && activeLocs.length === 1) {
+            setLocationId(activeLocs[0].id);
+          }
+          // Auto-select the only active asset so existing packages & pricing show immediately
+          const activeVehs = (res?.vehicles || []).filter((v) => v.is_active !== false);
+          const activeSols = (res?.solarInstallations || []).filter((s) => s.is_active !== false);
+          if (!vehicleId && !solarId) {
+            if (activeVehs.length === 1 && activeSols.length === 0) {
+              setAssetType('vehicle');
+              setVehicleId(activeVehs[0].id);
+              if (!locationId && activeVehs[0].location_id && activeLocs.length > 1) {
+                setLocationId(activeVehs[0].location_id);
+              }
+            } else if (activeVehs.length === 0 && activeSols.length === 1) {
+              setAssetType('solar');
+              setSolarId(activeSols[0].id);
+              if (!locationId && activeSols[0].location_id && activeLocs.length > 1) {
+                setLocationId(activeSols[0].location_id);
+              }
+            } else if (assetType === 'vehicle' && activeVehs.length === 1) {
+              setVehicleId(activeVehs[0].id);
+              if (!locationId && activeVehs[0].location_id && activeLocs.length > 1) {
+                setLocationId(activeVehs[0].location_id);
+              }
+            } else if (assetType === 'solar' && activeSols.length === 1) {
+              setSolarId(activeSols[0].id);
+              if (!locationId && activeSols[0].location_id && activeLocs.length > 1) {
+                setLocationId(activeSols[0].location_id);
+              }
+            }
+          }
         }
       })
       .catch((err) => {
@@ -473,9 +535,16 @@ export function JobBookingAssignmentDialog({
     return () => ctrl.abort();
   }, [open, needsSlotAndStaffPicker, scheduledDate, serviceId, locationId, context]);
 
-  // Ranked staff availability lookup
+  // Ranked staff availability lookup — only runs once a service/job is chosen
+  const canQueryStaff = Boolean(
+    open &&
+    needsSlotAndStaffPicker &&
+    mode !== 'reschedule_job' &&
+    scheduledDate &&
+    (isJobMode || serviceId || consumableId)
+  );
   useEffect(() => {
-    if (!open || !needsSlotAndStaffPicker || mode === 'reschedule_job' || !scheduledDate) {
+    if (!canQueryStaff) {
       setStaffData(null);
       setStaffError('');
       setLoadingStaff(false);
@@ -513,7 +582,7 @@ export function JobBookingAssignmentDialog({
         if (!ctrl.signal.aborted) setLoadingStaff(false);
       });
     return () => ctrl.abort();
-  }, [open, needsSlotAndStaffPicker, mode, scheduledDate, scheduledTime, serviceId, locationId, context, initialJob?.id, initialJob?.service_category]);
+  }, [canQueryStaff, scheduledDate, scheduledTime, serviceId, locationId, context, initialJob?.id, initialJob?.service_category]);
 
   // Full readiness validation for one-time & vehicle package bookings
   useEffect(() => {
@@ -581,14 +650,56 @@ export function JobBookingAssignmentDialog({
   const customerCityId = context?.customer?.city_id || '';
   const customerBuId = context?.customer?.business_unit_id || '';
 
+  const resolveBookingLabel = (b) => {
+    if (!b) return 'Active Plan';
+    const pkg = b.package_id ? (packages || []).find((p) => String(p.id) === String(b.package_id)) : null;
+    if (pkg?.name) return pkg.name;
+    const svc = b.service_id ? (services || []).find((s) => String(s.id) === String(b.service_id)) : null;
+    if (svc?.name) return svc.name;
+    return isRecurringDccBooking(b) ? 'Daily Car Cleaning Plan' : 'Active Plan';
+  };
+
+  // Schedulable one-off visits vs active recurring DCC subscriptions
   const activeAssetEntitlements = useMemo(() => {
     const all = context?.entitlements || [];
     return all.filter((e) => {
+      if (isDccEntitlement(e)) return false;
       if (Number(e.available_qty || 0) <= 0) return false;
       if (assetType === 'vehicle') return vehicleId && String(e.vehicle_id) === String(vehicleId);
       return solarId && String(e.solar_id) === String(solarId);
     });
   }, [context?.entitlements, assetType, vehicleId, solarId]);
+
+  const activeAssetRecurringPlans = useMemo(() => {
+    if (assetType !== 'vehicle' || !vehicleId) return [];
+    const fromBookings = (context?.activeBookings || []).filter(
+      (b) => String(b.status || '').toLowerCase() === 'active' &&
+        String(b.vehicle_id || '') === String(vehicleId) &&
+        isRecurringDccBooking(b)
+    );
+    const seen = new Set(fromBookings.map((b) => String(b.id)));
+    const fromEntitlements = (context?.entitlements || [])
+      .filter((e) => isDccEntitlement(e) && String(e.vehicle_id || '') === String(vehicleId) && !seen.has(String(e.booking_id)))
+      .map((e) => ({
+        id: e.booking_id,
+        package_id: null,
+        service_id: e.service_id,
+        label: e.package_name || e.service_name || 'Daily Car Cleaning Plan',
+        frequency: e.frequency || 'daily',
+        end_date: e.valid_until || null,
+      }));
+    return [
+      ...fromBookings.map((b) => ({
+        id: b.id,
+        package_id: b.package_id,
+        service_id: b.service_id,
+        label: resolveBookingLabel(b),
+        frequency: b.frequency || 'daily',
+        end_date: b.end_date || null,
+      })),
+      ...fromEntitlements,
+    ];
+  }, [context?.activeBookings, context?.entitlements, assetType, vehicleId, packages, services]);
 
   const activeSolarContractsForAsset = useMemo(() => {
     return (solarContracts || []).filter((c) => {
@@ -605,6 +716,10 @@ export function JobBookingAssignmentDialog({
       (b) => String(b.status || '').toLowerCase() === 'active' && String(b.vehicle_id || '') === String(vehicleId)
     );
   }, [context?.activeBookings, customerId, assetType, vehicleId]);
+
+  const existingOptionCount =
+    activeAssetEntitlements.length +
+    (assetType === 'solar' ? activeSolarContractsForAsset.length : activeAssetRecurringPlans.length);
 
   const selectedEntitlement = (context?.entitlements || []).find((e) => String(e.consumable_id) === String(consumableId));
   const selectedSolarContract = activeSolarContractsForAsset.find((c) => String(c.id) === String(solarContractId));
@@ -1112,11 +1227,18 @@ export function JobBookingAssignmentDialog({
   const addressReady = Boolean(isJobMode || (locationId && serviceability && !serviceability.blocking));
   const staffReady = Boolean(
     mode === 'reschedule_job' ||
-    (isNewPackageFlow && !packageHasDcc) ||
+    (isNewPackageFlow) ||
     isSolarAmcSchedule ||
-    (isNewPackageFlow && packageHasDcc) ||
-    (customerId && staffData && (!staffId || selectedStaff?.available))
+    (customerId && (!staffId || selectedStaff?.available) && (isJobMode || Boolean(staffData) || Boolean(serviceId) || Boolean(consumableId)))
   );
+
+  const availableEligibleStaff = useMemo(() => {
+    return (staffData?.staff || []).filter((st) => st.available && st.eligible !== false);
+  }, [staffData]);
+
+  const unavailableOrIneligibleStaff = useMemo(() => {
+    return (staffData?.staff || []).filter((st) => !st.available || st.eligible === false);
+  }, [staffData]);
 
   const commercialLabel = isOneTimeFlow
     ? 'One-Time Paid Service'
@@ -1146,11 +1268,11 @@ export function JobBookingAssignmentDialog({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-0 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="jbad-title">
       <div className="flex flex-col w-full h-full sm:h-auto sm:max-h-[92vh] sm:max-w-5xl rounded-none sm:rounded-2xl border border-[var(--cwp-border,#e2e8f0)] bg-[var(--cwp-surface,#ffffff)] text-[var(--cwp-text,#0f172a)] shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--cwp-border,#e2e8f0)] bg-[var(--cwp-surface-subtle,#f8fafc)] shrink-0">
+        <div className="flex items-center justify-between px-5 py-3 border-b border-[var(--cwp-border,#e2e8f0)] bg-[var(--cwp-surface-subtle,#f8fafc)] shrink-0">
           <div>
-            <h2 id="jbad-title" className="text-base font-semibold">{meta.title}</h2>
-            <p className="text-xs text-[var(--cwp-text-muted,#64748b)]">
-              One-time service, new package/AMC, or existing package visit — with live serviceability, slots &amp; staff verification
+            <h2 id="jbad-title" className="text-base font-semibold leading-tight">{meta.title}</h2>
+            <p className="text-xs text-[var(--cwp-text-muted,#64748b)] mt-0.5">
+              Book a service, sell a plan, or schedule a package visit
             </p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close dialog" className="cwp-icon-action rounded-lg p-1.5 hover:bg-black/5">
@@ -1158,10 +1280,10 @@ export function JobBookingAssignmentDialog({
           </button>
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-[var(--cwp-border,#e2e8f0)]">
-          {/* Left Form Sections A–F */}
-          <div className="lg:col-span-2 p-5 space-y-5">
+        {/* Body — independent scrolling panes so Summary sidebar stays pinned */}
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+          {/* Left Form Pane */}
+          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
             {handoffQueueMeta && handoffQueueMeta.total > 1 ? (
               <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-950 flex items-center justify-between gap-2">
                 <span>
@@ -1179,9 +1301,9 @@ export function JobBookingAssignmentDialog({
                 ) : null}
               </div>
             ) : null}
-            {/* Section A: Customer */}
+            {/* Customer */}
             <section className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">A. Customer</h3>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">Customer</h3>
               {!isJobMode && !customerId ? (
                 <div className="space-y-2">
                   <div className="relative">
@@ -1286,10 +1408,10 @@ export function JobBookingAssignmentDialog({
               )}
             </section>
 
-            {/* Section B: Asset */}
+            {/* Asset */}
             {customerId && (
               <section className="space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">B. Asset</h3>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">Asset</h3>
                 {!isJobMode && (
                   <div className="flex flex-wrap gap-2">
                     <button
@@ -1331,7 +1453,8 @@ export function JobBookingAssignmentDialog({
                 ) : assetType === 'vehicle' ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {(context?.vehicles || []).map((v) => {
-                      const ents = (context?.entitlements || []).filter((e) => String(e.vehicle_id) === String(v.id) && Number(e.available_qty || 0) > 0);
+                      const ents = (context?.entitlements || []).filter((e) => !isDccEntitlement(e) && String(e.vehicle_id) === String(v.id) && Number(e.available_qty || 0) > 0);
+                      const dccPlans = (context?.activeBookings || []).filter((b) => String(b.status || '').toLowerCase() === 'active' && String(b.vehicle_id || '') === String(v.id) && isRecurringDccBooking(b));
                       const active = String(vehicleId) === String(v.id);
                       return (
                         <button
@@ -1342,11 +1465,11 @@ export function JobBookingAssignmentDialog({
                             setConsumableId('');
                             if (v.location_id && !locationId) setLocationId(v.location_id);
                           }}
-                          className={`text-left rounded-xl border p-3 text-xs space-y-1 transition ${active ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600' : 'border-[var(--cwp-border,#e2e8f0)] hover:border-blue-300'}`}
+                          className={`text-left rounded-xl border p-2.5 text-xs space-y-1 transition ${active ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600' : 'border-[var(--cwp-border,#e2e8f0)] hover:border-blue-300'}`}
                         >
                           <div className="font-semibold text-sm flex items-center justify-between gap-2">
-                            <span>{v.brand_or_model || v.car_model || 'Vehicle'}</span>
-                            <span className="font-mono text-[11px] text-slate-600">
+                            <span className="truncate">{v.brand_or_model || v.car_model || 'Vehicle'}</span>
+                            <span className="font-mono text-[11px] text-slate-600 shrink-0">
                               {v.registration_no || <span className="font-sans text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded font-semibold">Number Plate Pending</span>}
                             </span>
                           </div>
@@ -1358,15 +1481,20 @@ export function JobBookingAssignmentDialog({
                             {v.verification_status === 'verified' && <span className="text-[10px] text-emerald-700 font-semibold">· Verified</span>}
                             {v.verification_status === 'recheck_required' && <span className="text-[10px] text-amber-700 font-semibold">· Recheck</span>}
                           </div>
-                          <div className="pt-0.5">
-                            {ents.length > 0 ? ents.map((e) => (
-                              <div key={e.consumable_id} className="text-[11px] text-emerald-700 font-medium">
-                                {e.package_name || e.service_name} — {e.available_qty} left
-                              </div>
-                            )) : (
-                              <div className="text-[11px] text-slate-500">No active package — buy package or book one-time</div>
-                            )}
-                          </div>
+                          {(dccPlans.length > 0 || ents.length > 0) && (
+                            <div className="pt-0.5 flex flex-wrap gap-1">
+                              {dccPlans.map((b) => (
+                                <span key={b.id} className="inline-flex items-center gap-1 rounded-md bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800">
+                                  Active DCC: {resolveBookingLabel(b)}
+                                </span>
+                              ))}
+                              {ents.map((e) => (
+                                <span key={e.consumable_id} className="inline-flex items-center gap-1 rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                                  {e.package_name || e.service_name} · {e.available_qty} left
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </button>
                       );
                     })}
@@ -1559,10 +1687,10 @@ export function JobBookingAssignmentDialog({
               </section>
             )}
 
-            {/* Section C: Service & Commercial Basis */}
+            {/* Booking Type & Service */}
             {customerId && !isJobMode && (
               <section className="space-y-2.5">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">C. Service &amp; Commercial Basis</h3>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">What are you booking?</h3>
                 {mode !== 'schedule_entitlement' && (
                   <div className="flex flex-wrap gap-2">
                     <button
@@ -1604,12 +1732,12 @@ export function JobBookingAssignmentDialog({
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${commercialMode === 'existing_entitlement' ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
                     >
                       <AppIcon name="verified" size={14} />
-                      Use Existing Package ({activeAssetEntitlements.length + (assetType === 'solar' ? activeSolarContractsForAsset.length : 0)})
+                      Use Existing Plan{existingOptionCount > 0 ? ` (${existingOptionCount})` : ''}
                     </button>
                   </div>
                 )}
 
-                {/* Mode 1: Existing Package / Entitlement / Solar AMC */}
+                {/* Mode 1: Existing Package / Entitlement / Recurring DCC / Solar AMC */}
                 {isEntitlementScheduleFlow && (
                   <div className="space-y-2">
                     {loadingSolarContracts && assetType === 'solar' && (
@@ -1618,9 +1746,26 @@ export function JobBookingAssignmentDialog({
                     {solarContractsError && assetType === 'solar' && (
                       <div role="alert" className="text-xs text-red-600">{solarContractsError}</div>
                     )}
-                    {activeAssetEntitlements.length === 0 && (assetType !== 'solar' || activeSolarContractsForAsset.length === 0) ? (
+                    {assetType === 'vehicle' && activeAssetRecurringPlans.length > 0 && (
+                      <div className="space-y-1.5">
+                        {activeAssetRecurringPlans.map((rp) => (
+                          <div key={rp.id} className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 text-xs text-indigo-950 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-sm">{rp.label}</span>
+                              <StatusBadge label={rp.frequency === 'alternate' ? 'Alternate Days' : 'Daily DCC'} tone="info" />
+                            </div>
+                            <p className="text-indigo-900/90">
+                              Active recurring plan{rp.end_date ? ` (valid until ${formatIstDateDisplay(rp.end_date)})` : ''}. Daily washes are managed automatically in <strong>Route Planning</strong> — no visit booking needed here.
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {activeAssetEntitlements.length === 0 && (assetType !== 'solar' || activeSolarContractsForAsset.length === 0) && activeAssetRecurringPlans.length === 0 ? (
                       <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-                        No active package benefit or AMC applies to this specific asset. Switch to "One-Time Paid Service" or "New Package / Plan".
+                        {!vehicleId && !solarId
+                          ? 'Select a vehicle or solar site above to view active plans.'
+                          : 'No active package visits apply to this asset. Switch to "One-Time Paid Service" or "New Package / Plan".'}
                       </div>
                     ) : (
                       <>
@@ -1637,11 +1782,10 @@ export function JobBookingAssignmentDialog({
                           >
                             <div className="font-semibold text-sm">{e.service_name || e.package_name}</div>
                             <div className="text-slate-600 mt-1 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
-                              <span>Purchased: <strong>{e.total_qty}</strong></span>
-                              <span>Consumed: <strong>{e.consumed_qty}</strong></span>
-                              <span>Reserved: <strong>{e.reserved_qty}</strong></span>
-                              <span className="text-emerald-700">Available: <strong>{e.available_qty}</strong></span>
-                              {e.valid_until && <span>Valid until: {formatIstDateDisplay(e.valid_until)}</span>}
+                              <span className="text-emerald-700 font-semibold">{e.available_qty} available</span>
+                              <span>of {e.total_qty} total</span>
+                              {e.reserved_qty > 0 && <span>· {e.reserved_qty} booked</span>}
+                              {e.valid_until && <span>· Valid until {formatIstDateDisplay(e.valid_until)}</span>}
                             </div>
                           </button>
                         ))}
@@ -1657,10 +1801,10 @@ export function JobBookingAssignmentDialog({
                             }}
                             className={`w-full text-left rounded-xl border p-3 text-xs ${String(solarContractId) === String(c.id) ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600' : 'border-[var(--cwp-border,#e2e8f0)]'}`}
                           >
-                            <div className="font-semibold text-sm">Solar AMC Contract {c.contract_number || ''}</div>
+                            <div className="font-semibold text-sm">Solar AMC {c.contract_number || ''}</div>
                             <div className="text-slate-600 mt-1 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
-                              <span>Remaining visits: <strong className="text-emerald-700">{c.remaining_visits ?? c.planned_visits}</strong></span>
-                              {c.end_date && <span>Valid until: {formatIstDateDisplay(c.end_date)}</span>}
+                              <span><strong className="text-emerald-700">{c.remaining_visits ?? c.planned_visits}</strong> visits left</span>
+                              {c.end_date && <span>· Valid until {formatIstDateDisplay(c.end_date)}</span>}
                             </div>
                           </button>
                         ))}
@@ -1867,54 +2011,63 @@ export function JobBookingAssignmentDialog({
               </section>
             )}
 
-            {/* Section D: Service Address */}
+            {/* Service Address (single clean warning, no triple banners) */}
             {customerId && !isJobMode && (
               <section className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">D. Service Address</h3>
-                  {loadingSvcbl && <span className="text-[11px] text-slate-500">Checking serviceability...</span>}
-                  {badge && <StatusBadge label={badge.label} tone={badge.tone} />}
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">Service address</h3>
+                  {loadingSvcbl && <span className="text-[11px] text-slate-500">Checking...</span>}
+                  {!loadingSvcbl && badge && serviceability?.outcome !== 'needs_address_review' && (
+                    <StatusBadge label={badge.label} tone={badge.tone} />
+                  )}
                 </div>
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   {(context?.locations || []).filter((l) => l.is_active !== false).map((l) => {
                     const active = String(locationId) === String(l.id);
+                    const needsReview = Boolean(l.needsAddressReview || (active && serviceability?.outcome === 'needs_address_review'));
                     return (
                       <button
                         key={l.id}
                         type="button"
                         onClick={() => setLocationId(l.id)}
-                        className={`w-full text-left rounded-xl border p-3 text-xs space-y-0.5 ${active ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600' : 'border-[var(--cwp-border,#e2e8f0)] hover:border-blue-300'}`}
+                        className={`w-full text-left rounded-xl border px-3 py-2.5 text-xs space-y-0.5 ${active ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600' : 'border-[var(--cwp-border,#e2e8f0)] hover:border-blue-300'}`}
                       >
-                        <div className="font-semibold text-sm flex items-center gap-1.5">
-                          <AppIcon name="location_on" size={14} className="text-slate-500" />
-                          <span>{l.label || l.location_name || 'Address'}</span>
-                          {l.needsAddressReview && <StatusBadge label="Needs Review" tone="warning" />}
-                          {l.latitude == null && <span className="text-[10px] text-amber-700 font-normal">(No GPS pin)</span>}
+                        <div className="font-semibold text-sm flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <AppIcon name="location_on" size={14} className="text-slate-500 shrink-0" />
+                            <span className="truncate">{l.label || l.location_name || 'Address'}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 shrink-0">
+                            {needsReview && <StatusBadge label="Needs review" tone="warning" />}
+                            {!needsReview && l.latitude == null && <span className="text-[10px] text-amber-700 font-normal">No GPS pin</span>}
+                          </span>
                         </div>
-                        <div className="text-slate-600">{l.address_text || l.house_unit_details || 'Address details incomplete'}</div>
-                        {(l.city_name || l.zone_name) && <div className="text-slate-500">{[l.zone_name, l.city_name].filter(Boolean).join(', ')}</div>}
+                        <div className="text-slate-600">
+                          {l.address_text || l.house_unit_details || 'Address details incomplete'}
+                          {(l.city_name || l.zone_name) ? ` · ${[l.zone_name, l.city_name].filter(Boolean).join(', ')}` : ''}
+                        </div>
                       </button>
                     );
                   })}
                   {serviceabilityError && (
-                    <div role="alert" className="rounded-lg p-2.5 text-xs bg-red-50 text-red-800 border border-red-200">
+                    <div role="alert" className="rounded-lg p-2 text-xs bg-red-50 text-red-800 border border-red-200">
                       {serviceabilityError}
                     </div>
                   )}
-                  {serviceability?.reasons?.length > 0 && (
-                    <div className={`rounded-lg p-2.5 text-xs ${serviceability.blocking ? 'bg-red-50 text-red-800 border border-red-200' : 'bg-amber-50 text-amber-900 border border-amber-200'}`}>
-                      {serviceability.reasons.join(' ')}
+                  {serviceability?.blocking && serviceability?.reasons?.length > 0 && (
+                    <div role="alert" className="rounded-lg p-2 text-xs bg-red-50 text-red-800 border border-red-200">
+                      {serviceability.reasons[0]}
                     </div>
                   )}
                 </div>
               </section>
             )}
 
-            {/* Section E: Date & Time */}
+            {/* Schedule */}
             {customerId && (
               <section className="space-y-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">
-                  E. {isNewPackageFlow ? 'Start Date (IST)' : 'Appointment Date & Time (IST)'}
+                  {isNewPackageFlow ? 'Start date (IST)' : 'Schedule (IST)'}
                 </h3>
                 <div className={`grid grid-cols-1 ${needsSlotAndStaffPicker ? 'sm:grid-cols-2' : ''} gap-3`}>
                   <div>
@@ -1934,7 +2087,11 @@ export function JobBookingAssignmentDialog({
                       <label htmlFor="jbad-time" className="text-xs font-medium flex items-center gap-1">
                         <AppIcon name="schedule" size={14} />Time Slot{isEntitlementScheduleFlow && !isSolarAmcSchedule ? ' *' : ''}
                       </label>
-                      {loadingSlots ? (
+                      {!isJobMode && !serviceId && !consumableId ? (
+                        <div className="mt-1 px-3 py-2 text-xs text-slate-500 rounded-lg border border-dashed border-slate-300 bg-slate-50/70">
+                          Select a service above to view time slots.
+                        </div>
+                      ) : loadingSlots ? (
                         <div className="mt-2 text-xs text-slate-500">Loading slots...</div>
                       ) : slotsData?.slots?.length > 0 ? (
                         <select
@@ -1967,14 +2124,21 @@ export function JobBookingAssignmentDialog({
               </section>
             )}
 
-            {/* Section F: Staff Availability */}
-            {customerId && needsSlotAndStaffPicker && mode !== 'reschedule_job' && (
+            {/* Staff Selection — hidden until service/job chosen, compact rows with chips */}
+            {customerId && needsSlotAndStaffPicker && mode !== 'reschedule_job' && canQueryStaff && (
               <section className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">F. Staff Selection</h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">
+                      Staff {isJobMode ? '*' : '(optional)'}
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Matched for {selectedService?.name || selectedEntitlement?.service_name || initialJob?.service_name || 'this service'} · {formatIstDateDisplay(scheduledDate)}
+                    </p>
+                  </div>
                   {staffData && (
                     <span className="text-[11px] text-slate-500">
-                      {staffData.availableCount} available · {staffData.unavailableCount} unavailable
+                      {availableEligibleStaff.length} available
                     </span>
                   )}
                 </div>
@@ -1982,41 +2146,90 @@ export function JobBookingAssignmentDialog({
                 {loadingStaff ? (
                   <div className="text-xs text-slate-500 flex items-center gap-1">
                     <AppIcon name="progress_activity" size={13} className="animate-spin" />
-                    Checking live staff schedules, leave &amp; DCC routes...
+                    Checking eligible staff...
                   </div>
                 ) : (
-                  <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
-                    {(staffData?.staff || []).map((st) => {
-                      const active = String(staffId) === String(st.staffId);
-                      return (
-                        <button
-                          key={st.staffId}
-                          type="button"
-                          disabled={!st.available}
-                          onClick={() => setStaffId(active ? '' : st.staffId)}
-                          className={`w-full text-left rounded-lg border p-2.5 text-xs flex items-start justify-between gap-2 transition ${
-                            !st.available
-                              ? 'opacity-65 cursor-not-allowed bg-slate-50/70 border-slate-200'
-                              : active
+                  <div className="space-y-1.5">
+                    {!isJobMode && (
+                      <button
+                        type="button"
+                        onClick={() => setStaffId('')}
+                        className={`w-full text-left rounded-lg border px-3 py-2 text-xs flex items-center justify-between transition ${
+                          !staffId ? 'border-blue-600 bg-blue-50/60 font-semibold text-blue-900' : 'border-[var(--cwp-border,#e2e8f0)] text-slate-600 hover:border-blue-300'
+                        }`}
+                      >
+                        <span>Assign later (leave unassigned)</span>
+                        {!staffId && <AppIcon name="check" size={14} className="text-blue-600" />}
+                      </button>
+                    )}
+                    <div className="max-h-48 overflow-y-auto space-y-1 pr-0.5">
+                      {availableEligibleStaff.map((st) => {
+                        const active = String(staffId) === String(st.staffId);
+                        const chips = getStaffChips(st);
+                        return (
+                          <button
+                            key={st.staffId}
+                            type="button"
+                            onClick={() => setStaffId(active ? '' : st.staffId)}
+                            className={`w-full text-left rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-2 transition ${
+                              active
                                 ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600'
                                 : 'border-[var(--cwp-border,#e2e8f0)] hover:border-blue-300'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="font-semibold text-sm flex items-center gap-1.5">
-                              <AppIcon name="assignment_ind" size={14} className="shrink-0" />
-                              <span className="truncate">{st.name}</span>
-                              {st.workloadCount > 0 && <span className="text-[10px] font-normal text-slate-500">({st.workloadCount} jobs today)</span>}
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                              <span className="font-semibold text-slate-900 truncate">{st.name}</span>
+                              {chips.map((ch) => (
+                                <span
+                                  key={ch.label}
+                                  title={ch.title}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                    ch.tone === 'warning'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-slate-100 text-slate-600'
+                                  }`}
+                                >
+                                  {ch.label}
+                                </span>
+                              ))}
                             </div>
-                            {st.reasons?.length > 0 && <div className="text-red-700 mt-0.5">{st.reasons[0]}</div>}
-                            {st.warnings?.length > 0 && <div className="text-amber-700 mt-0.5">{st.warnings[0]}</div>}
-                          </div>
-                          <StatusBadge label={st.available ? 'Available' : 'Unavailable'} tone={st.available ? 'success' : 'neutral'} />
+                            <span className="text-[11px] font-medium text-emerald-700 shrink-0">
+                              {active ? 'Selected' : 'Available'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {staffData && availableEligibleStaff.length === 0 && (
+                        <div className="text-xs text-slate-500 px-1 py-1">No eligible staff available for this slot.</div>
+                      )}
+                    </div>
+                    {selectedStaff?.warnings?.length > 0 && (
+                      <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                        Note: {selectedStaff.warnings[0]}
+                      </div>
+                    )}
+                    {unavailableOrIneligibleStaff.length > 0 && (
+                      <div className="pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowUnavailableStaff((v) => !v)}
+                          className="text-[11px] font-medium text-slate-500 hover:text-slate-800 underline"
+                        >
+                          {showUnavailableStaff
+                            ? 'Hide unavailable staff'
+                            : `Show unavailable / other skills (${unavailableOrIneligibleStaff.length})`}
                         </button>
-                      );
-                    })}
-                    {staffData && (staffData.staff || []).length === 0 && (
-                      <div className="text-xs text-slate-500">No active staff match this scope.</div>
+                        {showUnavailableStaff && (
+                          <div className="mt-1.5 space-y-1 max-h-36 overflow-y-auto">
+                            {unavailableOrIneligibleStaff.map((st) => (
+                              <div key={st.staffId} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] flex items-center justify-between gap-2 text-slate-500">
+                                <span className="truncate font-medium text-slate-700">{st.name}</span>
+                                <span className="truncate text-right">{st.reasons?.[0] || 'Unavailable'}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
@@ -2054,62 +2267,72 @@ export function JobBookingAssignmentDialog({
               />
             )}
 
-            {/* Notes / Reason */}
-            <section className="space-y-2">
-              {(mode === 'reassign_job' || mode === 'reschedule_job') ? (
-                <div>
-                  <label htmlFor="jbad-reason" className="text-xs font-medium">Reason *</label>
-                  <input
-                    id="jbad-reason"
-                    value={reason}
-                    onChange={(e) => setReason(e.target.value)}
-                    placeholder="Why is this job being changed?"
-                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
-                  />
-                </div>
-              ) : (
-                <div>
-                  <label htmlFor="jbad-notes" className="text-xs font-medium">Instructions / Notes (optional)</label>
-                  <textarea
-                    id="jbad-notes"
-                    rows={2}
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Access or work instructions for staff..."
-                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
-                  />
-                </div>
-              )}
-            </section>
+            {/* Notes / Reason — hidden until customer selected & collapsed by default */}
+            {(mode === 'reassign_job' || mode === 'reschedule_job') ? (
+              <section className="space-y-1.5">
+                <label htmlFor="jbad-reason" className="text-xs font-medium">Reason *</label>
+                <input
+                  id="jbad-reason"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="Why is this job being changed?"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
+                />
+              </section>
+            ) : customerId ? (
+              <section>
+                {!showNotes && !notes ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowNotes(true)}
+                    className="text-xs font-medium text-slate-500 hover:text-slate-800 inline-flex items-center gap-1"
+                  >
+                    <AppIcon name="add" size={14} /> Add instructions / notes (optional)
+                  </button>
+                ) : (
+                  <div className="space-y-1">
+                    <label htmlFor="jbad-notes" className="text-xs font-medium text-slate-700">Instructions / Notes (optional)</label>
+                    <textarea
+                      id="jbad-notes"
+                      rows={2}
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      placeholder="Access or work instructions for staff..."
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--cwp-border,#cbd5e1)] bg-[var(--cwp-surface,#fff)]"
+                    />
+                  </div>
+                )}
+              </section>
+            ) : null}
           </div>
 
-          {/* Right Summary Sidebar — Section G Final Review */}
-          <aside className="p-5 bg-[var(--cwp-surface-subtle,#f8fafc)] space-y-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">G. Readiness &amp; Summary</h3>
+          {/* Right Summary Sidebar — always pinned & visible */}
+          <aside className="w-full lg:w-[290px] shrink-0 max-h-[38vh] lg:max-h-none overflow-y-auto border-t lg:border-t-0 lg:border-l border-[var(--cwp-border,#e2e8f0)] p-4 bg-[var(--cwp-surface-subtle,#f8fafc)] space-y-3.5">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--cwp-text-muted,#64748b)]">Summary</h3>
             <dl className="space-y-2 text-xs">
-              <div><dt className="text-slate-500">Customer</dt><dd className="font-medium">{context?.customer?.name || initialJob?.customer_name || '—'}</dd></div>
-              <div><dt className="text-slate-500">Asset</dt><dd className="font-medium">{isJobMode ? ([initialJob?.registration_no, initialJob?.car_model].filter(Boolean).join(' · ') || 'Job asset') : assetType === 'vehicle' ? (selectedVehicle ? `${selectedVehicle.brand_or_model || 'Vehicle'} — ${selectedVehicle.registration_no}` : '—') : (selectedSolar ? `${selectedSolar.site_label || 'Solar'} (${formatSolarPanelsLabel(selectedSolar)})` : '—')}</dd></div>
-              <div><dt className="text-slate-500">Booking Type</dt><dd className="font-medium">{commercialLabel}</dd></div>
-              <div><dt className="text-slate-500">Offering</dt><dd className="font-medium">{offeringSummaryLabel}</dd></div>
+              <div><dt className="text-slate-500">Customer</dt><dd className="font-medium text-slate-900">{context?.customer?.name || initialJob?.customer_name || '—'}</dd></div>
+              <div><dt className="text-slate-500">Asset</dt><dd className="font-medium text-slate-900">{isJobMode ? ([initialJob?.registration_no, initialJob?.car_model].filter(Boolean).join(' · ') || 'Job asset') : assetType === 'vehicle' ? (selectedVehicle ? `${selectedVehicle.brand_or_model || 'Vehicle'} — ${selectedVehicle.registration_no || 'Plate pending'}` : '—') : (selectedSolar ? `${selectedSolar.site_label || 'Solar'} (${formatSolarPanelsLabel(selectedSolar)})` : '—')}</dd></div>
+              <div><dt className="text-slate-500">Type</dt><dd className="font-medium text-slate-900">{commercialLabel}</dd></div>
+              <div><dt className="text-slate-500">Offering</dt><dd className="font-medium text-slate-900">{offeringSummaryLabel}</dd></div>
               {checkoutBaseAmount > 0 && (
-                <div><dt className="text-slate-500">Authoritative Amount</dt><dd className="font-semibold text-slate-900 tabular-nums">{formatCurrency(checkoutBaseAmount)}</dd></div>
+                <div><dt className="text-slate-500">Amount</dt><dd className="font-semibold text-slate-900 tabular-nums">{formatCurrency(checkoutBaseAmount)}</dd></div>
               )}
-              <div><dt className="text-slate-500">Location</dt><dd className="font-medium">{isJobMode ? (initialJob?.address_snapshot?.addressText || initialJob?.address_text || 'Booked address') : (selectedLocation ? `${selectedLocation.label || 'Address'} — ${selectedLocation.address_text || ''}` : '—')}</dd></div>
-              <div><dt className="text-slate-500">{isNewPackageFlow ? 'Start Date' : 'Appointment'}</dt><dd className="font-medium">{formatIstDateDisplay(scheduledDate)}{needsSlotAndStaffPicker && scheduledTime ? ` · ${formatIstTime(scheduledTime, { includeSeconds: false })} IST` : ''}</dd></div>
-              <div><dt className="text-slate-500">Assigned Staff</dt><dd className="font-medium">{isNewPackageFlow && packageHasDcc ? (dccStaffOptions.find((s) => String(s.id) === String(assignedDccStaffId))?.name || 'Assign in Route Planning') : (selectedStaff?.name || (mode === 'reschedule_job' ? (initialJob?.assigned_staff_name || 'Unchanged') : 'Unassigned'))}</dd></div>
+              <div><dt className="text-slate-500">Location</dt><dd className="font-medium text-slate-900">{isJobMode ? (initialJob?.address_snapshot?.addressText || initialJob?.address_text || 'Booked address') : (selectedLocation ? `${selectedLocation.label || 'Address'}` : '—')}</dd></div>
+              <div><dt className="text-slate-500">{isNewPackageFlow ? 'Start Date' : 'Date & Time'}</dt><dd className="font-medium text-slate-900">{formatIstDateDisplay(scheduledDate)}{needsSlotAndStaffPicker && scheduledTime ? ` · ${formatIstTime(scheduledTime, { includeSeconds: false })}` : ''}</dd></div>
+              <div><dt className="text-slate-500">Staff</dt><dd className="font-medium text-slate-900">{isNewPackageFlow && packageHasDcc ? (dccStaffOptions.find((s) => String(s.id) === String(assignedDccStaffId))?.name || 'Route Planning') : (selectedStaff?.name || (mode === 'reschedule_job' ? (initialJob?.assigned_staff_name || 'Unchanged') : 'Unassigned'))}</dd></div>
             </dl>
 
             <div className="border-t border-[var(--cwp-border,#e2e8f0)] pt-3 space-y-1.5 text-xs">
               {[
-                { label: 'Customer verified', ok: Boolean(customerId) },
-                { label: 'Asset verified', ok: assetReady },
-                { label: 'Service / plan selected', ok: offeringReady },
-                { label: 'Address serviceable', ok: addressReady },
-                { label: isNewPackageFlow ? 'Assignment ready' : 'Staff available', ok: staffReady },
+                { label: 'Customer', ok: Boolean(customerId) },
+                { label: 'Asset', ok: assetReady },
+                { label: 'Offering', ok: offeringReady },
+                { label: 'Address', ok: addressReady },
+                { label: isNewPackageFlow ? 'Plan ready' : 'Schedule ready', ok: staffReady && (!needsSlotAndStaffPicker || isJobMode || Boolean(serviceId || consumableId)) },
               ].map(({ label, ok }) => (
                 <div key={label} className="flex items-center gap-2">
-                  {ok ? <AppIcon name="check_circle" size={14} className="text-emerald-600 shrink-0" /> : <AppIcon name="cancel" size={14} className="text-slate-400 shrink-0" />}
-                  <span className={ok ? 'text-slate-800' : 'text-slate-500'}>{label}</span>
+                  {ok ? <AppIcon name="check_circle" size={14} className="text-emerald-600 shrink-0" /> : <AppIcon name="radio_button_unchecked" size={14} className="text-slate-300 shrink-0" />}
+                  <span className={ok ? 'text-slate-800 font-medium' : 'text-slate-400'}>{label}</span>
                 </div>
               ))}
             </div>
