@@ -217,18 +217,64 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
     return sendSuccess(res, { records: scoped, persistenceMode: 'postgresql' });
   }
 
-  const dccStatusMatch = subPath.match(/^\/dcc\/reports\/([^/]+)\/status$/);
+  // Record a genuinely missing historical DCC job (Admin only)
+  if (method === 'POST' && subPath === '/dcc/reports/historical') {
+    orgScopeService.assertPermission(scope, 'ops.work.verify');
+    const body = await readJsonBody(req);
+    const dccExec = deps.dccExecutionService || require('../../services/dccExecutionService');
+    const ipAddress = (req.headers && (req.headers['x-forwarded-for'] || req.headers['x-real-ip'])) || req.socket?.remoteAddress || null;
+    const result = await dccExec.recordHistoricalDccJob({
+      vehicleId: body.vehicleId,
+      jobDate: body.jobDate,
+      status: body.status || 'completed',
+      actualStaffId: body.actualStaffId || null,
+      reasonCode: body.reasonCode || 'missing_historical_entry',
+      reason: body.reason || '',
+      remarks: body.remarks || body.notes || '',
+      photoData: body.photoData || null,
+      idempotencyKey: body.idempotencyKey || null,
+      actor: actorName,
+      scope,
+      ipAddress: ipAddress ? String(ipAddress).split(',')[0].trim() : null
+    });
+    return sendSuccess(res, result, 201);
+  }
+
+  // Unified DCC Correction History & Restricted Evidence Audit (Admin only)
+  const dccHistoryMatch = subPath.match(/^\/dcc\/reports\/([^/]+)\/history$/);
+  if (method === 'GET' && dccHistoryMatch) {
+    orgScopeService.assertPermission(scope, 'ops.work.verify');
+    const reportId = decodeURIComponent(dccHistoryMatch[1]);
+    const dccExec = deps.dccExecutionService || require('../../services/dccExecutionService');
+    const result = await dccExec.getDccCorrectionHistory({
+      reportId,
+      scope
+    });
+    return sendSuccess(res, result);
+  }
+
+  // Unified DCC Admin Correction endpoint (/status and /correct share the exact same handler)
+  const dccStatusMatch = subPath.match(/^\/dcc\/reports\/([^/]+)\/(?:status|correct)$/);
   if (method === 'POST' && dccStatusMatch) {
     orgScopeService.assertPermission(scope, 'ops.work.verify');
     const reportId = decodeURIComponent(dccStatusMatch[1]);
     const body = await readJsonBody(req);
     const dccExec = deps.dccExecutionService || require('../../services/dccExecutionService');
-    const result = await dccExec.overrideDailyCleanReportStatus({
+    const ipAddress = (req.headers && (req.headers['x-forwarded-for'] || req.headers['x-real-ip'])) || req.socket?.remoteAddress || null;
+    const result = await dccExec.correctDailyCleanJob({
       reportId,
+      expectedVersion: body.expectedVersion ?? null,
+      idempotencyKey: body.idempotencyKey || null,
       status: body.status,
+      actualStaffId: body.actualStaffId !== undefined ? body.actualStaffId : undefined,
+      reasonCode: body.reasonCode || null,
       reason: body.reason || body.adminNotes || '',
+      remarks: body.remarks || body.notes || '',
+      photoAction: body.photoAction || 'keep',
+      photoData: body.photoData || null,
       actor: actorName,
-      scope
+      scope,
+      ipAddress: ipAddress ? String(ipAddress).split(',')[0].trim() : null
     });
     return sendSuccess(res, result);
   }

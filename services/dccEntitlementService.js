@@ -728,6 +728,7 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
     notes = null,
     isAdmin = false,
     actor = 'staff',
+    captureSessionIssuedAt = null,
   }) {
     if (mutationId) {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['cwp:dcc-punch:' + String(mutationId)]);
@@ -748,6 +749,41 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
       contractId,
     });
     const existingDaily = ctx.existingJob;
+
+    // Protect Admin corrections against stale offline or client-timestamp-spoofed staff overwrites.
+    // A fresh legitimate staff execution IS allowed ONLY after Admin reopened the job
+    // to 'auto_generated' (Pending Cleaning) AND:
+    //  1) If a server-issued capture session is present, its TRUSTED server `issued_at`
+    //     timestamp MUST be strictly newer than `existingDaily.corrected_at` (cannot be forged).
+    //  2) If no server-issued capture session is present (e.g., unverified offline submission),
+    //     reject with 409 FRESH_CAPTURE_SESSION_REQUIRED_AFTER_CORRECTION so a client cannot
+    //     bypass Admin correction protection by spoofing `completedAt`.
+    if (!isAdmin && existingDaily && existingDaily.corrected_at) {
+      if (existingDaily.status !== 'auto_generated') {
+        throw createDccEntError(
+          'This cleaning record was corrected by an administrator and cannot be overwritten by staff. Contact an administrator if a change is required.',
+          409,
+          'ADMIN_CORRECTION_LOCKED'
+        );
+      }
+      const correctedMs = Date.parse(String(existingDaily.corrected_at));
+      const serverSessionIssuedMs = captureSessionIssuedAt ? Date.parse(String(captureSessionIssuedAt)) : NaN;
+      if (Number.isFinite(serverSessionIssuedMs) && Number.isFinite(correctedMs)) {
+        if (serverSessionIssuedMs <= correctedMs) {
+          throw createDccEntError(
+            'This capture session predates a newer administrator correction and was rejected. Please capture a fresh live photo.',
+            409,
+            'STALE_SUBMISSION_AFTER_CORRECTION'
+          );
+        }
+      } else {
+        throw createDccEntError(
+          'This job was reopened by an administrator. Please reconnect and capture a fresh live camera photo to complete it.',
+          409,
+          'FRESH_CAPTURE_SESSION_REQUIRED_AFTER_CORRECTION'
+        );
+      }
+    }
 
     if (existingDaily && existingDaily.status === 'completed' && status !== 'completed' && !isAdmin) {
       throw createDccEntError('Cannot overwrite already completed daily clean without admin authorization', 400, 'ADMIN_OVERRIDE_REQUIRED');

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { DccCorrectionDialog } from './DccCorrectionDialog';
 import { AppIcon, Button, Drawer, Select, StatusBadge, Textarea, useToast } from './ui';
 import { restRequest, extractIstDate, shiftIstDate, formatIstDate } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstDateTime } from '../lib/dateTime';
@@ -124,7 +125,8 @@ function formatGpsText(rec) {
   const acc = rec.gps_accuracy != null ? `±${Math.round(Number(rec.gps_accuracy))}m` : null;
   const meta = [coords, dist, acc].filter(Boolean).join(' · ') || null;
 
-  if (rec.gps_verified === true) return { label: 'Verified inside radius', tone: 'text-emerald-700', detail: meta };
+  if (rec.photo_source === 'admin_uploaded' && !hasCoords) return { label: 'Admin uploaded (no GPS)', tone: 'text-slate-600', detail: null };
+  if (rec.gps_verified === true && rec.photo_source !== 'admin_uploaded') return { label: 'Verified inside radius', tone: 'text-emerald-700', detail: meta };
   if (rec.gps_verified === false) return { label: 'Outside verified radius', tone: 'text-amber-700', detail: meta };
   if (hasCoords) return { label: 'Coordinates recorded (unverified)', tone: 'text-slate-700', detail: meta };
   return { label: 'Not recorded', tone: 'text-slate-500', detail: null };
@@ -170,9 +172,12 @@ export function DCCJobDetailDrawer({
   isUpdatingStatus = false,
 }) {
   const toast = useToast();
+  const queryClient = useQueryClient();
   const todayIst = formatIstDate();
 
   const [isEditingStatus, setIsEditingStatus] = useState(false);
+  const [correctionOpen, setCorrectionOpen] = useState(false);
+  const [historicalDate, setHistoricalDate] = useState('');
   const [statusDraft, setStatusDraft] = useState('');
   const [reasonDraft, setReasonDraft] = useState('');
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState(null);
@@ -188,6 +193,8 @@ export function DCCJobDetailDrawer({
   useEffect(() => {
     if (!open || !job) return;
     setIsEditingStatus(false);
+    setCorrectionOpen(false);
+    setHistoricalDate('');
     const cls = classifyDccJob(job);
     setStatusDraft(cls.code);
     setReasonDraft('');
@@ -356,6 +363,13 @@ export function DCCJobDetailDrawer({
     staleTime: 60_000,
   });
 
+  const correctionHistoryQuery = useQuery({
+    queryKey: ['dcc-correction-history', job?.id],
+    queryFn: () => restRequest(`/api/v1/ops/dcc/reports/${encodeURIComponent(job.id)}/history`),
+    enabled: Boolean(open && job?.id && canVerifyWork),
+    staleTime: 15_000,
+  });
+
   // Map date -> authoritative job record strictly for THIS vehicle & period
   const jobsByDate = useMemo(() => {
     const map = new Map();
@@ -488,24 +502,33 @@ export function DCCJobDetailDrawer({
         {/* SECTION A — TODAY'S / SELECTED CLEANING RECORD */}
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <StatusBadge label={jobCls.label} tone={jobCls.tone} dot />
-              <span className="text-[11px] text-slate-500">
+              {job.correction_source === 'admin_corrected' ? (
+                <StatusBadge label="Admin Corrected" tone="info" />
+              ) : job.correction_source === 'admin_recorded' ? (
+                <StatusBadge label="Admin Recorded" tone="info" />
+              ) : (
+                jobCls.code !== 'auto_generated' ? <span className="text-[10px] font-medium text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">Staff Registered</span> : null
+              )}
+              {jobCls.code === 'completed' && !job.photo_url ? (
+                <StatusBadge label="Photo Not Available" tone="neutral" />
+              ) : null}
+              {job.photo_url && job.photo_source === 'admin_uploaded' ? (
+                <StatusBadge label="Admin Uploaded Evidence" tone="warning" />
+              ) : null}
+              <span className="text-[11px] text-slate-500 ml-0.5">
                 {String(job.frequency || 'daily').toLowerCase() === 'alternate' ? 'Alternate-day DCC' : 'Daily DCC'}
               </span>
             </div>
-            {canVerifyWork && !isEditingStatus ? (
+            {canVerifyWork ? (
               <Button
                 size="xs"
                 variant="secondary"
                 icon="edit"
-                onClick={() => {
-                  setStatusDraft(jobCls.code);
-                  setReasonDraft('');
-                  setIsEditingStatus(true);
-                }}
+                onClick={() => setCorrectionOpen(true)}
               >
-                Update Status
+                Correct Entry
               </Button>
             ) : null}
           </div>
@@ -596,7 +619,13 @@ export function DCCJobDetailDrawer({
                   />
                 </button>
                 <div className="space-y-1 min-w-0">
-                  <p className="font-medium text-slate-900">Photo available</p>
+                  <p className="font-medium text-slate-900">
+                    {job.photo_source === 'admin_uploaded'
+                      ? 'Admin Uploaded Supporting Image'
+                      : job.photo_source === 'offline_camera'
+                        ? 'Staff Offline Live Camera'
+                        : 'Staff Live Camera Proof'}
+                  </p>
                   <p className="text-[11px] text-slate-500">Click thumbnail to inspect full image.</p>
                   <button
                     type="button"
@@ -876,15 +905,123 @@ export function DCCJobDetailDrawer({
                       )}
                     </div>
                   ) : (
-                    <p className="text-[11px] text-slate-600 border-t border-slate-200 pt-2">
-                      {selectedDayInfo.reason || 'No job record available.'}
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2">
+                      <p className="text-[11px] text-slate-600">
+                        {selectedDayInfo.reason || 'No job record available.'}
+                      </p>
+                      {canVerifyWork && selectedDayInfo.kind === 'unknown' && selectedDateKey <= todayIst ? (
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          icon="add_task"
+                          onClick={() => setHistoricalDate(selectedDateKey)}
+                        >
+                          Record Historical Entry
+                        </Button>
+                      ) : null}
+                    </div>
                   )}
                 </div>
               ) : null}
             </>
           )}
         </section>
+
+        {/* SECTION C — IMMUTABLE CORRECTION & EVIDENCE HISTORY (ADMIN ONLY) */}
+        {canVerifyWork ? (
+          <section className="pt-4 border-t border-slate-200 space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[13px] font-semibold text-slate-900">Correction History</h3>
+              <span className="text-[10px] text-slate-500 tabular-nums">Rev v{job.version ?? 1}</span>
+            </div>
+            {correctionHistoryQuery.isLoading ? (
+              <p className="text-[11px] text-slate-500">Loading correction history…</p>
+            ) : (correctionHistoryQuery.data?.corrections || []).length === 0 &&
+              (correctionHistoryQuery.data?.evidenceHistory || []).filter((e) => e.is_invalidated).length === 0 ? (
+              <p className="text-[11px] text-slate-500 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+                No administrator corrections recorded for this entry.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {(correctionHistoryQuery.data?.corrections || []).map((entry) => {
+                  const before = entry.before_state || {};
+                  const after = entry.after_state || {};
+                  const invalidatedCount = Array.isArray(after.invalidatedEvidenceIds) ? after.invalidatedEvidenceIds.length : 0;
+                  return (
+                    <div key={entry.id} className="rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="font-semibold text-slate-900">
+                          {entry.action === 'dcc_admin_record' ? 'Historical Entry Recorded' : 'Admin Correction'}
+                          {before.status && after.status ? ` · ${before.status} → ${after.status}` : (after.status ? ` · ${after.status}` : '')}
+                        </span>
+                        <span className="text-[10px] text-slate-500 tabular-nums">
+                          {entry.changed_by} · {formatIstDateTime(entry.created_at, { includeSeconds: false })}
+                        </span>
+                      </div>
+                      {after.reason ? <p className="text-slate-700">Reason: {after.reason}</p> : null}
+                      {after.remarks && after.remarks !== after.reason ? <p className="text-slate-600">Remarks: {after.remarks}</p> : null}
+                      {(invalidatedCount > 0 || after.newEvidenceId) ? (
+                        <p className="text-[10px] text-amber-800">
+                          {invalidatedCount > 0 ? `${invalidatedCount} evidence item(s) invalidated & archived. ` : ''}
+                          {after.newEvidenceId ? 'New Admin supporting image attached.' : ''}
+                        </p>
+                      ) : null}
+                    </div>
+                  );
+                })}
+                {(correctionHistoryQuery.data?.evidenceHistory || []).filter((e) => e.is_invalidated).map((ev) => (
+                  <div key={ev.id} className="rounded-md border border-rose-200 bg-rose-50/60 px-3 py-1.5 text-[10px] flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-rose-900">Invalidated Historical Evidence</span>
+                      <span className="text-rose-700 ml-1.5">{ev.invalidation_reason || 'Archived by Admin correction'}</span>
+                    </div>
+                    {ev.storage_ref ? (
+                      <button
+                        type="button"
+                        onClick={() => setPhotoPreviewUrl(ev.storage_ref)}
+                        className="text-rose-800 font-medium hover:underline cursor-pointer shrink-0"
+                      >
+                        Inspect (Audit Only)
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        ) : null}
+
+        <DccCorrectionDialog
+          open={correctionOpen}
+          onClose={() => setCorrectionOpen(false)}
+          mode="correct"
+          job={job}
+          onSuccess={(updatedJob) => {
+            queryClient.invalidateQueries({ queryKey: ['dcc-reports'] });
+            queryClient.invalidateQueries({ queryKey: ['dcc-vehicle-history'] });
+            queryClient.invalidateQueries({ queryKey: ['dcc-correction-history', job?.id] });
+            if (updatedJob && onUpdateStatus) {
+              onUpdateStatus({ _refreshOnly: true, job: updatedJob });
+            }
+          }}
+        />
+
+        <DccCorrectionDialog
+          open={Boolean(historicalDate)}
+          onClose={() => setHistoricalDate('')}
+          mode="historical"
+          historicalContext={{
+            vehicleId: job.vehicle_id,
+            jobDate: historicalDate,
+            customerName: job.customer_name,
+            registrationNo: job.registration_no,
+            assignedStaffName: job.staff_name || job.assigned_staff_code,
+          }}
+          onSuccess={() => {
+            queryClient.invalidateQueries({ queryKey: ['dcc-reports'] });
+            queryClient.invalidateQueries({ queryKey: ['dcc-vehicle-history'] });
+          }}
+        />
 
         {/* Inline Full Photo Preview Overlay */}
         {photoPreviewUrl ? (

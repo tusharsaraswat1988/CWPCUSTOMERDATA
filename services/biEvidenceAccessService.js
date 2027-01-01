@@ -223,7 +223,7 @@ async function resolveEvidenceAccess(client, { businessUnitId, args = {}, env = 
     );
     const row = r.rows[0];
     if (!row) return buildReportEnvelope({ reportType: 'evidence_access', summary: { found: false, kind, recordId }, traceId });
-    if (row.has_file) {
+    if (row.has_file && !row.is_invalidated) {
       items.push({ kind, index: 0, contentType: row.mime_type || 'image', ...buildSignedUrl({ businessUnitId, kind, recordId, index: 0 }, env) });
     }
     return buildReportEnvelope({
@@ -356,7 +356,7 @@ async function handleSignedEvidenceRequest(req, res, db, parsedUrl, env = proces
       }
       if (claims.kind === 'evidence_record') {
         const r = await client.query(
-          `SELECT storage_ref AS ref FROM public.service_evidence_records WHERE id=$1::uuid AND business_unit_id=$2::uuid`,
+          `SELECT storage_ref AS ref FROM public.service_evidence_records WHERE id=$1::uuid AND business_unit_id=$2::uuid AND is_invalidated = FALSE`,
           [claims.recordId, claims.businessUnitId]
         );
         return { type: 'media', ref: r.rows[0]?.ref || null };

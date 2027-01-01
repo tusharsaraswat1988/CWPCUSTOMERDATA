@@ -1510,7 +1510,13 @@ export default function OperationsPage() {
             onClose={() => setSelectedDcc(null)}
             canVerifyWork={canVerifyWork}
             isUpdatingStatus={updateDccStatusMutation.isPending}
-            onUpdateStatus={(payload) => updateDccStatusMutation.mutate(payload)}
+            onUpdateStatus={(payload) => {
+              if (payload && payload._refreshOnly && payload.job) {
+                setSelectedDcc(payload.job);
+                return;
+              }
+              updateDccStatusMutation.mutate(payload);
+            }}
           />
         </Suspense>
       ) : null}
