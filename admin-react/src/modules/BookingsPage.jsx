@@ -230,6 +230,7 @@ export default function BookingsPage() {
   const [cancelBookingTarget, setCancelBookingTarget] = useState(null);
   const [cancelForm, setCancelForm] = useState({ reason: '', remarks: '', settlementMode: 'keep', settledAmount: '' });
   const [bookingCancelStaleConflict, setBookingCancelStaleConflict] = useState('');
+  const [bookingCancelStaleRevision, setBookingCancelStaleRevision] = useState(0);
   const isDccBookingCancel = Boolean(
     cancelBookingTarget && (
       getBookingCategory(cancelBookingTarget) === 'dcc'
@@ -693,6 +694,7 @@ export default function BookingsPage() {
       if (err?.code === 'CANCELLATION_PREVIEW_STALE') {
         const msg = err?.message || 'Booking data changed since preview. Please review the updated summary.';
         setBookingCancelStaleConflict(msg);
+        setBookingCancelStaleRevision(n => n + 1);
         if (err?.details?.preview && (vars?.bookingId || vars?.id)) {
           queryClient.setQueryData(['booking-cancel-preview', vars.bookingId || vars.id], err.details.preview);
         } else {
@@ -1973,12 +1975,14 @@ export default function BookingsPage() {
           setBookingCancelStaleConflict('');
         }}
         preview={cancelPreviewQuery.data}
-        loading={cancelPreviewQuery.isLoading || (cancelPreviewQuery.isFetching && !cancelPreviewQuery.data)}
+        loading={cancelPreviewQuery.isLoading || cancelPreviewQuery.isFetching}
         error={cancelPreviewQuery.isError ? (cancelPreviewQuery.error?.message || 'Unable to verify cancellation summary.') : null}
         staleConflict={bookingCancelStaleConflict}
+        staleRevision={bookingCancelStaleRevision}
         submitting={cancelBookingMutation.isPending}
         onRetryPreview={() => {
           setBookingCancelStaleConflict('');
+          setBookingCancelStaleRevision(n => n + 1);
           cancelPreviewQuery.refetch();
         }}
         onSubmit={(payload) => {

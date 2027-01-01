@@ -36,6 +36,8 @@ const DECISION_META = {
   },
 };
 
+const EMPTY_CHOICES = Object.freeze({});
+
 const DECISION_ORDER = ['cancel_full', 'charge_used', 'custom_amount', 'keep_bill', 'defer_review'];
 
 function formatDocLabel(doc) {
@@ -357,61 +359,56 @@ export default function DccCancellationModal({
   loading = false,
   error = null,
   staleConflict = null,
+  staleRevision = 0,
   submitting = false,
   onRetryPreview,
   onSubmit,
 }) {
-  const [choices, setChoices] = useState({});
+  const [selection, setSelection] = useState({ context: '', choices: EMPTY_CHOICES });
   const [reason, setReason] = useState('');
   const idemKeyRef = useRef(null);
+  const previousTargetRef = useRef('');
 
   const alreadyCancelled = Boolean(preview?.alreadyCancelled);
   const currentDocs = useMemo(() => preview?.currentCycleDocuments || [], [preview]);
   const upcomingDocs = useMemo(() => preview?.upcomingRenewalDocuments || [], [preview]);
   const allDocs = useMemo(() => [...currentDocs, ...upcomingDocs], [currentDocs, upcomingDocs]);
 
-  // Reset form when opening a new contract/booking target (never auto-select destructive options).
+  // Financial decisions are valid only for the exact reviewed preview. Derive
+  // usable choices synchronously from its version and conflict generation so
+  // old amounts cannot briefly be submitted before an effect runs.
   const targetKey = preview?.contract?.id || preview?.bookingId || '';
+  const selectionContext = JSON.stringify([targetKey, preview?.previewVersion || '', staleRevision]);
+  const choices = selection.context === selectionContext ? selection.choices : EMPTY_CHOICES;
   useEffect(() => {
     if (!open) {
-      setChoices({});
+      setSelection({ context: '', choices: EMPTY_CHOICES });
       setReason('');
       idemKeyRef.current = null;
-      return;
-    }
-    if (!idemKeyRef.current) {
-      idemKeyRef.current = `dcc-cancel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      previousTargetRef.current = '';
+    } else if (targetKey && previousTargetRef.current !== targetKey) {
+      previousTargetRef.current = targetKey;
+      setReason('');
+      idemKeyRef.current = null;
     }
   }, [open, targetKey]);
 
-  // When a stale conflict refreshes the preview, clear stale selections that are no longer allowed.
-  useEffect(() => {
-    if (!preview || !open) return;
-    setChoices((prev) => {
-      const next = {};
-      for (const d of allDocs) {
-        const cur = prev[d.id];
-        if (cur && (d.allowedDecisions || []).includes(cur.decision)) {
-          next[d.id] = cur;
-        }
-      }
-      return next;
-    });
-  }, [preview?.previewVersion, open]);
-
   const setDocChoice = (docId, val) => {
-    setChoices((prev) => ({ ...prev, [docId]: val }));
+    setSelection(prev => ({
+      context: selectionContext,
+      choices: { ...(prev.context === selectionContext ? prev.choices : EMPTY_CHOICES), [docId]: val },
+    }));
   };
 
   const validation = useMemo(() => {
-    if (!preview || loading || error) return { ready: false, missingReason: false, missingDecision: false };
+    if (!preview?.previewVersion || loading || error) return { ready: false, missingReason: false, missingDecision: false };
     let missingDecision = false;
     let invalidAmount = false;
     let hasDeferredOnly = allDocs.length > 0;
 
     for (const d of allDocs) {
       const c = choices[d.id];
-      if (!c || !c.decision) {
+      if (!c || !c.decision || !(d.allowedDecisions || []).includes(c.decision)) {
         missingDecision = true;
         hasDeferredOnly = false;
         continue;
@@ -463,15 +460,24 @@ export default function DccCancellationModal({
       return payload;
     });
 
-    onSubmit?.({
+    const payload = {
       settlements,
       decision: settlements[0]?.decision || null,
       finalCharge: settlements[0]?.finalCharge,
       reason: reason.trim(),
       effectiveDate: preview.effectiveDate,
       previewVersion: preview.previewVersion,
-      idempotencyKey: idemKeyRef.current || `dcc-cancel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-    });
+    };
+    // An identical submission (e.g. network retry) keeps its key. A newly
+    // reviewed preview, different choice, amount or reason is a new attempt.
+    const signature = JSON.stringify([selectionContext, payload]);
+    if (idemKeyRef.current?.signature !== signature) {
+      idemKeyRef.current = {
+        signature,
+        key: `dcc-cancel-${globalThis.crypto?.randomUUID?.() || (Date.now() + '-' + Math.random().toString(36).slice(2, 10))}`,
+      };
+    }
+    onSubmit?.({ ...payload, idempotencyKey: idemKeyRef.current.key });
   };
 
   const pkgDatesText = preview?.contract
@@ -524,7 +530,7 @@ export default function DccCancellationModal({
             <AppIcon name="warning" size={16} className="mt-0.5 shrink-0" />
             <div>
               <div className="font-semibold">Summary updated</div>
-              <p>{staleConflict}</p>
+              <p>{staleConflict} Please review the updated summary and select your billing choices again.</p>
             </div>
           </div>
         ) : null}

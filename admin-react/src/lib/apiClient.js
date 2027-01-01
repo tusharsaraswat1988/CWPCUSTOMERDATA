@@ -19,6 +19,7 @@ export class ApiError extends Error {
       status = 0,
       code = null,
       data = null,
+      details = null,
       unauthorized = false,
       forbidden = false,
       serviceUnavailable = false,
@@ -30,6 +31,7 @@ export class ApiError extends Error {
     this.status = status;
     this.code = code;
     this.data = data;
+    this.details = details;
     this.unauthorized = unauthorized;
     this.forbidden = Boolean(forbidden || status === 403);
     this.isNetworkError = Boolean(isNetworkError);
@@ -162,6 +164,7 @@ export async function restRequest(path, { method = 'GET', body, signal, timeoutM
   const errObj = data?.error && typeof data.error === 'object' ? data.error : null;
   const errMsg = (typeof data?.error === 'string' ? data.error : errObj?.message) || data?.message;
   const errCode = errObj?.code || data?.code || null;
+  const errDetails = errObj?.details ?? data?.details ?? null;
 
   if (res.status === 401 || res.status === 403 || data?.unauthorized === true) {
     if (!skipUnauthorizedHandler && res.status === 401) {
@@ -171,6 +174,7 @@ export async function restRequest(path, { method = 'GET', body, signal, timeoutM
       status: res.status,
       code: errCode || 'FORBIDDEN',
       data,
+      details: errDetails,
       unauthorized: res.status === 401,
       forbidden: res.status === 403,
     });
@@ -181,6 +185,7 @@ export async function restRequest(path, { method = 'GET', body, signal, timeoutM
       status: res.status,
       code: errCode,
       data,
+      details: errDetails,
       serviceUnavailable: res.status >= 500,
     });
   }
