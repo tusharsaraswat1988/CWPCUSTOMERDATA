@@ -1214,6 +1214,14 @@ export function JobBookingAssignmentDialog({
     }
   };
 
+  const availableEligibleStaff = useMemo(() => {
+    return (staffData?.staff || []).filter((st) => st.available && st.eligible !== false);
+  }, [staffData]);
+
+  const unavailableOrIneligibleStaff = useMemo(() => {
+    return (staffData?.staff || []).filter((st) => !st.available || st.eligible === false);
+  }, [staffData]);
+
   if (!open) return null;
 
   const badge = serviceability ? outcomeBadge(serviceability.outcome) : null;
@@ -1231,14 +1239,6 @@ export function JobBookingAssignmentDialog({
     isSolarAmcSchedule ||
     (customerId && (!staffId || selectedStaff?.available) && (isJobMode || Boolean(staffData) || Boolean(serviceId) || Boolean(consumableId)))
   );
-
-  const availableEligibleStaff = useMemo(() => {
-    return (staffData?.staff || []).filter((st) => st.available && st.eligible !== false);
-  }, [staffData]);
-
-  const unavailableOrIneligibleStaff = useMemo(() => {
-    return (staffData?.staff || []).filter((st) => !st.available || st.eligible === false);
-  }, [staffData]);
 
   const commercialLabel = isOneTimeFlow
     ? 'One-Time Paid Service'
