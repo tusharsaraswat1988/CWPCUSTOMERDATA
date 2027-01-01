@@ -1506,6 +1506,13 @@ function createBillingEngineService({ db = defaultDb, repos = defaultRepos, seri
       );
     }
 
+    // Advance renewals were historically charged to the canonical invoice
+    // ledger identity (see dccRenewalService); the ledger's CHECK does not
+    // accept 'advance_receipt'. Reverse the same identity, not the display type.
+    const ledgerSourceType = ['tax_invoice','advance_receipt'].includes(doc.doc_type) ? 'invoice' : doc.doc_type;
+    // audit_ref is VARCHAR(120); keep the full reason in cancellation_reason,
+    // ledger metadata and the immutable audit event.
+    const ledgerAuditRef = Array.from(cleanReason).slice(0,120).join('');
     const totalAmt = Number(doc.total_amount);
     const updRes = await client.query(
       `UPDATE public.billing_documents
@@ -1535,12 +1542,12 @@ function createBillingEngineService({ db = defaultDb, repos = defaultRepos, seri
           doc.business_unit_id,
           doc.city_id,
           doc.customer_id,
-          doc.doc_type === 'tax_invoice' ? 'invoice' : doc.doc_type,
+          ledgerSourceType,
           documentId,
           totalAmt,
           today,
           actor,
-          cleanReason,
+          ledgerAuditRef,
           `doc-cancel-ledger:${documentId}`,
           JSON.stringify({ documentNumber: doc.document_number, reason: cleanReason }),
         ]
@@ -1560,12 +1567,12 @@ function createBillingEngineService({ db = defaultDb, repos = defaultRepos, seri
           doc.business_unit_id,
           doc.city_id,
           doc.customer_id,
-          doc.doc_type === 'tax_invoice' ? 'invoice' : doc.doc_type,
+          ledgerSourceType,
           documentId,
           taxTotal,
           today,
           actor,
-          cleanReason,
+          ledgerAuditRef,
           `doc-cancel-tax-ledger:${documentId}`,
           JSON.stringify({ cgst: doc.cgst_amount, sgst: doc.sgst_amount, igst: doc.igst_amount }),
         ]
