@@ -71,6 +71,8 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
 
   // One-Time Series Setup Wizard State (8 steps visible clearly in modal)
   const [setupOpen, setSetupOpen] = useState(false);
+  const [editingSeries, setEditingSeries] = useState(null);
+  const [discardDialog, setDiscardDialog] = useState({ series: null, reason: '' });
   const [seriesForm, setSeriesForm] = useState({
     docType: 'standard_service_bill',
     scopeId: activeBuId,
@@ -231,7 +233,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
 
   const createSeriesMutation = useMutation({
     mutationFn: () =>
-      restRequest('/api/v1/finance/series', {
+      restRequest(editingSeries ? `/api/v1/finance/series/${encodeURIComponent(editingSeries.id)}/edit-draft` : '/api/v1/finance/series', {
         method: 'POST',
         body: {
           docType: seriesForm.docType,
@@ -241,28 +243,55 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
           startingSerial: Number(seriesForm.startingSerial),
           paddingWidth: Number(seriesForm.paddingWidth || 0),
           maxSerial: seriesForm.maxSerial ? Number(seriesForm.maxSerial) : null,
-          idempotencyKey: makeKey('series-create'),
+          expectedUpdatedAt: editingSeries?.updated_at || undefined,
+          idempotencyKey: makeKey(editingSeries ? 'series-edit' : 'series-create'),
         },
       }),
     onSuccess: (res) => {
-      toast.success(`Draft series ${res?.series?.prefix || ''} created. Activate it to start issuing.`);
+      toast.success(editingSeries ? 'Draft series updated. Review it before activation.' : `Draft series ${res?.series?.prefix || ''} created. Activate it to start issuing.`);
       setSetupOpen(false);
+      setEditingSeries(null);
       queryClient.invalidateQueries({ queryKey: ['billing-v23-series'] });
     },
-    onError: (err) => toast.error(err?.message || 'Could not create billing series'),
+    onError: (err) => {
+      toast.error(err?.message || 'Could not save billing series');
+      if (err?.code === 'SERIES_DRAFT_STALE' || err?.code === 'INVALID_SERIES_STATE') {
+        setSetupOpen(false); setEditingSeries(null);
+        queryClient.invalidateQueries({ queryKey: ['billing-v23-series'] });
+      }
+    },
   });
 
   const activateSeriesMutation = useMutation({
-    mutationFn: (seriesId) =>
-      restRequest(`/api/v1/finance/series/${encodeURIComponent(seriesId)}/activate`, {
+    mutationFn: (series) =>
+      restRequest(`/api/v1/finance/series/${encodeURIComponent(series.id)}/activate`, {
         method: 'POST',
-        body: { idempotencyKey: makeKey('series-activate') },
+        body: { idempotencyKey: makeKey('series-activate'), expectedUpdatedAt: series.updated_at },
       }),
     onSuccess: () => {
       toast.success('Billing series activated');
       queryClient.invalidateQueries({ queryKey: ['billing-v23-series'] });
     },
-    onError: (err) => toast.error(err?.message || 'Activation blocked'),
+    onError: (err) => { toast.error(err?.message || 'Activation blocked'); queryClient.invalidateQueries({ queryKey: ['billing-v23-series'] }); },
+  });
+
+  const discardDraftMutation = useMutation({
+    mutationFn: () => restRequest(`/api/v1/finance/series/${encodeURIComponent(discardDialog.series.id)}/discard-draft`, {
+      method: 'POST',
+      body: { reason: discardDialog.reason.trim(), expectedUpdatedAt: discardDialog.series.updated_at, idempotencyKey: makeKey('series-discard') },
+    }),
+    onSuccess: () => {
+      toast.success('Unused draft discarded. Audit history retained.');
+      setDiscardDialog({ series: null, reason: '' });
+      queryClient.invalidateQueries({ queryKey: ['billing-v23-series'] });
+    },
+    onError: (err) => {
+      toast.error(err?.message || 'Could not discard draft');
+      if (err?.code === 'SERIES_DRAFT_STALE' || err?.code === 'INVALID_SERIES_STATE') {
+        setDiscardDialog({ series: null, reason: '' });
+        queryClient.invalidateQueries({ queryKey: ['billing-v23-series'] });
+      }
+    },
   });
 
   const supersedeMutation = useMutation({
@@ -395,7 +424,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
     {
       key: 'status',
       label: 'Status',
-      render: (r) => <StatusBadge label={r.status} tone={seriesTone(r.status)} />,
+      render: (r) => <StatusBadge label={r.status === 'superseded' && !r.activated_at && String(r.superseded_reason || '').startsWith('Draft discarded: ') ? 'Discarded' : r.status} tone={seriesTone(r.status)} />,
     },
     {
       key: 'activated_at',
@@ -407,14 +436,22 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
       label: 'Actions',
       render: (r) => (
         <div className="flex flex-wrap gap-1.5">
-          {r.status === 'draft' && (
+          {r.status === 'draft' && !r.activated_at && (
+            <>
+            <Button size="sm" variant="secondary" disabled={!canManageSeries} onClick={() => {
+              setEditingSeries(r);
+              setSeriesForm({docType:r.doc_type, scopeId:r.scope_id, financialYear:r.financial_year, prefix:r.prefix, startingSerial:String(r.starting_serial), paddingWidth:String(r.padding_width), maxSerial:r.max_serial == null ? '' : String(r.max_serial), confirmedPermanent:false});
+              setSetupOpen(true);
+            }}>Edit Draft</Button>
+            <Button size="sm" variant="secondary" disabled={!canManageSeries} onClick={() => setDiscardDialog({series:r,reason:''})}>Discard Draft</Button>
             <Button
               size="sm"
               disabled={!canManageSeries || activateSeriesMutation.isPending}
-              onClick={() => activateSeriesMutation.mutate(r.id)}
+              onClick={() => activateSeriesMutation.mutate(r)}
             >
               Activate
             </Button>
+            </>
           )}
           {r.status === 'active' && (
             <>
@@ -470,13 +507,14 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
       {/* One-Time Billing Number Series Setup */}
       <Card
         title="Billing Number Series & FY Rollover (Apr 1 – Mar 31 IST)"
-        subtitle="Active series cannot be edited in place; use Supersede or FY Close to transition safely"
+        subtitle="Edit or discard unused drafts before activation. Active series cannot be edited in place."
         actions={
           <Button
             size="sm"
             disabled={!canManageSeries}
             onClick={() => {
-              setSeriesForm((p) => ({ ...p, scopeId: activeBuId || suppliers[0]?.id || '', confirmedPermanent: false }));
+              setEditingSeries(null);
+              setSeriesForm({docType:'standard_service_bill', scopeId:activeBuId, financialYear:computeIstFinancialYear(), prefix:'', startingSerial:'1', paddingWidth:'4', maxSerial:'', confirmedPermanent:false});
               setSetupOpen(true);
             }}
           >
@@ -603,7 +641,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
       <Dialog
         open={setupOpen}
         onClose={() => setSetupOpen(false)}
-        title="One-Time Billing Number Series Setup"
+        title={editingSeries ? "Edit Billing Series Draft" : "One-Time Billing Number Series Setup"}
         size="md"
         footer={
           <>
@@ -613,7 +651,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
               disabled={!seriesForm.scopeId || !seriesForm.prefix || !seriesForm.confirmedPermanent || rule46TooLong}
               onClick={() => createSeriesMutation.mutate()}
             >
-              Create Draft Series
+              {editingSeries ? 'Save Draft Changes' : 'Create Draft Series'}
             </Button>
           </>
         }
@@ -625,6 +663,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
 
           <Select
             label="1. Document Type *"
+            disabled={Boolean(editingSeries)}
             value={seriesForm.docType}
             onChange={(e) => {
               const dt = e.target.value;
@@ -632,6 +671,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
               setSeriesForm((p) => ({
                 ...p,
                 docType: dt,
+                prefix: '', confirmedPermanent: false,
                 scopeId: isStat ? (suppliers[0]?.id || '') : activeBuId,
               }));
             }}
@@ -641,6 +681,7 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
           <Select
             label={isStatutorySelection ? '2. Supplier GST Registration Scope *' : '2. Business Unit Scope *'}
             value={seriesForm.scopeId}
+            disabled={Boolean(editingSeries)}
             onChange={(e) => setSeriesForm((p) => ({ ...p, scopeId: e.target.value }))}
             options={
               isStatutorySelection
@@ -656,12 +697,12 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
             <Input
               label="3. Financial Year (YYYY-YY) *"
               value={seriesForm.financialYear}
-              onChange={(e) => setSeriesForm((p) => ({ ...p, financialYear: e.target.value }))}
+              onChange={(e) => setSeriesForm((p) => ({ ...p, financialYear: e.target.value, confirmedPermanent:false }))}
             />
             <Input
               label="4. Series Prefix *"
               value={seriesForm.prefix}
-              onChange={(e) => setSeriesForm((p) => ({ ...p, prefix: e.target.value }))}
+              onChange={(e) => setSeriesForm((p) => ({ ...p, prefix: e.target.value, confirmedPermanent:false }))}
               hint={isStatutorySelection ? 'Rule 46 cap: formatted invoice number max 16 chars' : 'Example: BLR/26-27/'}
             />
             <Input
@@ -708,6 +749,15 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
             <span>8. I confirm this prefix and starting serial are permanent after activation.</span>
           </label>
         </div>
+      </Dialog>
+
+      <Dialog open={Boolean(discardDialog.series)} onClose={() => setDiscardDialog({series:null,reason:''})}
+        title="Discard unused billing series draft" size="sm"
+        footer={<><Button variant="secondary" onClick={() => setDiscardDialog({series:null,reason:''})}>Keep Draft</Button>
+          <Button variant="danger" loading={discardDraftMutation.isPending} disabled={!discardDialog.reason.trim() || discardDialog.reason.trim().length > 500}
+            onClick={() => discardDraftMutation.mutate()}>Discard Draft</Button></>}>
+        <p className="text-sm mb-3">This unused draft ({discardDialog.series?.financial_year} · {discardDialog.series?.prefix}) will no longer be eligible for activation. No bills or issued numbers are changed.</p>
+        <Textarea label="Reason" value={discardDialog.reason} onChange={(e) => setDiscardDialog(p => ({...p,reason:e.target.value}))} />
       </Dialog>
 
       {/* Supersede Series Dialog */}
