@@ -300,7 +300,9 @@ export function SecurityShieldPanels({ overview = {}, onRefresh }) {
               <div>Provider: <strong>{acct.botProtection?.providerLabel || 'Not Configured'}</strong></div>
               <div>Mode: <strong>{acct.botProtection?.modeLabel || 'Off'}</strong></div>
               <div>Configuration: <strong>{acct.botProtection?.configurationLabel || 'Not Configured'}</strong></div>
-              <div>Proxy trust: <strong>{acct.proxyTrustMode || 'off'}</strong> · Step-up: <strong>{acct.stepUpEnforcement || 'optional'}</strong></div>
+              <div>Proxy trust: <strong>{acct.proxyTrustMode || 'off'}</strong> · Global step-up: <strong>{acct.stepUpEnforcement || 'optional'}</strong></div>
+              <div>Financial strong-auth: <strong>Always Required</strong> (3 D-17 actions / 7 routes)</div>
+              <div>AI delegation: <strong>Balanced</strong> (30 min / 15 ops max)</div>
             </div>
           </div>
         </div>
@@ -437,6 +439,30 @@ export function SecurityShieldPanels({ overview = {}, onRefresh }) {
             Update Password
           </Button>
         </form>
+      </Card>
+
+      {/* Sensitive-Action Step-Up Policy Registry (Live Backend-Derived) */}
+      <Card
+        title="Sensitive-Action Policy Registry"
+        subtitle={`${(overview.sensitiveActions || []).length} registered operations · Step-up mode: ${acct.stepUpEnforcement || 'optional'} · Zero simulated scores.`}
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+          {(overview.sensitiveActions || []).map((act) => (
+            <div key={act.actionKey} className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] font-semibold text-slate-900 truncate">{act.actionKey}</span>
+                <StatusBadge
+                  label={act.riskTier || (act.severity === 'critical' ? 'R4' : 'R3')}
+                  tone={(act.riskTier || (act.severity === 'critical' ? 'R4' : 'R3')) === 'R4' ? 'danger' : 'warning'}
+                />
+              </div>
+              <div className="text-[11px] text-slate-600 line-clamp-2">{act.title}</div>
+              <div className="text-[10px] text-slate-500">
+                {act.singleUse ? 'Single-use' : 'Time-bounded'} · {Math.round((act.ttlSeconds || 300) / 60)}m TTL
+              </div>
+            </div>
+          ))}
+        </div>
       </Card>
 
       {/* Filterable & Paginated Security Activity */}

@@ -18,7 +18,15 @@
 const { createHash } = require('node:crypto');
 const { newChallenge, challengeHash, actionDigest } = require('./aiApprovalPolicy');
 const { authenticationOptions, verifyOwnerAssertion } = require('./aiPasskeyVerifier');
-const { eligible, TTL_MINUTES, MAX_ACTIONS, ALLOWED_CAPABILITIES, STATUS_CODES } = require('./aiTrustedSessionPolicy');
+const {
+  eligible,
+  resolveDelegationProfile,
+  ALLOWED_CAPABILITIES,
+  ALLOWED_DELEGATED_ACTIONS,
+  MAX_BATCH_SIZE,
+  STATUS_CODES,
+  MCP_STATUS_CODES,
+} = require('./aiTrustedSessionPolicy');
 const { POLICY_VERSION } = require('./aiRiskClassifier');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -41,7 +49,8 @@ function ownerIdentity(auth) {
   };
 }
 
-function buildActivationAction({ ownerId, agentId, businessUnitId, oauthGrantId }) {
+function buildActivationAction({ ownerId, agentId, businessUnitId, oauthGrantId, profile = null }) {
+  const resolvedProfile = profile || resolveDelegationProfile();
   if (!UUID.test(ownerId || '') || !UUID.test(agentId || '') || !UUID.test(businessUnitId || '')) {
     fail('Valid owner, agent, and business unit are required', 'INVALID_TRUSTED_SESSION_SCOPE', 400);
   }
@@ -50,13 +59,15 @@ function buildActivationAction({ ownerId, agentId, businessUnitId, oauthGrantId 
   }
   return {
     kind: 'trusted_session_activate',
+    profile: resolvedProfile.id,
     ownerId,
     agentId,
     businessUnitId,
     oauthGrantId: oauthGrantId || null,
     allowedScopes: [...ALLOWED_CAPABILITIES],
-    ttlMinutes: TTL_MINUTES,
-    maxOperations: MAX_ACTIONS,
+    ttlMinutes: resolvedProfile.ttlMinutes,
+    maxOperations: resolvedProfile.maxOperations,
+    maxBatchSize: resolvedProfile.maxBatchSize,
     policyVersion: POLICY_VERSION,
   };
 }
@@ -119,14 +130,22 @@ async function beginActivation(db, auth, body = {}, env = process.env, deps = {}
   if (env.AI_CONNECTION_UNIT_ID && String(unitId) !== String(env.AI_CONNECTION_UNIT_ID)) {
     fail('Business unit is outside configured AI scope', 'CROSS_SCOPE_DENIED', 403);
   }
+  const profile = resolveDelegationProfile(env);
   const action = buildActivationAction({
     ownerId: who.ownerId,
     agentId: body.agentId,
     businessUnitId: unitId,
     oauthGrantId: body.oauthGrantId || null,
+    profile,
   });
 
   return db.withTransaction(async (c) => {
+    const shieldRes = await c.query(
+      `SELECT lockdown_active FROM public.platform_security_state WHERE singleton = TRUE LIMIT 1`
+    ).catch((err) => (err && err.code === '42P01' ? { rows: [] } : Promise.reject(err)));
+    if (shieldRes.rows.length > 0 && shieldRes.rows[0].lockdown_active === true) {
+      fail('Platform is in emergency security lockdown; cannot start a trusted session', 'PLATFORM_LOCKDOWN_ACTIVE', 423);
+    }
     const p = await c.query('SELECT locked, security_epoch FROM public.ai_owner_security_policy WHERE singleton = TRUE FOR UPDATE');
     if (p.rows.length !== 1 || p.rows[0].locked !== false) {
       fail('Emergency lockdown is active; cannot start a trusted session', 'AI_GATEWAY_LOCKED', 403);
@@ -160,14 +179,19 @@ async function beginActivation(db, auth, body = {}, env = process.env, deps = {}
       challenge: challenge.challenge,
       options,
       scope: {
+        profile: profile.id,
+        profileLabel: profile.label,
         agentId: boundAction.agentId,
         agentName: conn.display_name,
         businessUnitId: boundAction.businessUnitId,
         businessUnitName: conn.unit_name,
         oauthGrantId: boundAction.oauthGrantId,
         allowedScopes: boundAction.allowedScopes,
-        ttlMinutes: TTL_MINUTES,
-        maxOperations: MAX_ACTIONS,
+        allowedActionCategories: ALLOWED_DELEGATED_ACTIONS,
+        ttlMinutes: profile.ttlMinutes,
+        ttlSeconds: profile.ttlSeconds,
+        maxOperations: profile.maxOperations,
+        maxBatchSize: profile.maxBatchSize,
       },
     };
   });
@@ -191,14 +215,22 @@ async function finishActivation(db, auth, body = {}, env = process.env, deps = {
   if (!UUID.test(body.oauthGrantId || '')) {
     fail('OAuth grant identifier from activation start is required', 'OAUTH_GRANT_REQUIRED', 400);
   }
+  const profile = resolveDelegationProfile(env);
   const action = buildActivationAction({
     ownerId: who.ownerId,
     agentId: body.agentId,
     businessUnitId: unitId,
     oauthGrantId: body.oauthGrantId,
+    profile,
   });
 
   return db.withTransaction(async (c) => {
+    const shieldRes = await c.query(
+      `SELECT lockdown_active FROM public.platform_security_state WHERE singleton = TRUE LIMIT 1`
+    ).catch((err) => (err && err.code === '42P01' ? { rows: [] } : Promise.reject(err)));
+    if (shieldRes.rows.length > 0 && shieldRes.rows[0].lockdown_active === true) {
+      fail('Platform is in emergency security lockdown; cannot activate a trusted session', 'PLATFORM_LOCKDOWN_ACTIVE', 423);
+    }
     const p = await c.query('SELECT locked, security_epoch FROM public.ai_owner_security_policy WHERE singleton = TRUE FOR UPDATE');
     if (p.rows.length !== 1 || p.rows[0].locked !== false) {
       fail('Emergency lockdown is active; cannot activate a trusted session', 'AI_GATEWAY_LOCKED', 403);
@@ -249,18 +281,18 @@ async function finishActivation(db, auth, body = {}, env = process.env, deps = {
       [who.ownerId, boundAction.agentId]
     );
 
-    // Single clock_timestamp() CTE guarantees exact 10-minute interval with ZERO precision drift
+    // Single clock_timestamp() CTE guarantees exact profile TTL interval with ZERO precision drift
     const inserted = await c.query(
       `WITH ts AS (SELECT clock_timestamp() AS now_ts)
        INSERT INTO public.ai_trusted_sessions(
          owner_id, agent_id, oauth_grant_id, business_unit_id, credential_id,
          activation_challenge_hash, activation_session_hash, security_epoch, policy_version,
-         allowed_scopes, activated_at, expires_at, max_operations, consumed_operations
+         profile, allowed_scopes, activated_at, expires_at, max_operations, consumed_operations
        )
-       SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb,
-              ts.now_ts, ts.now_ts + interval '10 minutes', $11, 0
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9,
+              $12, $10::jsonb, ts.now_ts, ts.now_ts + make_interval(mins => $13), $11, 0
        FROM ts
-       RETURNING id, activated_at, expires_at, max_operations, consumed_operations, allowed_scopes, security_epoch, oauth_grant_id`,
+       RETURNING id, profile, activated_at, expires_at, max_operations, consumed_operations, allowed_scopes, security_epoch, oauth_grant_id`,
       [
         who.ownerId,
         boundAction.agentId,
@@ -272,7 +304,9 @@ async function finishActivation(db, auth, body = {}, env = process.env, deps = {
         p.rows[0].security_epoch,
         POLICY_VERSION,
         JSON.stringify(boundAction.allowedScopes),
-        MAX_ACTIONS,
+        profile.maxOperations,
+        profile.id,
+        profile.ttlMinutes,
       ]
     );
 
@@ -282,12 +316,14 @@ async function finishActivation(db, auth, body = {}, env = process.env, deps = {
        VALUES($1, 'trusted_session_activated', $2)`,
       [
         who.ownerId,
-        `Trusted session activated for ${conn.display_name} (${conn.unit_name}) — max ${MAX_ACTIONS} append-only notes operations / ${TTL_MINUTES} minutes`,
+        `${profile.label} AI delegation activated for ${conn.display_name} (${conn.unit_name}) — max ${profile.maxOperations} low-risk operations / ${profile.ttlMinutes} minutes`,
       ]
     );
 
     return {
       sessionId: session.id,
+      profile: session.profile,
+      profileLabel: profile.label,
       agentId: boundAction.agentId,
       agentName: conn.display_name,
       businessUnitId: boundAction.businessUnitId,
@@ -298,8 +334,11 @@ async function finishActivation(db, auth, body = {}, env = process.env, deps = {
       maxOperations: session.max_operations,
       consumedOperations: session.consumed_operations,
       remainingOperations: session.max_operations - session.consumed_operations,
+      maxBatchSize: MAX_BATCH_SIZE,
       allowedScopes: session.allowed_scopes,
-      ttlMinutes: TTL_MINUTES,
+      allowedActionCategories: ALLOWED_DELEGATED_ACTIONS,
+      ttlMinutes: profile.ttlMinutes,
+      ttlSeconds: profile.ttlSeconds,
       status: 'active',
     };
   });
@@ -312,7 +351,7 @@ async function getStatus(db, ownerId, env = process.env) {
 
   // Strictly validate FULL current authorization chain (grant, OAuth client, agent, credential, owner, epoch)
   const activeRes = await db.query(
-    `SELECT s.id, s.agent_id, s.oauth_grant_id, s.business_unit_id, s.allowed_scopes,
+    `SELECT s.id, s.profile, s.agent_id, s.oauth_grant_id, s.business_unit_id, s.allowed_scopes,
             s.activated_at, s.expires_at, s.max_operations, s.consumed_operations,
             s.security_epoch, s.policy_version, s.revoked_at, s.revoked_reason,
             GREATEST(0, EXTRACT(EPOCH FROM (s.expires_at - clock_timestamp()))::int) AS remaining_seconds,
@@ -347,6 +386,8 @@ async function getStatus(db, ownerId, env = process.env) {
     const remainingOps = Math.max(0, s.max_operations - s.consumed_operations);
     active = {
       sessionId: s.id,
+      profile: s.profile || 'strict',
+      profileLabel: (s.profile || 'strict') === 'balanced' ? 'Balanced' : 'Strict',
       agentId: s.agent_id,
       agentName: s.agent_name,
       providerCode: s.provider_code,
@@ -376,12 +417,18 @@ async function getStatus(db, ownerId, env = process.env) {
     recentUsage = usageRes.rows;
   }
 
+  const configuredProfile = resolveDelegationProfile(env);
   return {
     enabled: isEnabled(env),
     locked: policy.locked !== false,
-    ttlMinutes: TTL_MINUTES,
-    maxOperations: MAX_ACTIONS,
+    profile: configuredProfile.id,
+    profileLabel: configuredProfile.label,
+    ttlMinutes: configuredProfile.ttlMinutes,
+    ttlSeconds: configuredProfile.ttlSeconds,
+    maxOperations: configuredProfile.maxOperations,
+    maxBatchSize: configuredProfile.maxBatchSize,
     allowedScopes: [...ALLOWED_CAPABILITIES],
+    allowedActionCategories: ALLOWED_DELEGATED_ACTIONS,
     activeSession: active,
     recentUsage,
   };
@@ -446,9 +493,57 @@ async function tryConsumeInTransaction(client, {
     return {
       consumed: false,
       statusCode: STATUS_CODES.ACTION_NOT_PERMITTED,
-      reason: 'Action is outside the trusted-session allowlist (append-only notes on active records only).',
+      mcpStatus: MCP_STATUS_CODES.APPROVAL_REQUIRED,
+      reason: 'Action is outside the Balanced AI delegation allowlist (append-only notes, minor display-name spelling fixes, and approved routine lead updates only).',
     };
   }
+  // Check platform-wide emergency lockdown (Security Shield v1.0)
+  const shieldRes = await client.query(
+    `SELECT lockdown_active FROM public.platform_security_state WHERE singleton = TRUE LIMIT 1`
+  ).catch((err) => (err && err.code === '42P01' ? { rows: [] } : Promise.reject(err)));
+  if (shieldRes.rows.length > 0 && shieldRes.rows[0].lockdown_active === true) {
+    return {
+      consumed: false,
+      statusCode: STATUS_CODES.REVOKED,
+      mcpStatus: MCP_STATUS_CODES.AUTHORIZATION_REVOKED,
+      reason: 'Platform is in emergency security lockdown; delegated AI execution is suspended.',
+    };
+  }
+
+  // Idempotent retry check: if this logical operation already consumed a quota slot,
+  // do NOT consume an additional slot or duplicate the mutation.
+  if (operationId && UUID.test(operationId)) {
+    const existingUsage = await client.query(
+      `SELECT u.trusted_session_id, u.sequence_number, u.action_digest,
+              s.max_operations, s.consumed_operations, s.expires_at
+       FROM public.ai_trusted_session_usage u
+       JOIN public.ai_trusted_sessions s ON s.id = u.trusted_session_id
+       WHERE u.operation_id = $1`,
+      [operationId]
+    );
+    if (existingUsage.rows[0]) {
+      const eu = existingUsage.rows[0];
+      if (digest && String(eu.action_digest) !== String(digest)) {
+        return {
+          consumed: false,
+          statusCode: STATUS_CODES.ACTION_NOT_PERMITTED,
+          mcpStatus: MCP_STATUS_CODES.REJECTED,
+          reason: 'Operation ID already used for a different action digest.',
+        };
+      }
+      return {
+        consumed: true,
+        idempotentReplay: true,
+        sessionId: eu.trusted_session_id,
+        sequenceNumber: eu.sequence_number,
+        maxOperations: eu.max_operations,
+        remainingOperations: Math.max(0, eu.max_operations - eu.consumed_operations),
+        expiresAt: eu.expires_at,
+        mcpStatus: MCP_STATUS_CODES.COMPLETED,
+      };
+    }
+  }
+
   // Temporary bearer tokens or missing grant IDs MUST NOT use trusted sessions
   if (!oauthGrantId || !UUID.test(oauthGrantId)) {
     return {
@@ -513,15 +608,15 @@ async function tryConsumeInTransaction(client, {
     return { consumed: false, statusCode: STATUS_CODES.REVOKED, reason: 'Trusted session or bound authorization has been revoked or invalidated.' };
   }
   if (s.is_expired) {
-    return { consumed: false, statusCode: STATUS_CODES.EXPIRED, reason: 'Trusted session has expired.' };
+    return { consumed: false, statusCode: STATUS_CODES.EXPIRED, mcpStatus: MCP_STATUS_CODES.DELEGATION_EXPIRED, reason: 'Balanced AI delegation has expired.' };
   }
   const allowed = Array.isArray(s.allowed_scopes) ? s.allowed_scopes : [];
   const agentScopes = Array.isArray(s.agent_scopes) ? s.agent_scopes : [];
   if (!allowed.includes(capability) || !agentScopes.includes(capability)) {
-    return { consumed: false, statusCode: STATUS_CODES.ACTION_NOT_PERMITTED, reason: 'Capability not permitted in this trusted session.' };
+    return { consumed: false, statusCode: STATUS_CODES.ACTION_NOT_PERMITTED, mcpStatus: MCP_STATUS_CODES.APPROVAL_REQUIRED, reason: 'Capability not permitted in this delegation.' };
   }
   if (Number(s.consumed_operations) >= Number(s.max_operations)) {
-    return { consumed: false, statusCode: STATUS_CODES.LIMIT_REACHED, reason: 'Trusted session operation limit reached.' };
+    return { consumed: false, statusCode: STATUS_CODES.LIMIT_REACHED, mcpStatus: MCP_STATUS_CODES.DELEGATION_LIMIT_REACHED, reason: 'Delegation operation limit reached.' };
   }
 
   // Atomic increment guarded by WHERE condition so concurrent requests can NEVER exceed max_operations
@@ -561,6 +656,7 @@ async function tryConsumeInTransaction(client, {
     maxOperations: row.max_operations,
     remainingOperations: row.max_operations - row.consumed_operations,
     expiresAt: row.expires_at,
+    mcpStatus: MCP_STATUS_CODES.COMPLETED,
   };
 }
 
@@ -574,4 +670,5 @@ module.exports = {
   tryConsumeInTransaction,
   buildActivationAction,
   STATUS_CODES,
+  MCP_STATUS_CODES,
 };

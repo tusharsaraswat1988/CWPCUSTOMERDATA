@@ -13,6 +13,7 @@
 
 const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const orgScopeService = require('../../services/orgScopeService');
+const adminStepUpService = require('../../services/adminStepUpService');
 const commEnvConfig = require('../../lib/commEnvConfig');
 const commCrypto = require('../../services/communications/commCrypto');
 const templateRenderService = require('../../services/communications/templateRenderService');
@@ -701,6 +702,16 @@ async function handleCommunicationsRoute({ method, subPath, query, req, res, aut
     orgScopeService.assertPermission(scope, 'comm.worker.manage');
     const providerCode = decodeURIComponent(providerUpdateMatch[1]).toLowerCase();
     const body = orgScopeService.stripEscalationFields(req ? await readJsonBody(req) : {});
+    const provStep = await adminStepUpService.checkStepUpForRequest({
+      req,
+      authContext,
+      actionKey: 'api.credentials.modify',
+      targetResourceId: providerCode,
+      payload: { ...body, entityType: 'comm_provider', action: 'update' },
+    });
+    if (!provStep.ok) {
+      return sendError(res, provStep.error, provStep.statusCode || 403, provStep.code || 'STEP_UP_REQUIRED', provStep.policy);
+    }
     const envCfg = commEnvConfig.readCommEnvConfig(process.env);
 
     // Derive honest readiness status server-side
@@ -743,6 +754,16 @@ async function handleCommunicationsRoute({ method, subPath, query, req, res, aut
   if (method === 'POST' && subPath === '/dlt-identities') {
     orgScopeService.assertPermission(scope, 'comm.templates.write');
     const body = orgScopeService.stripEscalationFields(req ? await readJsonBody(req) : {});
+    const dltStep = await adminStepUpService.checkStepUpForRequest({
+      req,
+      authContext,
+      actionKey: 'api.credentials.modify',
+      targetResourceId: String(body.senderId || body.entityId || 'new_dlt_identity'),
+      payload: { ...body, entityType: 'dlt_identity', action: 'create' },
+    });
+    if (!dltStep.ok) {
+      return sendError(res, dltStep.error, dltStep.statusCode || 403, dltStep.code || 'STEP_UP_REQUIRED', dltStep.policy);
+    }
     const identity = await commRepo.createDltIdentity({
       identityCode: body.identityCode,
       brandName: body.brandName,

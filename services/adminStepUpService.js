@@ -43,6 +43,13 @@ async function issueStepUpToken({
   if (!['passkey', 'totp', 'password_reauth'].includes(verificationMethod)) {
     throw createStepUpError('Invalid step-up verification method.', 400, 'INVALID_STEP_UP_METHOD');
   }
+  if (Array.isArray(policy.allowedMethods) && !policy.allowedMethods.includes(verificationMethod)) {
+    throw createStepUpError(
+      `Verification method '${verificationMethod}' is not permitted for ${policy.riskTier} action '${policy.actionKey}'. Use a passkey or authenticator code.`,
+      403,
+      'STEP_UP_METHOD_NOT_ALLOWED'
+    );
+  }
   if (!adminId || !sessionHash) {
     throw createStepUpError('Authenticated admin session required for step-up authorization.', 401, 'UNAUTHORIZED');
   }
@@ -112,6 +119,8 @@ async function verifyAndConsumeStepUp({
         actionKey: policy.actionKey,
         title: policy.title,
         severity: policy.severity,
+        riskTier: policy.riskTier,
+        allowedMethods: [...(policy.allowedMethods || [])],
         consequences: policy.consequences,
         ttlSeconds: policy.ttlSeconds,
       },

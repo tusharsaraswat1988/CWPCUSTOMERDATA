@@ -310,7 +310,25 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
     try {
       return sendSuccess(res, await require('../../services/aiTrustedSessionService').getStatus(db, authContext.actor.adminId));
     } catch (err) {
-      if (err?.code === '42P01') return sendSuccess(res, { enabled: false, locked: true, ttlMinutes: 10, maxOperations: 5, allowedScopes: ['crm.customers.update', 'crm.leads.update'], activeSession: null, recentUsage: [], migrationPending: true });
+      if (err?.code === '42P01') {
+        const pol = require('../../services/aiTrustedSessionPolicy');
+        const prof = pol.resolveDelegationProfile(process.env);
+        return sendSuccess(res, {
+          enabled: false,
+          locked: true,
+          profile: prof.id,
+          profileLabel: prof.label,
+          ttlMinutes: prof.ttlMinutes,
+          ttlSeconds: prof.ttlSeconds,
+          maxOperations: prof.maxOperations,
+          maxBatchSize: prof.maxBatchSize,
+          allowedScopes: [...pol.ALLOWED_CAPABILITIES],
+          allowedActionCategories: pol.ALLOWED_DELEGATED_ACTIONS,
+          activeSession: null,
+          recentUsage: [],
+          migrationPending: true,
+        });
+      }
       return sendError(res, 'Trusted session status unavailable', 503, 'TRUSTED_SESSION_UNAVAILABLE');
     }
   }

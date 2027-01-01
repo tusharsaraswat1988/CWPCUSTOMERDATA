@@ -88,8 +88,13 @@ async function testRiskClassifier() {
 }
 
 async function testTrustedSessionEnforcement() {
-  assert.equal(TTL_MINUTES, 10);
-  assert.equal(MAX_ACTIONS, 5);
+  assert.equal(TTL_MINUTES, 30);
+  assert.equal(MAX_ACTIONS, 15);
+  const { PROFILES, resolveDelegationProfile } = require('../services/aiTrustedSessionPolicy');
+  assert.equal(PROFILES.strict.ttlMinutes, 10);
+  assert.equal(PROFILES.strict.maxOperations, 5);
+  assert.equal(resolveDelegationProfile({ AI_DELEGATION_PROFILE: 'strict' }).id, 'strict');
+  assert.equal(resolveDelegationProfile({ AI_DELEGATION_PROFILE: 'balanced' }).id, 'balanced');
   const validAction = {
     kind: 'crm.customers.update',
     before: { isActive: true, notes: 'Prior' },
@@ -112,10 +117,16 @@ async function testTrustedSessionEnforcement() {
     let count = consumed;
     return {
       query: async (sql) => {
+        if (sql.includes('FROM public.platform_security_state')) {
+          return { rows: [{ lockdown_active: false }] };
+        }
+        if (sql.includes('FROM public.ai_trusted_session_usage')) {
+          return { rows: [] };
+        }
         if (sql.includes('FROM public.ai_trusted_sessions s')) {
           return {
             rows: [{
-              id: TS_ID, oauth_grant_id: grantId, security_epoch: epoch, policy_version: 'cwp-risk-policy-v1',
+              id: TS_ID, oauth_grant_id: grantId, security_epoch: epoch, policy_version: require('../services/aiRiskClassifier').POLICY_VERSION,
               allowed_scopes: capList, expires_at: new Date(Date.now() + 60000).toISOString(),
               max_operations: 5, consumed_operations: count, revoked_at: revokedAt,
               is_expired: expired, credential_revoked_at: null,

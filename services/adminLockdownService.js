@@ -119,6 +119,23 @@ async function activateLockdown({ adminId, reason = 'Owner-initiated emergency l
        WHERE consumed_at IS NULL`
     );
 
+    // Revoke any active AI trusted sessions (delegated low-risk write windows)
+    await runner.query(
+      `DO $$
+       BEGIN
+         IF to_regclass('public.ai_trusted_sessions') IS NOT NULL THEN
+           UPDATE public.ai_trusted_sessions
+           SET revoked_at = clock_timestamp(), revoked_reason = 'platform_emergency_lockdown'
+           WHERE revoked_at IS NULL;
+         END IF;
+         IF to_regclass('public.ai_action_batches') IS NOT NULL THEN
+           UPDATE public.ai_action_batches
+           SET status = 'cancelled', finished_at = clock_timestamp()
+           WHERE status IN ('pending_approval', 'approved');
+         END IF;
+       END $$;`
+    );
+
     return {
       lockdownActive: true,
       securityEpoch: Number(stateRes.rows[0].security_epoch),

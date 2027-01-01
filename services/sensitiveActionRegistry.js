@@ -55,10 +55,20 @@ function definePolicy(entry) {
     MAX_STEP_UP_TTL_SECONDS,
     Math.max(MIN_STEP_UP_TTL_SECONDS, Number(entry.ttlSeconds) || MAX_STEP_UP_TTL_SECONDS)
   );
+  const riskTier = entry.riskTier || (
+    ['security.policy.modify', 'security.mfa.modify', 'security.recovery.regenerate', 'ai.write_access.activate', 'security.emergency_lockdown', 'admin.user.privilege_modify'].includes(entry.actionKey)
+      ? 'R4'
+      : 'R3'
+  );
+  const allowedMethods = Array.isArray(entry.allowedMethods) && entry.allowedMethods.length > 0
+    ? Object.freeze([...entry.allowedMethods])
+    : Object.freeze(riskTier === 'R4' ? ['passkey', 'totp'] : ['passkey', 'totp', 'password_reauth']);
   return Object.freeze({
     actionKey: entry.actionKey,
     title: entry.title,
     severity: entry.severity,
+    riskTier,
+    allowedMethods,
     singleUse: Boolean(entry.singleUse),
     ttlSeconds,
     consequences: entry.consequences,
@@ -139,6 +149,62 @@ const RAW_POLICIES = [
     canonicalDigestFields(targetResourceId, payload = {}) {
       return {
         documentId: targetResourceId || str(payload.documentId || payload.id),
+        reason: str(payload.reason),
+      };
+    },
+  }),
+  definePolicy({
+    actionKey: 'finance.writeoff.approve',
+    title: 'Approve Invoice / Document Write-Off',
+    severity: 'critical',
+    riskTier: 'R3',
+    allowedMethods: ['passkey', 'totp'],
+    singleUse: true,
+    ttlSeconds: 300,
+    consequences: 'Writes off an outstanding receivable balance (irreversible ledger adjustment; historical invoice preserved).',
+    canonicalDigestFields(targetResourceId, payload = {}) {
+      return {
+        documentId: targetResourceId || str(payload.documentId || payload.invoiceId || payload.id),
+        amount: numOrNull(payload.amount),
+        reason: str(payload.reason),
+      };
+    },
+  }),
+  definePolicy({
+    actionKey: 'finance.customer_credit.apply',
+    title: 'Apply / Reapply / Reverse Customer Credit',
+    severity: 'critical',
+    riskTier: 'R3',
+    allowedMethods: ['passkey', 'totp'],
+    singleUse: true,
+    ttlSeconds: 300,
+    consequences: 'Modifies customer credit balance allocation against a receivable document.',
+    canonicalDigestFields(targetResourceId, payload = {}) {
+      return {
+        creditId: targetResourceId || str(payload.creditId || payload.id),
+        operation: str(payload.operation || 'apply').toLowerCase(),
+        targetDocumentId: str(payload.targetDocumentId || ''),
+        applicationEventId: str(payload.applicationEventId || ''),
+        amount: numOrNull(payload.amount),
+        reason: str(payload.reason),
+      };
+    },
+  }),
+  definePolicy({
+    actionKey: 'finance.refund.execute',
+    title: 'Execute / Reverse Customer Refund',
+    severity: 'critical',
+    riskTier: 'R3',
+    allowedMethods: ['passkey', 'totp'],
+    singleUse: true,
+    ttlSeconds: 300,
+    consequences: 'Executes or reverses an approved customer refund payout.',
+    canonicalDigestFields(targetResourceId, payload = {}) {
+      return {
+        refundId: targetResourceId || str(payload.refundId || payload.id),
+        operation: str(payload.operation || 'execute').toLowerCase(),
+        refundMode: str(payload.refundMode || '').toLowerCase(),
+        payoutReference: str(payload.payoutReference || payload.payoutFailureReference || ''),
         reason: str(payload.reason),
       };
     },
@@ -377,6 +443,8 @@ function listActionPolicies() {
     actionKey: p.actionKey,
     title: p.title,
     severity: p.severity,
+    riskTier: p.riskTier,
+    allowedMethods: [...p.allowedMethods],
     singleUse: p.singleUse,
     ttlSeconds: p.ttlSeconds,
     consequences: p.consequences,

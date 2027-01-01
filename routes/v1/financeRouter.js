@@ -827,7 +827,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     const woStep = await adminStepUpService.checkStepUpForRequest({
-      req, authContext, actionKey: 'finance.invoice.cancel', targetResourceId: invoiceId, payload: body,
+      req, authContext, actionKey: 'finance.writeoff.approve', targetResourceId: invoiceId, payload: body, alwaysRequire: true,
     });
     if (!woStep.ok) {
       return sendError(res, woStep.error, woStep.statusCode || 403, woStep.code || 'STEP_UP_REQUIRED', woStep.policy);

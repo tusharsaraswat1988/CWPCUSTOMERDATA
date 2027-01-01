@@ -362,7 +362,7 @@ async function getCheckoutContext({ customerId = null, businessUnitId = null, sc
     const pol = polRes.rows[0];
     if (pol && pol.is_configured) {
       const caps = (pol.policy_json && pol.policy_json.roleCapsPct) || {};
-      const actorRole = (scope && scope.role) || 'superadmin';
+      const actorRole = (scope && scope.role) || 'unknown';
       const roleCap = Number(caps[actorRole] ?? 0);
       discountPolicy = {
         configured: true,
@@ -434,7 +434,7 @@ async function settleBookingCheckoutInTransaction(client, {
     orgScopeService.assertBusinessUnitAccess(scope, effBuId);
   }
 
-  const actorRole = (scope && scope.role) || 'superadmin';
+  const actorRole = (scope && scope.role) || 'unknown';
   const hasDiscount = normalized.discount.type !== 'none' && normalized.discount.value > 0;
   const wantsPaymentRecord = ['paid_full', 'partial'].includes(normalized.settlement.mode);
   const wantsExistingAlloc = ['existing_payment', 'customer_credit'].includes(normalized.settlement.mode);

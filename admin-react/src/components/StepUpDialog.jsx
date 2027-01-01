@@ -16,10 +16,13 @@ export function StepUpDialog({
   payload = {},
   title = 'Verify Sensitive Action',
   consequences = 'This high-impact operation requires fresh verification.',
+  riskTier = '',
+  ttlSeconds = 300,
   hasPasskey = false,
   hasTotp = false,
   allowPasswordFallback = true,
 }) {
+  const effectiveAllowPassword = allowPasswordFallback && riskTier !== 'R4' && !hasPasskey && !hasTotp;
   const [method, setMethod] = useState(hasPasskey ? 'passkey' : hasTotp ? 'totp' : 'password');
   const [totpCode, setTotpCode] = useState('');
   const [password, setPassword] = useState('');
@@ -95,7 +98,15 @@ export function StepUpDialog({
         <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
           <AppIcon name="shield" size={16} className="mt-0.5 shrink-0" />
           <div>
-            <p className="font-semibold">{actionKey}</p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <p className="font-semibold">{actionKey}</p>
+              {riskTier && (
+                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${riskTier === 'R4' ? 'bg-rose-200 text-rose-900' : 'bg-amber-200 text-amber-900'}`}>
+                  {riskTier}
+                </span>
+              )}
+              <span className="text-[10px] text-amber-700">Valid {Math.round((Number(ttlSeconds) || 300) / 60)}m</span>
+            </div>
             {targetResourceId && <p className="text-amber-800 mt-0.5">Target: {targetResourceId}</p>}
             <p className="mt-1">{consequences}</p>
           </div>
@@ -113,7 +124,7 @@ export function StepUpDialog({
                 Authenticator
               </Button>
             )}
-            {allowPasswordFallback && !hasPasskey && !hasTotp && (
+            {effectiveAllowPassword && (
               <Button size="xs" variant={method === 'password' ? 'primary' : 'secondary'} onClick={() => setMethod('password')}>
                 Password
               </Button>

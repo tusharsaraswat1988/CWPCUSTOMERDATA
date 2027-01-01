@@ -762,7 +762,7 @@ function createBillingEngineService({ db = defaultDb, repos = defaultRepos, seri
       itemDiscountTotal: totals.itemDiscountTotal,
       overallDiscountAmount: totals.overallDiscountAmount,
       subtotal: totals.subtotal,
-      actorRole: params.actorRole || 'superadmin',
+      actorRole: params.actorRole || 'unknown',
     });
 
     if (mode === 'issue' && discountApprovalStatus === 'pending_approval') {

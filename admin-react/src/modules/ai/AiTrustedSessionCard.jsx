@@ -18,6 +18,12 @@ function formatCountdown(totalSec) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+const DEFAULT_ALLOWED_CATEGORIES = [
+  { key: 'internal_notes', label: 'Internal CRM notes' },
+  { key: 'customer_name_spelling', label: 'Minor customer display-name corrections' },
+  { key: 'routine_lead_stage', label: 'Approved routine lead updates' },
+];
+
 export function AiTrustedSessionCard({ agents = [], defaultUnitId = null }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -28,6 +34,14 @@ export function AiTrustedSessionCard({ agents = [], defaultUnitId = null }) {
   const data = asObject(sessionQuery.data);
   const active = data.activeSession || null;
   const recentUsage = asArray(data.recentUsage);
+
+  const profileLabel = active?.profileLabel || data.profileLabel || 'Balanced';
+  const ttlMinutes = Number(active ? Math.round((new Date(active.expiresAt) - new Date(active.activatedAt)) / 60000) : data.ttlMinutes) || 30;
+  const maxOperations = Number(active?.maxOperations || data.maxOperations) || 15;
+  const maxBatchSize = Number(data.maxBatchSize) || 10;
+  const allowedCategories = asArray(data.allowedActionCategories).length > 0
+    ? asArray(data.allowedActionCategories)
+    : DEFAULT_ALLOWED_CATEGORIES;
 
   useEffect(() => {
     if (!active?.expiresAt) return undefined;
@@ -64,13 +78,15 @@ export function AiTrustedSessionCard({ agents = [], defaultUnitId = null }) {
         },
       });
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       setConfirmStart(false);
-      toast.success('Trusted Session activated (10 min / 5 append-only note actions max).');
+      const mins = res?.ttlMinutes || ttlMinutes;
+      const ops = res?.maxOperations || maxOperations;
+      toast.success(`${res?.profileLabel || profileLabel} AI Delegation activated (${mins} min / ${ops} low-risk ops max).`);
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
     },
     onError: (err) => {
-      toast.error(getAiErrorMessage(err, 'Unable to start trusted session.'));
+      toast.error(getAiErrorMessage(err, 'Unable to start AI delegation.'));
     },
   });
 
@@ -81,25 +97,25 @@ export function AiTrustedSessionCard({ agents = [], defaultUnitId = null }) {
         body: { confirm: true },
       }),
     onSuccess: () => {
-      toast.info('Trusted Session ended immediately.');
+      toast.info('AI Delegation revoked immediately.');
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
     },
     onError: (err) => {
-      toast.error(getAiErrorMessage(err, 'Unable to end trusted session.'));
+      toast.error(getAiErrorMessage(err, 'Unable to revoke AI delegation.'));
     },
   });
 
   return (
     <Card
-      title="Trusted Session (Low-Risk Window)"
-      subtitle="Allows only append-only customer/lead notes (max 5 actions / 10 min, no renewal)"
+      title={`${profileLabel} AI Delegation`}
+      subtitle={`Duration: ${ttlMinutes} minutes · Max ${maxOperations} low-risk operations · Batch limit: ${maxBatchSize}`}
       actions={
         <StatusBadge
           label={
             !data.enabled
               ? 'Disabled by Policy'
               : active && remainingSeconds > 0
-                ? 'Active Window'
+                ? `${profileLabel} Active`
                 : 'Inactive'
           }
           tone={active && remainingSeconds > 0 ? 'warning' : 'neutral'}
@@ -107,49 +123,80 @@ export function AiTrustedSessionCard({ agents = [], defaultUnitId = null }) {
         />
       }
     >
-      <AiQueryState query={sessionQuery} label="Loading trusted session status..." rows={2}>
+      <AiQueryState query={sessionQuery} label="Loading delegation status..." rows={2}>
         {() => (
-          <div className="space-y-3 text-xs">
+          <div className="space-y-3 text-xs min-w-0">
             {active && remainingSeconds > 0 ? (
-              <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2.5">
+              <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2.5 min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-semibold text-amber-950 inline-flex items-center gap-1.5">
                     <AppIcon name="timer" size={16} />
-                    <span>Trusted Execution Active</span>
+                    <span>{profileLabel} Delegation Active</span>
                   </div>
-                  <div className="flex items-center gap-3 font-mono text-sm font-bold text-amber-950">
-                    <span>{formatCountdown(remainingSeconds)}</span>
-                    <span>
+                  <div className="flex flex-wrap items-center gap-3 font-mono text-sm font-bold text-amber-950">
+                    <span data-testid="delegation-remaining-time">{formatCountdown(remainingSeconds)}</span>
+                    <span data-testid="delegation-remaining-ops">
                       {active.remainingOperations}/{active.maxOperations} left
                     </span>
                   </div>
                 </div>
-                <div className="text-[11px] text-amber-900 space-y-0.5">
-                  <div>Agent: <strong>{active.agentName}</strong> · Unit: <strong>{active.businessUnitName}</strong></div>
-                  <div>Permitted: Append-only notes on active customers &amp; leads only.</div>
+                <div className="text-[11px] text-amber-900 space-y-1 break-words">
+                  <div>
+                    Agent: <strong>{active.agentName}</strong> · Unit: <strong>{active.businessUnitName}</strong>
+                  </div>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {allowedCategories.map((cat) => (
+                      <li key={cat.key}>{cat.label}</li>
+                    ))}
+                  </ul>
+                  <div className="font-medium text-amber-950 pt-0.5">
+                    Financial and security operations excluded.
+                  </div>
                 </div>
-                <Button
-                  size="xs"
-                  variant="danger"
-                  icon="stop_circle"
-                  loading={revokeMutation.isPending}
-                  onClick={() => revokeMutation.mutate(active.sessionId)}
-                >
-                  End Trusted Session
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="xs"
+                    variant="danger"
+                    icon="stop_circle"
+                    loading={revokeMutation.isPending}
+                    onClick={() => revokeMutation.mutate(active.sessionId)}
+                  >
+                    Revoke Delegation
+                  </Button>
+                </div>
               </div>
             ) : (
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2.5">
-                <p className="text-slate-700 leading-relaxed">
-                  <strong>Fixed Limits:</strong> 10 minutes max · 5 successful operations max · No auto-renewal or rollover. Identity, phone, email, financial, communication, and lifecycle changes always require separate owner passkey approval.
-                </p>
-                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
-                  Residual risk notice: Another person using the same authorized AI connection during an active window may perform permitted append-only note updates. End the session immediately if you step away.
-                </p>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2.5 min-w-0">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                  <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5">
+                    <div className="text-slate-500">Duration</div>
+                    <div className="font-semibold text-slate-900">{ttlMinutes} minutes</div>
+                  </div>
+                  <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5">
+                    <div className="text-slate-500">Maximum operations</div>
+                    <div className="font-semibold text-slate-900">{maxOperations}</div>
+                  </div>
+                  <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5">
+                    <div className="text-slate-500">Batch limit</div>
+                    <div className="font-semibold text-slate-900">{maxBatchSize} items</div>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold text-slate-700">Allowed operations:</div>
+                  <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-700">
+                    {allowedCategories.map((cat) => (
+                      <li key={cat.key}>{cat.label}</li>
+                    ))}
+                  </ul>
+                  <p className="text-[11px] font-medium text-slate-800 pt-1">
+                    Financial and security operations excluded. No auto-renewal or stacking.
+                  </p>
+                </div>
 
                 {!data.enabled ? (
-                  <p className="text-[11px] text-slate-500">
-                    Enable <code>AI_TRUSTED_SESSIONS_ENABLED=true</code> on the server after DB-DEV verification to allow trusted sessions.
+                  <p className="text-[11px] text-slate-500 break-words">
+                    Enable <code>AI_TRUSTED_SESSIONS_ENABLED=true</code> on the server to allow {profileLabel.toLowerCase()} AI delegation.
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -158,22 +205,34 @@ export function AiTrustedSessionCard({ agents = [], defaultUnitId = null }) {
                         type="checkbox"
                         checked={confirmStart}
                         onChange={(e) => setConfirmStart(e.target.checked)}
-                        className="mt-0.5"
+                        className="mt-0.5 shrink-0"
                       />
                       <span>
-                        I understand this enables append-only notes on active records for up to 10 minutes / 5 operations via {activeAgent?.display_name || 'the connected AI agent'}.
+                        I authorize {activeAgent?.display_name || 'the connected AI agent'} for the allowed low-risk operations above (max {ttlMinutes} min / {maxOperations} ops).
                       </span>
                     </label>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      icon="verified_user"
-                      disabled={!confirmStart || !activeAgent || data.locked || activateMutation.isPending}
-                      loading={activateMutation.isPending}
-                      onClick={() => activateMutation.mutate()}
-                    >
-                      Start Trusted Session (Passkey)
-                    </Button>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon="verified_user"
+                        disabled={!confirmStart || !activeAgent || data.locked || activateMutation.isPending}
+                        loading={activateMutation.isPending}
+                        onClick={() => activateMutation.mutate()}
+                      >
+                        Activate with Passkey
+                      </Button>
+                      {confirmStart && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={activateMutation.isPending}
+                          onClick={() => setConfirmStart(false)}
+                        >
+                          Cancel
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -182,7 +241,7 @@ export function AiTrustedSessionCard({ agents = [], defaultUnitId = null }) {
             {recentUsage.length > 0 && (
               <div className="space-y-1.5">
                 <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                  Recent Session Activity
+                  Recent Delegated Activity
                 </div>
                 <ol className="divide-y divide-slate-100 rounded-md border border-slate-200 px-3">
                   {recentUsage.map((u) => (

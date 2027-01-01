@@ -167,6 +167,24 @@ async function propose(db, { token, requestId, kind, input, previewOnly = false 
       );
 
       if (trustedOutcome.consumed) {
+        if (trustedOutcome.idempotentReplay) {
+          return {
+            operationId,
+            status: 'completed',
+            authorizationStatus: trustedSessionService.STATUS_CODES.COMPLETED,
+            mcpStatus: trustedSessionService.MCP_STATUS_CODES?.COMPLETED || 'completed',
+            idempotentReplay: true,
+            riskTier: risk.tier,
+            trustedSession: {
+              sessionId: trustedOutcome.sessionId,
+              sequenceNumber: trustedOutcome.sequenceNumber,
+              maxOperations: trustedOutcome.maxOperations,
+              remainingOperations: trustedOutcome.remainingOperations,
+              expiresAt: trustedOutcome.expiresAt,
+            },
+            review: action.review,
+          };
+        }
         const applied = await mutations.apply(c, action, a.owner_id, deps);
         const receipt = {
           operationId,

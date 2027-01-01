@@ -32,7 +32,108 @@ const DB_RISK_LEVEL = Object.freeze({
   R4: 'critical',
 });
 
-const POLICY_VERSION = 'cwp-risk-policy-v1';
+const POLICY_VERSION = 'cwp-risk-policy-v2';
+
+// Strictly allowlisted ordinary R1 lead stage transitions (no conversion, loss, or archive).
+const ALLOWED_R1_LEAD_TRANSITIONS = Object.freeze({
+  new: Object.freeze(['contacted', 'qualified']),
+  contacted: Object.freeze(['qualified', 'quote_sent']),
+  qualified: Object.freeze(['quote_sent']),
+  quote_sent: Object.freeze(['negotiating']),
+});
+
+function normalizeUnicodeName(value) {
+  return String(value).normalize('NFC');
+}
+
+function collapseSpacesLower(value) {
+  return normalizeUnicodeName(value).trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function levenshteinDistance(a, b) {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const prev = new Array(n + 1);
+  const curr = new Array(n + 1);
+  for (let j = 0; j <= n; j += 1) prev[j] = j;
+  for (let i = 1; i <= m; i += 1) {
+    curr[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= n; j += 1) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= n; j += 1) prev[j] = curr[j];
+  }
+  return prev[n];
+}
+
+/**
+ * Checks whether a customer update is strictly a minor display-name spelling,
+ * spacing, or capitalization fix on an active non-lead customer record.
+ * Rejects material identity changes, complete replacements, short-name swaps,
+ * and mixed field patches.
+ */
+function isMinorCustomerNameCorrection(action) {
+  if (!action || action.kind !== 'crm.customers.update') return false;
+  if (!isPlainObject(action.target) || !isPlainObject(action.before)) return false;
+  if (action.before.isActive !== true || action.before.isLead !== false) return false;
+
+  const targetKeys = Object.keys(action.target).filter((k) => k !== 'customerId');
+  if (targetKeys.length !== 1 || targetKeys[0] !== 'name') return false;
+
+  const rawBefore = action.before.name;
+  const rawNext = action.target.name;
+  if (typeof rawBefore !== 'string' || typeof rawNext !== 'string') return false;
+
+  const before = normalizeUnicodeName(rawBefore).trim();
+  const next = normalizeUnicodeName(rawNext).trim();
+  if (!before || !next || next.length > 120 || before.length > 120) return false;
+  if (/[\u0000-\u001f]/.test(before) || /[\u0000-\u001f]/.test(next)) return false;
+  // Exact same string is a no-op, not a delegated mutation
+  if (before === next) return false;
+
+  // Case / whitespace / punctuation-only normalization (e.g. "Rahul  Verma" -> "Rahul Verma", "amit kumar" -> "Amit Kumar")
+  if (collapseSpacesLower(before) === collapseSpacesLower(next)) {
+    return true;
+  }
+
+  // Minor spelling fix: bounded Levenshtein distance <= 2 as an additional signal,
+  // plus minimum length & proportional similarity guard to prevent short-name replacement.
+  const a = collapseSpacesLower(before);
+  const b = collapseSpacesLower(next);
+  const maxLen = Math.max(a.length, b.length);
+  if (Math.min(a.length, b.length) < 4) return false;
+  const dist = levenshteinDistance(a, b);
+  if (dist > 2) return false;
+  if (dist / maxLen > 0.34) return false;
+  return true;
+}
+
+/**
+ * Checks whether a lead update is strictly an explicitly allowlisted routine
+ * pipeline progression (never convert, lost, archived, or mixed fields).
+ */
+function isRoutineLeadStageUpdate(action) {
+  if (!action || action.kind !== 'crm.leads.update') return false;
+  if (!isPlainObject(action.target) || !isPlainObject(action.before)) return false;
+  if (action.before.isActive !== true || action.before.isLead !== true) return false;
+
+  const targetKeys = Object.keys(action.target).filter((k) => k !== 'customerId');
+  if (targetKeys.length !== 1 || targetKeys[0] !== 'leadStage') return false;
+
+  const fromStage = String(action.before.stage || 'new').trim().toLowerCase();
+  const toStage = typeof action.target.leadStage === 'string'
+    ? action.target.leadStage.trim().toLowerCase()
+    : '';
+  if (!toStage || fromStage === toStage) return false;
+  const allowedNext = ALLOWED_R1_LEAD_TRANSITIONS[fromStage];
+  if (!Array.isArray(allowedNext)) return false;
+  return allowedNext.includes(toStage);
+}
 
 const READ_ONLY_CAPABILITIES = new Set([
   'crm.records.count',
@@ -303,6 +404,7 @@ function classifyAction({ capability, action = null, toolName = null } = {}) {
         tier: RISK_TIERS.R1,
         dbRiskLevel: DB_RISK_LEVEL.R1,
         policyVersion: POLICY_VERSION,
+        delegationCategory: 'internal_notes',
         prohibited: false,
         requiresMutationAuth: true,
         trustedSessionEligible: true,
@@ -311,6 +413,42 @@ function classifyAction({ capability, action = null, toolName = null } = {}) {
         reversible: true,
         reason: 'Low-risk append-only general note on an active CRM record.',
         materialSideEffects: ['Appends a text note to the existing CRM record without overwriting prior notes'],
+      };
+    }
+
+    // Strict R1: minor customer display-name spelling/spacing/capitalization correction
+    if (isMinorCustomerNameCorrection(action)) {
+      return {
+        tier: RISK_TIERS.R1,
+        dbRiskLevel: DB_RISK_LEVEL.R1,
+        policyVersion: POLICY_VERSION,
+        delegationCategory: 'customer_name_spelling',
+        prohibited: false,
+        requiresMutationAuth: true,
+        trustedSessionEligible: true,
+        requiresActionSpecificApproval: false,
+        batchEligible: true,
+        reversible: true,
+        reason: 'Minor display-name spelling, spacing, or capitalization correction on an active customer record.',
+        materialSideEffects: ['Adjusts display name formatting/spelling without changing customer identity, billing records, or contact details'],
+      };
+    }
+
+    // Strict R1: explicitly allowlisted routine lead stage progression
+    if (isRoutineLeadStageUpdate(action)) {
+      return {
+        tier: RISK_TIERS.R1,
+        dbRiskLevel: DB_RISK_LEVEL.R1,
+        policyVersion: POLICY_VERSION,
+        delegationCategory: 'routine_lead_stage',
+        prohibited: false,
+        requiresMutationAuth: true,
+        trustedSessionEligible: true,
+        requiresActionSpecificApproval: false,
+        batchEligible: true,
+        reversible: true,
+        reason: 'Approved routine lead pipeline progression without conversion, archival, financial, or communication side effects.',
+        materialSideEffects: ['Advances lead pipeline stage within the approved routine allowlist'],
       };
     }
 
@@ -446,7 +584,11 @@ module.exports = {
   POLICY_VERSION,
   READ_ONLY_CAPABILITIES,
   PROHIBITED_CAPABILITIES,
+  ALLOWED_R1_LEAD_TRANSITIONS,
   isAppendOnlyNotesUpdate,
+  isMinorCustomerNameCorrection,
+  isRoutineLeadStageUpdate,
+  levenshteinDistance,
   classifyAction,
   classifyBatch,
   isProhibitedRequest,

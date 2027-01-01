@@ -16,6 +16,7 @@
 
 const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const orgScopeService = require('../../services/orgScopeService');
+const adminStepUpService = require('../../services/adminStepUpService');
 const operationalCalendarService = require('../../services/operationalCalendarService');
 const { createBillingSeriesService, normalizeIsoDateOnly, isStatutoryDocType } = require('../../services/billingSeriesService');
 const { createBillingEngineService } = require('../../services/billingEngineService');
@@ -376,6 +377,13 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
     const pLookup = await db.query(`SELECT id, business_unit_id FROM public.payments WHERE id = $1 LIMIT 1`, [paymentId]);
     if (!pLookup.rows[0]) return sendError(res, 'Payment not found', 404, 'NOT_FOUND');
     orgScopeService.assertBusinessUnitAccess(scope, pLookup.rows[0].business_unit_id);
+
+    const revPayStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.payment.reverse', targetResourceId: paymentId, payload: body,
+    });
+    if (!revPayStep.ok) {
+      return sendError(res, revPayStep.error, revPayStep.statusCode || 403, revPayStep.code || 'STEP_UP_REQUIRED', revPayStep.policy);
+    }
 
     const out = await db.withTransaction(async (client) => {
       return runWithDbIdempotency(client, {
@@ -959,6 +967,13 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
     if (!existing.rows[0]) return sendError(res, 'Document not found', 404, 'DOCUMENT_NOT_FOUND');
     orgScopeService.assertBusinessUnitAccess(scope, existing.rows[0].business_unit_id);
 
+    const cancelStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.invoice.cancel', targetResourceId: docId, payload: body,
+    });
+    if (!cancelStep.ok) {
+      return sendError(res, cancelStep.error, cancelStep.statusCode || 403, cancelStep.code || 'STEP_UP_REQUIRED', cancelStep.policy);
+    }
+
     const out = await db.withTransaction(async (client) => {
       return runWithDbIdempotency(client, {
         operation: 'cancel_billing_document',
@@ -986,6 +1001,13 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
     const existing = await db.query(`SELECT id, business_unit_id FROM public.billing_documents WHERE id = $1 LIMIT 1`, [docId]);
     if (!existing.rows[0]) return sendError(res, 'Document not found', 404, 'DOCUMENT_NOT_FOUND');
     orgScopeService.assertBusinessUnitAccess(scope, existing.rows[0].business_unit_id);
+
+    const woStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.writeoff.approve', targetResourceId: docId, payload: body, alwaysRequire: true,
+    });
+    if (!woStep.ok) {
+      return sendError(res, woStep.error, woStep.statusCode || 403, woStep.code || 'STEP_UP_REQUIRED', woStep.policy);
+    }
 
     const out = await db.withTransaction(async (client) => {
       return runWithDbIdempotency(client, {
@@ -1016,6 +1038,13 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
     const existing = await db.query(`SELECT id, business_unit_id FROM public.billing_documents WHERE id = $1 LIMIT 1`, [parentId]);
     if (!existing.rows[0]) return sendError(res, 'Parent document not found', 404, 'DOCUMENT_NOT_FOUND');
     orgScopeService.assertBusinessUnitAccess(scope, existing.rows[0].business_unit_id);
+
+    const cnStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.credit_note.issue', targetResourceId: parentId, payload: body,
+    });
+    if (!cnStep.ok) {
+      return sendError(res, cnStep.error, cnStep.statusCode || 403, cnStep.code || 'STEP_UP_REQUIRED', cnStep.policy);
+    }
 
     const out = await db.withTransaction(async (client) => {
       return runWithDbIdempotency(client, {
@@ -1165,6 +1194,13 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
     if (!poolRow.rows[0]) return sendError(res, 'Customer credit pool not found', 404, 'CREDIT_NOT_FOUND');
     orgScopeService.assertBusinessUnitAccess(scope, poolRow.rows[0].business_unit_id);
 
+    const applyCredStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.customer_credit.apply', targetResourceId: creditId, payload: { ...body, operation: 'apply' }, alwaysRequire: true,
+    });
+    if (!applyCredStep.ok) {
+      return sendError(res, applyCredStep.error, applyCredStep.statusCode || 403, applyCredStep.code || 'STEP_UP_REQUIRED', applyCredStep.policy);
+    }
+
     const out = await db.withTransaction(async (client) => {
       return runWithDbIdempotency(client, {
         operation: 'apply_customer_credit',
@@ -1195,6 +1231,13 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
     if (!poolRow.rows[0]) return sendError(res, 'Customer credit pool not found', 404, 'CREDIT_NOT_FOUND');
     orgScopeService.assertBusinessUnitAccess(scope, poolRow.rows[0].business_unit_id);
 
+    const reapplyCredStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.customer_credit.apply', targetResourceId: creditId, payload: { ...body, operation: 'reapply_to_parent' }, alwaysRequire: true,
+    });
+    if (!reapplyCredStep.ok) {
+      return sendError(res, reapplyCredStep.error, reapplyCredStep.statusCode || 403, reapplyCredStep.code || 'STEP_UP_REQUIRED', reapplyCredStep.policy);
+    }
+
     const out = await db.withTransaction(async (client) => {
       return runWithDbIdempotency(client, {
         operation: 'reapply_customer_credit',
@@ -1224,6 +1267,13 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
     const poolRow = await db.query(`SELECT business_unit_id FROM public.customer_credit_balances WHERE id = $1 LIMIT 1`, [creditId]);
     if (!poolRow.rows[0]) return sendError(res, 'Customer credit pool not found', 404, 'CREDIT_NOT_FOUND');
     orgScopeService.assertBusinessUnitAccess(scope, poolRow.rows[0].business_unit_id);
+
+    const revCredStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.customer_credit.apply', targetResourceId: creditId, payload: { ...body, operation: 'reverse_application' }, alwaysRequire: true,
+    });
+    if (!revCredStep.ok) {
+      return sendError(res, revCredStep.error, revCredStep.statusCode || 403, revCredStep.code || 'STEP_UP_REQUIRED', revCredStep.policy);
+    }
 
     const out = await db.withTransaction(async (client) => {
       return runWithDbIdempotency(client, {
@@ -1287,6 +1337,13 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
     if (!refRow.rows[0]) return sendError(res, 'Refund request not found', 404, 'NOT_FOUND');
     orgScopeService.assertBusinessUnitAccess(scope, refRow.rows[0].business_unit_id);
 
+    const execRefStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.refund.execute', targetResourceId: refundId, payload: { ...body, operation: 'execute_refund' }, alwaysRequire: true,
+    });
+    if (!execRefStep.ok) {
+      return sendError(res, execRefStep.error, execRefStep.statusCode || 403, execRefStep.code || 'STEP_UP_REQUIRED', execRefStep.policy);
+    }
+
     const out = await db.withTransaction(async (client) => {
       return runWithDbIdempotency(client, {
         operation: 'execute_refund',
@@ -1317,6 +1374,13 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
     const refRow = await db.query(`SELECT id, business_unit_id FROM public.refund_requests WHERE id = $1 LIMIT 1`, [refundId]);
     if (!refRow.rows[0]) return sendError(res, 'Refund request not found', 404, 'NOT_FOUND');
     orgScopeService.assertBusinessUnitAccess(scope, refRow.rows[0].business_unit_id);
+
+    const revRefStep = await adminStepUpService.checkStepUpForRequest({
+      req, authContext, actionKey: 'finance.refund.execute', targetResourceId: refundId, payload: { ...body, operation: 'reverse_refund' }, alwaysRequire: true,
+    });
+    if (!revRefStep.ok) {
+      return sendError(res, revRefStep.error, revRefStep.statusCode || 403, revRefStep.code || 'STEP_UP_REQUIRED', revRefStep.policy);
+    }
 
     const out = await db.withTransaction(async (client) => {
       return runWithDbIdempotency(client, {
