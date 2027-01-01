@@ -230,7 +230,7 @@ function createAiGovernanceService(db = defaultDb) {
                   (SELECT e.change_summary FROM public.ai_operation_events e WHERE e.operation_id=o.id AND e.event_kind IN ('crm_executed','communication_queued') ORDER BY e.id DESC LIMIT 1) AS receipt,
                   (SELECT COALESCE(MAX(r.reminder_number), 0)::int FROM public.ai_owner_push_reminders r WHERE r.operation_id=o.id AND r.owner_id=$2) AS reminder_count,
                   (SELECT MAX(r.created_at) FROM public.ai_owner_push_reminders r WHERE r.operation_id=o.id AND r.owner_id=$2) AS last_reminded_at,
-                  (SELECT bi.batch_id FROM public.ai_action_batch_items bi JOIN public.ai_action_batches ab ON ab.id=bi.batch_id WHERE bi.operation_id=o.id AND ab.status='pending_approval' LIMIT 1) AS active_batch_id
+                  (SELECT bi.batch_id FROM public.ai_action_batch_items bi JOIN public.ai_action_batches ab ON ab.id=bi.batch_id WHERE bi.operation_id=o.id AND ab.status='pending_approval' AND ab.expires_at > clock_timestamp() LIMIT 1) AS active_batch_id
            FROM public.ai_operation_requests o
            JOIN public.ai_action_proposals p ON p.operation_id=o.id
            LEFT JOIN public.ai_agent_connections a ON a.id=o.agent_id
@@ -377,6 +377,7 @@ function createAiGovernanceService(db = defaultDb) {
            WHERE p.owner_id = $1
              AND (
                (o.status = 'pending_approval'
+                 AND o.batch_source_id IS NULL
                  AND o.occurred_at + make_interval(mins => $2) > clock_timestamp()
                  AND NOT EXISTS (
                    SELECT 1 FROM public.ai_action_batch_items bi
@@ -398,7 +399,7 @@ function createAiGovernanceService(db = defaultDb) {
         );
         singleCount = Number(sRes.rows[0]?.cnt || 0);
       } catch (err) {
-        if (err?.code === '42P01') {
+        if (err?.code === '42P01' || err?.code === '42703') {
           const fallback = await db.query(
             `SELECT COUNT(*)::int AS cnt
              FROM public.ai_operation_requests o

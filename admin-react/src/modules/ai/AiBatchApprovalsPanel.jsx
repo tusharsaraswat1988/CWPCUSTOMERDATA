@@ -1,15 +1,29 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { Link } from 'wouter';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { restRequest } from '../../lib/apiClient';
 import { AppIcon, Button, Card, EmptyState, StatusBadge, useToast } from '../../components/ui';
 import { AiQueryState, asArray, asObject, formatIst, getAiErrorMessage, useAiQuery } from './aiHelpers';
+import { formatExpiryHint, formatRelativeAge } from './ApprovalBusinessReview';
 
-export function AiBatchApprovalsPanel() {
+export function AiBatchApprovalsPanel({ mode = 'all', batchesQuery: externalQuery = null }) {
   const queryClient = useQueryClient();
   const toast = useToast();
-  const batchesQuery = useAiQuery('batches', '/batches', { refetchInterval: 30_000 });
+  const [remindingBatchId, setRemindingBatchId] = useState(null);
+  const internalQuery = useAiQuery('batches', '/batches', {
+    refetchInterval: 30_000,
+    enabled: !externalQuery,
+  });
+  const batchesQuery = externalQuery || internalQuery;
   const data = asObject(batchesQuery.data);
-  const batches = asArray(data.batches);
+  const allBatches = asArray(data.batches);
+
+  const batches =
+    mode === 'pending'
+      ? allBatches.filter((b) => (b.effective_status || b.status) === 'pending_approval')
+      : mode === 'history'
+        ? allBatches.filter((b) => (b.effective_status || b.status) !== 'pending_approval')
+        : allBatches;
 
   const approveBatchMutation = useMutation({
     mutationFn: async (batchId) => {
@@ -50,24 +64,56 @@ export function AiBatchApprovalsPanel() {
     onError: (err) => toast.error(getAiErrorMessage(err, 'Unable to exclude item from batch.')),
   });
 
-  const cancelMutation = useMutation({
+  const rejectMutation = useMutation({
     mutationFn: (batchId) =>
-      restRequest(`/api/v1/ai/batches/${encodeURIComponent(batchId)}/cancel`, {
+      restRequest(`/api/v1/ai/batches/${encodeURIComponent(batchId)}/reject`, {
         method: 'POST',
-        body: { confirm: true },
+        body: { confirm: true, reason: 'owner_rejected' },
       }),
     onSuccess: () => {
-      toast.info('Batch cancelled.');
+      toast.info('Batch rejected. No business data was changed.');
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
       queryClient.invalidateQueries({ queryKey: ['cwp-ai-pending-count'] });
     },
-    onError: (err) => toast.error(getAiErrorMessage(err, 'Unable to cancel batch.')),
+    onError: (err) => toast.error(getAiErrorMessage(err, 'Unable to reject batch.')),
   });
+
+  const remindMutation = useMutation({
+    mutationFn: (batchId) => {
+      setRemindingBatchId(batchId);
+      return restRequest(`/api/v1/ai/batches/${encodeURIComponent(batchId)}/remind`, {
+        method: 'POST',
+        body: {},
+      });
+    },
+    onSuccess: (res) => {
+      setRemindingBatchId(null);
+      const st = res?.deliveryStatus || res?.status;
+      if (st === 'provider_accepted' || st === 'queued') {
+        toast.info(res.message || 'Batch reminder notification sent.');
+      } else {
+        toast.warning(res?.message || 'Unable to deliver reminder notification.');
+      }
+      queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] });
+    },
+    onError: (err) => {
+      setRemindingBatchId(null);
+      toast.error(getAiErrorMessage(err, 'Unable to send batch reminder.'));
+    },
+  });
+
+  if (mode !== 'all' && batches.length === 0) return null;
 
   return (
     <Card
-      title="Batch Approvals"
-      subtitle={`Group up to ${data.maxBatchSize || 10} pending changes into one verified review. Removing an item creates a fresh batch requiring new verification.`}
+      title={mode === 'pending' ? 'Pending Batch Approvals' : mode === 'history' ? 'Batch Approval History' : 'Batch Approvals'}
+      subtitle={
+        mode === 'pending'
+          ? 'Each batch counts as 1 pending approval and opens a single passkey verification.'
+          : mode === 'history'
+            ? 'Completed, partial, rejected, expired, and failed batches with individual operation receipts.'
+            : `Group up to ${data.maxBatchSize || 10} pending changes into one verified review. Removing an item creates a fresh batch requiring new verification.`
+      }
       actions={
         <StatusBadge
           label={data.enabled ? 'Enabled' : 'Disabled by Policy'}
@@ -92,35 +138,47 @@ export function AiBatchApprovalsPanel() {
               {batches.map((batch) => {
                 const bp = asObject(batch.businessPresentation);
                 const items = asArray(bp.items).length > 0 ? asArray(bp.items) : asArray(batch.items);
-                const isPending = batch.status === 'pending_approval';
+                const effStatus = batch.effective_status || batch.status;
+                const isPending = effStatus === 'pending_approval';
                 const modeShort = bp.executionModeShort || (batch.execution_mode === 'atomic' ? 'All together' : 'One by one');
                 const modeDesc =
                   bp.executionModeLabel ||
                   (batch.execution_mode === 'atomic'
                     ? 'All changes must succeed together.'
                     : 'Each change is processed separately; some may succeed while others fail.');
-                const statusLabel = bp.statusLabel || batch.status;
+                const statusLabel = bp.statusLabel || effStatus;
                 const completedCount = bp.completedCount ?? items.filter((i) => i.itemStatus === 'completed').length;
                 const failedCount = bp.failedCount ?? items.filter((i) => i.itemStatus === 'failed').length;
                 const skippedCount = bp.skippedCount ?? items.filter((i) => i.itemStatus === 'skipped').length;
+                const expiry = isPending ? formatExpiryHint(batch.expires_at) : '';
+                const age = formatRelativeAge(batch.created_at);
 
                 return (
                   <div key={batch.id} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5 text-xs">
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="space-y-1">
+                      <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-slate-900">
-                            {batch.item_count} Proposed Change{batch.item_count === 1 ? '' : 's'}
+                            {batch.item_count} Operation{batch.item_count === 1 ? '' : 's'}
                           </span>
                           <StatusBadge
                             label={statusLabel}
-                            tone={batch.status === 'completed' ? 'success' : batch.status === 'partial' ? 'warning' : batch.status === 'pending_approval' ? 'warning' : 'neutral'}
+                            tone={effStatus === 'completed' ? 'success' : effStatus === 'partial' || isPending ? 'warning' : effStatus === 'expired' || effStatus === 'failed' ? 'danger' : 'neutral'}
                             dot
                           />
                           <StatusBadge label={modeShort} tone="info" />
+                          {batch.source === 'mcp' && <StatusBadge label="MCP" tone="neutral" />}
                         </div>
+                        {(batch.purpose || bp.purpose) && (
+                          <p className="text-xs font-medium text-slate-800 break-words">{batch.purpose || bp.purpose}</p>
+                        )}
                         <p className="text-[11px] text-slate-600">{modeDesc}</p>
-                        {(batch.status === 'completed' || batch.status === 'partial' || batch.status === 'failed') && (
+                        {(batch.rejection_reason || bp.rejectionReason) && (
+                          <p className="text-[11px] text-slate-600">
+                            Reason: {batch.rejection_reason || bp.rejectionReason}
+                          </p>
+                        )}
+                        {(effStatus === 'completed' || effStatus === 'partial' || effStatus === 'failed') && (
                           <div className="flex flex-wrap gap-2 text-[11px] font-medium pt-0.5">
                             <span className="text-emerald-700">{completedCount} completed</span>
                             {failedCount > 0 && <span className="text-rose-700">{failedCount} failed</span>}
@@ -128,7 +186,11 @@ export function AiBatchApprovalsPanel() {
                           </div>
                         )}
                       </div>
-                      <span className="text-[11px] text-slate-500 whitespace-nowrap">{formatIst(batch.created_at)}</span>
+                      <div className="text-right shrink-0 space-y-0.5">
+                        <div className="text-[11px] text-slate-500 whitespace-nowrap">{formatIst(batch.created_at)}</div>
+                        {expiry && <div className="text-[11px] font-medium text-amber-700">{expiry}</div>}
+                        {!expiry && age && <div className="text-[11px] text-slate-400">{age}</div>}
+                      </div>
                     </div>
 
                     <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 overflow-hidden">
@@ -173,15 +235,36 @@ export function AiBatchApprovalsPanel() {
                           loading={approveBatchMutation.isPending}
                           onClick={() => approveBatchMutation.mutate(batch.id)}
                         >
-                          Verify &amp; Execute Batch
+                          Verify &amp; Execute
+                        </Button>
+                        <Link
+                          href={`/approve-batch/${encodeURIComponent(batch.id)}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-medium hover:bg-slate-50"
+                        >
+                          <AppIcon name="smartphone" size={14} />
+                          <span>Open Review</span>
+                        </Link>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon="notifications_active"
+                          disabled={!batch.can_remind || remindingBatchId === batch.id}
+                          loading={remindingBatchId === batch.id}
+                          onClick={() => remindMutation.mutate(batch.id)}
+                        >
+                          {batch.reminder_cooldown_until
+                            ? 'Reminder Sent'
+                            : (batch.reminder_count || 0) >= (batch.max_reminders || 3)
+                              ? 'Limit Reached'
+                              : 'Remind Me'}
                         </Button>
                         <Button
                           size="sm"
                           variant="dangerOutline"
-                          loading={cancelMutation.isPending}
-                          onClick={() => cancelMutation.mutate(batch.id)}
+                          loading={rejectMutation.isPending}
+                          onClick={() => rejectMutation.mutate(batch.id)}
                         >
-                          Cancel Batch
+                          Reject Batch
                         </Button>
                       </div>
                     )}
@@ -191,7 +274,7 @@ export function AiBatchApprovalsPanel() {
                         <AppIcon name="code" size={13} />
                         <span>Technical Details</span>
                       </summary>
-                      <dl className="mt-1.5 rounded bg-slate-50 border border-slate-200 px-2.5 py-2 space-y-1 font-mono">
+                      <dl className="mt-1.5 rounded bg-slate-50 border border-slate-200 px-2.5 py-2 space-y-1 font-mono break-all">
                         <div>Batch ID: {batch.id}</div>
                         <div>Mode: {batch.execution_mode}</div>
                         <div>Risk Tier: {batch.effective_risk_tier}</div>

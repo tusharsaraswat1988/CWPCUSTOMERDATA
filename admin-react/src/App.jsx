@@ -10,6 +10,7 @@ import { LoginGate } from './shell/LoginGate';
 import { ROUTE_REGISTRY, preloadRouteModule } from './shell/routeRegistry';
 
 const AiMobileApprovalPage = React.lazy(() => import('./modules/ai/AiMobileApprovalPage'));
+const AiMobileBatchApprovalPage = React.lazy(() => import('./modules/ai/AiMobileBatchApprovalPage'));
 
 const NON_RETRYABLE_STATUSES = new Set([400, 401, 403, 404, 409, 422]);
 
@@ -74,6 +75,25 @@ const LEGACY_REDIRECTS = {
 function AuthenticatedWorkspace() {
   const [location] = useLocation();
   const { hasPermission } = useAuth();
+
+  // Dedicated lightweight mobile-first owner batch approval screen (no full dashboard shell)
+  const mobileBatchMatch = String(location || '').match(/^\/approve-batch\/([0-9a-f-]{36})$/i);
+  if (mobileBatchMatch) {
+    if (!hasPermission('admin.users.manage')) {
+      return (
+        <div className="min-h-dvh bg-slate-50 p-4 flex items-center justify-center">
+          <AccessDenied route={{ title: 'Owner Batch Approval' }} />
+        </div>
+      );
+    }
+    return (
+      <ErrorBoundary key="mobile-batch-approval">
+        <Suspense fallback={<ModuleFallback />}>
+          <AiMobileBatchApprovalPage batchId={mobileBatchMatch[1]} />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
 
   // Dedicated lightweight mobile-first owner approval screen (no full dashboard shell)
   const mobileApproveMatch = String(location || '').match(/^\/approve\/([0-9a-f-]{36})$/i);

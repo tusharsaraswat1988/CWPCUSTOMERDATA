@@ -451,7 +451,16 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
       return sendError(res, err?.message || 'Unable to create batch proposal', err?.statusCode || 403, err?.code || 'AI_BATCH_DENIED');
     }
   }
-  const batchOp = subPath.match(/^\/batches\/([^/]+)\/(exclude|cancel|approve\/start|verify-and-execute)$/);
+  const batchReviewMatch = subPath.match(/^\/batches\/([^/]+)\/review$/);
+  if (method === 'GET' && batchReviewMatch && UUID.test(batchReviewMatch[1])) {
+    try {
+      const batchSvc = require('../../services/aiBatchApprovalService');
+      return sendSuccess(res, await batchSvc.getBatchReview(db, authContext, batchReviewMatch[1]));
+    } catch (err) {
+      return sendError(res, err?.message || 'Batch review unavailable', err?.statusCode || 404, err?.code || 'BATCH_NOT_FOUND');
+    }
+  }
+  const batchOp = subPath.match(/^\/batches\/([^/]+)\/(exclude|cancel|reject|remind|approve\/start|verify-and-execute)$/);
   if (method === 'POST' && batchOp && UUID.test(batchOp[1])) {
     try {
       const batchSvc = require('../../services/aiBatchApprovalService');
@@ -461,12 +470,50 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
         if (!authContext.token || body.confirm !== true) throw Error('Confirmation required');
         return sendSuccess(res, await batchSvc.cancelBatch(db, authContext.actor.adminId, batchOp[1]));
       }
+      if (batchOp[2] === 'reject') {
+        if (!authContext.token || body.confirm !== true) throw Error('Confirmation required');
+        return sendSuccess(res, await batchSvc.rejectBatch(db, authContext.actor.adminId, batchOp[1], body.reason || 'owner_rejected'));
+      }
+      if (batchOp[2] === 'remind') {
+        if (!authContext.token) throw Error('Owner session required');
+        const pushSvc = require('../../services/aiOwnerPushService');
+        const queued = await pushSvc.queueBatchReminderNotification(db, authContext.actor.adminId, batchOp[1], {
+          idempotencyKey: body?.idempotencyKey || null,
+        });
+        if (queued.status === 'queued' && queued.queued > 0) {
+          const dispatch = await pushSvc
+            .dispatchPendingBatchReminders(db, { batchId: batchOp[1], reminderNumber: queued.reminderNumber })
+            .catch((err) => ({ accepted: 0, failed: 1, expired: 0, error: err?.message || 'dispatch_error' }));
+          const finalStatus =
+            dispatch.accepted > 0
+              ? 'provider_accepted'
+              : dispatch.expired > 0
+                ? 'subscription_expired'
+                : dispatch.failed > 0
+                  ? 'delivery_failed'
+                  : 'queued';
+          const finalMessage =
+            finalStatus === 'provider_accepted'
+              ? 'Batch reminder notification accepted by push provider. Physical delivery depends on your device connection.'
+              : finalStatus === 'subscription_expired'
+                ? 'Your device notification subscription has expired. Open Owner Security to repair this device.'
+                : finalStatus === 'delivery_failed'
+                  ? 'Reminder could not be delivered right now. You can review the batch directly here.'
+                  : queued.message;
+          return sendSuccess(res, { ...queued, deliveryStatus: finalStatus, message: finalMessage, dispatch });
+        }
+        return sendSuccess(res, { ...queued, deliveryStatus: queued.status, dispatch: null });
+      }
       if (batchOp[2] === 'approve/start') return sendSuccess(res, await batchSvc.beginBatchApproval(db, authContext, batchOp[1]));
       const out = await batchSvc.verifyAndExecuteBatch(db, authContext, { batchId: batchOp[1], challenge: body.challenge, response: body.response });
       deps.invalidateLiveCustomersCache?.();
       return sendSuccess(res, out);
     } catch (err) {
-      return sendError(res, err?.message || 'Batch action denied', err?.statusCode || 403, err?.code || 'AI_BATCH_DENIED');
+      const details = err?.rollbackReceipt ? { rollbackReceipt: err.rollbackReceipt } : null;
+      if (err?.retryAfterSeconds) {
+        return sendError(res, err.message, err.statusCode || 429, err.code || 'REMINDER_COOLDOWN_ACTIVE', { retryAfterSeconds: err.retryAfterSeconds });
+      }
+      return sendError(res, err?.message || 'Batch action denied', err?.statusCode || 403, err?.code || 'AI_BATCH_DENIED', details);
     }
   }
 

@@ -49,7 +49,7 @@ self.addEventListener('push', (event) => {
         .slice(0, 1)
         .map((a) => ({ action: a.action, title: a.title.slice(0, 32) }))
     : isOwnerApproval
-      ? [{ action: 'review', title: 'Review Request' }]
+      ? [{ action: 'review', title: eventType === 'OWNER_BATCH_APPROVAL_REQUIRED' ? 'Review Batch' : 'Review Request' }]
       : isOwnerTest
         ? [{ action: 'review', title: 'Open Verification' }]
         : [];
@@ -107,7 +107,9 @@ self.addEventListener('notificationclick', (event) => {
   const targetUrl = sanitizeAdminUrl(payloadData.url);
   const targetTab = payloadData.tab || '';
   const eventType = String(payloadData.eventType || '');
-  const isOwnerApproval = eventType === 'OWNER_APPROVAL_REQUIRED' && targetUrl.startsWith('/admin/approve/');
+  const isOwnerApproval =
+    (eventType === 'OWNER_APPROVAL_REQUIRED' && targetUrl.startsWith('/admin/approve/')) ||
+    (eventType === 'OWNER_BATCH_APPROVAL_REQUIRED' && targetUrl.startsWith('/admin/approve-batch/'));
   const isOwnerTest = eventType === 'OWNER_APPROVAL_TEST';
 
   event.waitUntil(

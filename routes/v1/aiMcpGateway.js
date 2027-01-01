@@ -8,6 +8,7 @@ const { authenticateMcp } = require('../../services/aiMcpAuth');
 const protocol = require('./aiMcpProtocol');
 const comm = require('../../services/aiCommunicationActions');
 const aiBiGateway = require('../../services/aiBiGateway');
+const batchSvc = require('../../services/aiBatchApprovalService');
 const { isProhibitedRequest } = require('../../services/aiRiskClassifier');
 
 const MUTATION_TOOLS = Object.freeze({
@@ -104,6 +105,151 @@ function communicationTools() {
   ].map(t=>protocol.decorateTool(t,[comm.KIND]));
 }
 
+function batchTools(env) {
+  const emailProp = { type: 'string', maxLength: 254 };
+  const notesProp = { type: 'string', maxLength: 5000 };
+  const phoneProp = { type: 'string', maxLength: 32 };
+  const nameProp = { type: 'string', minLength: 1, maxLength: 120 };
+  const leadSourceProp = { type: 'string', enum: ['facebook', 'instagram', 'google', 'justdial'] };
+  const leadStageProp = { type: 'string', enum: ['new', 'contacted', 'qualified', 'quote_sent', 'negotiating', 'lost', 'archived'] };
+
+  const opSchemas = [
+    {
+      type: 'object',
+      properties: {
+        type: { type: 'string', const: 'create_customer' },
+        name: nameProp,
+        phone: phoneProp,
+        email: emailProp,
+        notes: notesProp,
+        altPhone: phoneProp,
+      },
+      required: ['type', 'name', 'phone'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
+        type: { type: 'string', const: 'create_lead' },
+        name: nameProp,
+        phone: phoneProp,
+        email: emailProp,
+        notes: notesProp,
+        altPhone: phoneProp,
+        leadSource: leadSourceProp,
+        interestedService: { type: 'string', maxLength: 120 },
+        leadStage: leadStageProp,
+      },
+      required: ['type', 'name'],
+      additionalProperties: false,
+    },
+    ...(env.AI_CRM_MUTATIONS_ENABLED === 'true'
+      ? [
+          {
+            type: 'object',
+            properties: {
+              type: { type: 'string', const: 'update_customer' },
+              customerId: { type: 'string', format: 'uuid' },
+              name: { type: 'string', maxLength: 120 },
+              phone: phoneProp,
+              email: emailProp,
+              notes: notesProp,
+              altPhone: phoneProp,
+            },
+            required: ['type', 'customerId'],
+            additionalProperties: false,
+          },
+          {
+            type: 'object',
+            properties: {
+              type: { type: 'string', const: 'update_lead' },
+              customerId: { type: 'string', format: 'uuid' },
+              name: { type: 'string', maxLength: 120 },
+              phone: phoneProp,
+              email: emailProp,
+              notes: notesProp,
+              altPhone: phoneProp,
+              leadStage: leadStageProp,
+              leadSource: leadSourceProp,
+              interestedService: { type: 'string', maxLength: 120 },
+            },
+            required: ['type', 'customerId'],
+            additionalProperties: false,
+          },
+        ]
+      : []),
+  ];
+
+  const tools = [];
+  if (env.AI_CRM_PROPOSALS_ENABLED === 'true') {
+    tools.push(
+      protocol.decorateTool(
+        {
+          name: 'prepare_batch_approval',
+          description:
+            'Prepare 1–10 permitted CRM operations for ONE consolidated independent owner approval. Does not approve or execute any change, and never uses Trusted Sessions. Lead conversion, WhatsApp dispatch, and prohibited actions are excluded.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              requestId: { type: 'string', format: 'uuid', description: 'Stable unique request ID; reuse for idempotent retries' },
+              executionMode: {
+                type: 'string',
+                enum: ['atomic', 'per_item'],
+                description: 'atomic: all succeed together or roll back; per_item: execute independently with individual receipts',
+              },
+              purpose: { type: 'string', maxLength: 200, description: 'Concise business-readable purpose shown to the owner' },
+              operations: {
+                type: 'array',
+                minItems: 1,
+                maxItems: batchSvc.MAX_BATCH_SIZE,
+                items: { anyOf: opSchemas },
+              },
+            },
+            required: ['requestId', 'operations'],
+            additionalProperties: false,
+          },
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        },
+        [] // Exact per-operation scope enforcement runs transactionally inside prepareBatchFromMcp.
+      )
+    );
+  }
+
+  tools.push(
+    protocol.decorateTool(
+      {
+        name: 'batch_approval_status',
+        description: 'Check authorized status and individual operation receipts for a previously prepared batch approval.',
+        inputSchema: {
+          type: 'object',
+          properties: { batchId: { type: 'string', format: 'uuid' } },
+          required: ['batchId'],
+          additionalProperties: false,
+        },
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      },
+      [] // Record-specific owner/agent/BU authorization enforced inside getBatchStatusForMcp.
+    ),
+    protocol.decorateTool(
+      {
+        name: 'list_pending_batch_approvals',
+        description: 'List pending batch approval requests authorized for this AI connection (read-only, paginated).',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            limit: { type: 'integer', minimum: 1, maximum: 25 },
+            offset: { type: 'integer', minimum: 0 },
+          },
+          additionalProperties: false,
+        },
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      },
+      [] // Scoped strictly to authenticated owner/agent/BU inside listPendingBatchesForMcp.
+    )
+  );
+  return tools;
+}
+
 function allTools(env) {
   const tools = [
     ...toolDefinitions(env).map(tool => protocol.decorateTool(tool, [capabilityForTool(tool.name)])),
@@ -121,6 +267,7 @@ function allTools(env) {
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
       }, []) // Receipt authorization is record-specific in receiptStatus.
     ] : []),
+    ...(env.AI_BATCH_APPROVAL_ENABLED === 'true' ? batchTools(env) : []),
     ...(env.AI_COMMUNICATION_PROPOSALS_ENABLED === 'true' ? communicationTools() : []),
     protocol.profileTool()
   ];
@@ -185,7 +332,7 @@ async function handleMcp(req, res, db, env = process.env, run = executeRead, pre
   })) return send(406, { error: 'Client must accept application/json' });
 
   let q;
-  try { q = await readJsonBody(req, 16384); }
+  try { q = await readJsonBody(req, 65536); }
   catch (err) { return send(err.statusCode === 413 ? 413 : 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }); }
   const id = q?.id ?? null;
   const error = (code, message) => send(200, { jsonrpc: '2.0', id, error: { code, message } }, 'rpc_error');
@@ -255,6 +402,76 @@ async function handleMcp(req, res, db, env = process.env, run = executeRead, pre
       return result({content:[{type:'text',text:JSON.stringify(data)}],isError:false});
     } catch(err) {
       return domainFailure(err?.code==='AI_COMMUNICATION_DENIED'?err.message:'Communication request denied or unavailable. No message sent.');
+    }
+  }
+
+  if (['prepare_batch_approval', 'batch_approval_status', 'list_pending_batch_approvals'].includes(q.params?.name)) {
+    if (env.AI_BATCH_APPROVAL_ENABLED !== 'true') return error(-32602, 'Batch approval tool unavailable');
+    const a = q.params.arguments ?? {};
+    if (!a || Object.getPrototypeOf(a) !== Object.prototype) return error(-32602, 'Invalid batch tool arguments');
+
+    if (q.params.name === 'list_pending_batch_approvals') {
+      if (Object.keys(a).some((k) => !['limit', 'offset'].includes(k))) {
+        return error(-32602, 'Invalid list_pending_batch_approvals arguments');
+      }
+      try {
+        const data = await batchSvc.listPendingBatchesForMcp(db, { token: match[1], limit: a.limit, offset: a.offset }, env);
+        return result({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data, isError: false });
+      } catch (err) {
+        if (err?.statusCode === 401) return authError();
+        return domainFailure(err?.code === 'BATCH_DISABLED' || err?.code === 'AI_GATEWAY_LOCKED' ? err.message : 'Pending batch approvals unavailable.');
+      }
+    }
+
+    if (q.params.name === 'batch_approval_status') {
+      if (Object.keys(a).length !== 1 || !UUID.test(a.batchId || '')) {
+        return error(-32602, 'Invalid batchId argument');
+      }
+      try {
+        const data = await batchSvc.getBatchStatusForMcp(db, { token: match[1], batchId: a.batchId }, env);
+        return result({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data, isError: false });
+      } catch (err) {
+        if (err?.statusCode === 401) return authError();
+        return domainFailure(err?.code === 'BATCH_NOT_FOUND' || err?.code === 'BATCH_DISABLED' || err?.code === 'AI_GATEWAY_LOCKED' ? err.message : 'Batch approval status unavailable.');
+      }
+    }
+
+    // prepare_batch_approval
+    if (env.AI_CRM_PROPOSALS_ENABLED !== 'true') return error(-32602, 'Batch proposal tool unavailable');
+    if (Object.keys(a).some((k) => !['requestId', 'executionMode', 'purpose', 'operations'].includes(k))) {
+      return error(-32602, 'Invalid prepare_batch_approval arguments');
+    }
+    const eligibleScopes = batchSvc.BATCH_ELIGIBLE_SCOPES.filter((s) => env.AI_CRM_MUTATIONS_ENABLED === 'true' || !s.endsWith('.update'));
+    if (!eligibleScopes.some((s) => principal.scopes.includes(s))) {
+      return authError('insufficient_scope', [...new Set([...principal.scopes, ...eligibleScopes])]);
+    }
+    try {
+      const data = await batchSvc.prepareBatchFromMcp(
+        db,
+        { token: match[1], requestId: a.requestId, executionMode: a.executionMode || 'atomic', purpose: a.purpose, operations: a.operations },
+        env
+      );
+      return result({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data, isError: false });
+    } catch (err) {
+      if (err?.statusCode === 401) return authError();
+      if (err?.code === 'INSUFFICIENT_SCOPE') {
+        const reqScopes = Array.isArray(err.requiredScopes) ? err.requiredScopes : [];
+        return authError('insufficient_scope', [...new Set([...principal.scopes, ...reqScopes])]);
+      }
+      if (err?.code === 'PROHIBITED_ACTION') {
+        return result({
+          content: [{ type: 'text', text: JSON.stringify({ status: 'prohibited_action_denied', riskTier: 'R4', message: err.message }) }],
+          isError: true,
+        });
+      }
+      const safeCodes = new Set([
+        'INVALID_BATCH', 'INVALID_BATCH_SIZE', 'INVALID_BATCH_OPERATION', 'UNSUPPORTED_BATCH_OPERATION',
+        'CONFLICTING_BATCH_TARGETS', 'BATCH_POLICY_DENIED', 'BATCH_DISABLED', 'PROPOSALS_DISABLED',
+        'CRM_MUTATIONS_DISABLED', 'CAPABILITY_DISABLED', 'IDEMPOTENCY_CONFLICT', 'DUPLICATE_CUSTOMER_PHONE',
+        'AI_GATEWAY_LOCKED', 'AI_CRM_MUTATION_DENIED', 'INVALID_ACTION',
+      ]);
+      const msg = safeCodes.has(err?.code) ? err.message : 'Batch approval request denied or unavailable. No business record changed.';
+      return domainFailure(msg);
     }
   }
 

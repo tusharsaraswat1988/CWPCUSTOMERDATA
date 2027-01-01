@@ -98,6 +98,7 @@ const STATUS_LABELS = Object.freeze({
   executing: 'Executing',
   partial: 'Partially completed',
   cancelled: 'Cancelled',
+  rolled_back: 'Rolled back (no changes)',
 });
 
 const ERROR_TRANSLATIONS = Object.freeze({
@@ -903,6 +904,8 @@ function presentBatch(batch = {}) {
     executionModeShort: mode === 'atomic' ? 'All together' : 'One by one',
     statusLabel: STATUS_LABELS[batch.status] || humanizeToken(batch.status),
     riskLabel: batch.effective_risk_tier === 'R3' ? 'High impact' : batch.effective_risk_tier === 'R2' ? 'Moderate impact' : 'Low impact',
+    purpose: batch.purpose || null,
+    rejectionReason: batch.rejection_reason || null,
     completedCount,
     failedCount,
     skippedCount,

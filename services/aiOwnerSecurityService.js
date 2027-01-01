@@ -103,6 +103,24 @@ function createAiOwnerSecurityService(db = defaultDb) {
               "UPDATE public.ai_owner_push_tests SET status = 'cancelled', claim_token = NULL, error_code = 'emergency_lockdown', error_message = 'emergency_lockdown', updated_at = clock_timestamp() WHERE status IN ('queued', 'sending', 'failed')",
               []
             ),
+            pushReminders: await safeExecIfTableExists(
+              client,
+              'ai_owner_push_reminders',
+              "UPDATE public.ai_owner_push_reminders SET status = 'cancelled', claim_token = NULL, error_code = 'emergency_lockdown', error_message = 'emergency_lockdown', updated_at = clock_timestamp() WHERE status IN ('queued', 'sending', 'failed')",
+              []
+            ),
+            batchPushDispatches: await safeExecIfTableExists(
+              client,
+              'ai_owner_batch_push_dispatches',
+              "UPDATE public.ai_owner_batch_push_dispatches SET status = 'cancelled', claim_token = NULL, error_code = 'emergency_lockdown', last_error = 'emergency_lockdown', updated_at = clock_timestamp() WHERE status IN ('pending', 'failed', 'claimed')",
+              []
+            ),
+            batchPushReminders: await safeExecIfTableExists(
+              client,
+              'ai_owner_batch_push_reminders',
+              "UPDATE public.ai_owner_batch_push_reminders SET status = 'cancelled', claim_token = NULL, error_code = 'emergency_lockdown', error_message = 'emergency_lockdown', updated_at = clock_timestamp() WHERE status IN ('queued', 'sending', 'failed')",
+              []
+            ),
             pendingBatches: await safeExecIfTableExists(
               client,
               'ai_action_batches',

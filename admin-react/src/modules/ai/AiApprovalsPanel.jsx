@@ -418,12 +418,21 @@ export function AiApprovalsPanel({ initialStatus = 'all', onStatusChange }) {
   }, [initialStatus]);
 
   const approvalsQuery = useAiQuery('approvals', '/approvals?limit=100', { refetchInterval: 30_000 });
+  const batchesQuery = useAiQuery('batches', '/batches', { refetchInterval: 30_000 });
   const rows = asArray(approvalsQuery.data?.approvals);
+  const allBatches = asArray(batchesQuery.data?.batches);
 
+  const pendingBatchesCount = useMemo(
+    () => allBatches.filter((b) => (b.effective_status || b.status) === 'pending_approval').length,
+    [allBatches]
+  );
+
+  // Exclude standalone ops that are already grouped inside an active pending batch so badge count never double-counts
   const pendingRows = useMemo(
-    () => rows.filter((r) => ['pending_approval', 'approved'].includes(deriveApprovalState(r))),
+    () => rows.filter((r) => ['pending_approval', 'approved'].includes(deriveApprovalState(r)) && !r.active_batch_id),
     [rows]
   );
+  const pendingTotalCount = pendingRows.length + pendingBatchesCount;
 
   const historyRows = useMemo(() => {
     const nonPending = rows.filter((r) => !['pending_approval', 'approved'].includes(deriveApprovalState(r)));
@@ -546,9 +555,9 @@ export function AiApprovalsPanel({ initialStatus = 'all', onStatusChange }) {
               }`}
             >
               <span>Pending</span>
-              {pendingRows.length > 0 && (
+              {pendingTotalCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold tabular-nums">
-                  {pendingRows.length}
+                  {pendingTotalCount}
                 </span>
               )}
             </button>
@@ -596,18 +605,25 @@ export function AiApprovalsPanel({ initialStatus = 'all', onStatusChange }) {
         )}
       </div>
 
+      {/* Pending Batch Approvals (1 batch counts as 1 pending approval) */}
+      {section === 'pending' && pendingBatchesCount > 0 && (
+        <AiBatchApprovalsPanel mode="pending" batchesQuery={batchesQuery} />
+      )}
+
       {/* Pending Approval Cards */}
       {section === 'pending' && (
         <AiQueryState query={approvalsQuery} label="Loading pending approvals…" rows={3}>
           {() =>
             pendingRows.length === 0 ? (
-              <Card>
-                <EmptyState
-                  icon="inbox"
-                  title="No pending approvals"
-                  description="When a connected AI assistant prepares a business change for your review, it will appear here permanently until you approve, reject, or it expires."
-                />
-              </Card>
+              pendingBatchesCount === 0 ? (
+                <Card>
+                  <EmptyState
+                    icon="inbox"
+                    title="No pending approvals"
+                    description="When a connected AI assistant prepares a business change for your review, it will appear here permanently until you approve, reject, or it expires."
+                  />
+                </Card>
+              ) : null
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {pendingRows.map((r) => {
@@ -692,28 +708,28 @@ export function AiApprovalsPanel({ initialStatus = 'all', onStatusChange }) {
 
       {/* History Table */}
       {section === 'history' && (
-        <Card padding="p-0">
-          <AiQueryState query={approvalsQuery} label="Loading approval history…" rows={4}>
-            {() => (
-              <DataTable
-                ariaLabel="AI approval history"
-                columns={historyColumns}
-                rows={historyRows}
-                keyField="id"
-                pageSize={20}
-                onRowClick={(r) => setSelectedItem(r)}
-                emptyTitle="No matching history records"
-                emptyDescription="Completed, rejected, expired, and failed requests appear here with permanent business receipts."
-              />
-            )}
-          </AiQueryState>
-        </Card>
+        <>
+          <AiBatchApprovalsPanel mode="history" batchesQuery={batchesQuery} />
+          <Card padding="p-0">
+            <AiQueryState query={approvalsQuery} label="Loading approval history…" rows={4}>
+              {() => (
+                <DataTable
+                  ariaLabel="AI approval history"
+                  columns={historyColumns}
+                  rows={historyRows}
+                  keyField="id"
+                  pageSize={20}
+                  onRowClick={(r) => setSelectedItem(r)}
+                  emptyTitle="No matching history records"
+                  emptyDescription="Completed, rejected, expired, and failed requests appear here with permanent business receipts."
+                />
+              )}
+            </AiQueryState>
+          </Card>
+        </>
       )}
 
       <ApprovalDetailDrawer item={activeItem} onClose={() => setSelectedItem(null)} />
-
-      {/* P3 Immutable Batch Approvals */}
-      <AiBatchApprovalsPanel />
     </div>
   );
 }
